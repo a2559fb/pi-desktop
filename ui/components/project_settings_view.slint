@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Theme, Interaction } from "../theme.slint";
 import { SettingToggleItem, StringEntryItem } from "../types.slint";
 import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, ToggleSwitch } from "common.slint";
 
@@ -148,6 +148,7 @@ export component ProjectSettingsView inherits Rectangle {
                         border-color: (root.default-model-popover-open || pm-ta.has-hover) ? Theme.border-strong : Theme.border-subtle;
 
                         pm-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             clicked => {
                                 root.open-default-model-picker(

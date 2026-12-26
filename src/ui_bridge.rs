@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::tr;
@@ -36,6 +37,8 @@ use pi_desktop::status_bar::{
     STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, extract_percent_from_text,
     format_compact_tokens, parse_ansi_text, render_status_bar,
 };
+
+static POINTER_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 enum InputModalMode {
@@ -335,6 +338,9 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_delete_session, p => UiCommand::DeleteSession(p.to_string()));
 
     bind!(on_composer_text_changed, s => UiCommand::ComposerTextChanged(s.to_string()));
+    ui.on_pointer_down_changed(|down| {
+        POINTER_DOWN.store(down, Ordering::Relaxed);
+    });
     bind!(on_send_prompt, b => UiCommand::SendPrompt(b.to_string()));
     bind!(on_abort_run, => UiCommand::AbortRun);
     bind!(on_clear_queue, => UiCommand::ClearQueue);
@@ -854,17 +860,21 @@ async fn run_event_loop(
                 ).await;
             }
             _ = flush_interval.tick() => {
-                if dirty_chat {
-                    dirty_chat = false;
-                    sync_active_chat(&ui, &state, true).await;
-                }
-                if dirty_footer {
-                    dirty_footer = false;
-                    sync_footer(&ui, &state).await;
-                }
-                if dirty_sidebar {
-                    dirty_sidebar = false;
-                    sync_sidebar(&ui, &state).await;
+                // Defer streamed model/footer/sidebar updates while the pointer is held down so
+                // press/release sequences on buttons and toggles are never interrupted.
+                if !POINTER_DOWN.load(Ordering::Relaxed) {
+                    if dirty_chat {
+                        dirty_chat = false;
+                        sync_active_chat(&ui, &state, true).await;
+                    }
+                    if dirty_footer {
+                        dirty_footer = false;
+                        sync_footer(&ui, &state).await;
+                    }
+                    if dirty_sidebar {
+                        dirty_sidebar = false;
+                        sync_sidebar(&ui, &state).await;
+                    }
                 }
             }
             _ = toast_interval.tick() => {
@@ -4826,6 +4836,14 @@ mod window_tests {
         key(Key::Tab.into());
         key("测试".into());
         assert_eq!(ui.get_composer_text(), "/name 测试");
+        // Clearing from the controller (after send) must also clear the native editor text.
+        ui.set_composer_text(SharedString::default());
+        window.draw_if_needed(|renderer| {
+            let mut buffer = vec![slint::Rgb8Pixel::default(); 1280 * 800];
+            renderer.render(&mut buffer, 1280);
+        });
+        key("新".into());
+        assert_eq!(ui.get_composer_text(), "新");
         ui.hide().unwrap();
     }
 
@@ -7117,6 +7135,25 @@ async fn prepare_chat_update(
                     work.is_live = true;
                 }
                 flush_work(&mut pending, None, &mut segments);
+                if running && !segments.iter().any(|s| s.work_is_live) && !live_items.is_empty() {
+                    let live_id = format!("work-live-{}", tb.id);
+                    let live_expanded = snap
+                        .expanded_work_segments
+                        .get(&live_id)
+                        .copied()
+                        .unwrap_or(false);
+                    segments.push(TurnSegmentItem {
+                        id: SharedString::from(live_id),
+                        kind: SharedString::from("work"),
+                        work_summary: SharedString::from(tr("Process", "过程")),
+                        work_expanded: live_expanded,
+                        work_is_live: true,
+                        work_entries: ModelRc::default(),
+                        blocks: ModelRc::default(),
+                        error_message: SharedString::from(""),
+                        revision: SharedString::from(""),
+                    });
+                }
 
                 let turn_copy_text = tb
                     .assistants
@@ -7526,6 +7563,18 @@ fn apply_turns_model(ui: &MainWindow, mut turns: Vec<ChatTurnItem>) {
             let Some(old_turn) = vm.row_data(i) else {
                 continue;
             };
+            let new_live: Vec<LiveActivityItem> = (0..turns[i].live_items.row_count())
+                .filter_map(|j| turns[i].live_items.row_data(j))
+                .collect();
+            if old_turn
+                .live_items
+                .as_any()
+                .downcast_ref::<VecModel<LiveActivityItem>>()
+                .is_some()
+            {
+                update_vec_model_in_place(&old_turn.live_items, new_live);
+                turns[i].live_items = old_turn.live_items.clone();
+            }
             if old_turn.revision == turns[i].revision {
                 continue;
             }
@@ -7629,13 +7678,6 @@ fn hash_work_entry(h: &mut u64, e: &WorkEntryItem) {
     }
 }
 
-fn hash_live_item(h: &mut u64, it: &LiveActivityItem) {
-    hash_str(h, it.kind.as_str());
-    hash_styled(h, &it.text);
-    hash_str(h, it.detail.as_str());
-    hash_str(h, it.tone.as_str());
-}
-
 fn hash_segment(s: &TurnSegmentItem) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     hash_str(&mut h, s.id.as_str());
@@ -7674,12 +7716,6 @@ fn hash_turn(t: &ChatTurnItem) -> u64 {
         if let Some(s) = t.segments.row_data(i) {
             hash_str(&mut h, s.id.as_str());
             hash_str(&mut h, s.revision.as_str());
-        }
-    }
-    hash_u64(&mut h, t.live_items.row_count() as u64);
-    for i in 0..t.live_items.row_count() {
-        if let Some(it) = t.live_items.row_data(i) {
-            hash_live_item(&mut h, &it);
         }
     }
     h

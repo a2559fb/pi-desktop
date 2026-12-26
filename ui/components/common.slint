@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, TooltipHub } from "../theme.slint";
+import { Theme, TooltipHub, Interaction } from "../theme.slint";
 
 export component StatusDot inherits Rectangle {
     in property <color> dot-color: Theme.text-muted;
@@ -110,6 +110,7 @@ export component IconButton inherits Rectangle {
     }
 
     ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         mouse-cursor: pointer;
         changed has-hover => {
             if (self.has-hover) {
@@ -196,6 +197,7 @@ export component ActionButton inherits Rectangle {
     }
 
     ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         enabled: !root.disabled;
         mouse-cursor: pointer;
         changed has-hover => {
@@ -360,6 +362,7 @@ export component ToggleSwitch inherits Rectangle {
     }
 
     TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         mouse-cursor: pointer;
         clicked => {
             root.checked = !root.checked;
@@ -464,6 +467,7 @@ export component NavRowButton inherits Rectangle {
     }
 
     ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         mouse-cursor: pointer;
         changed has-hover => {
             if (root.collapsed) {
@@ -578,6 +582,7 @@ export component FlatSelect inherits Rectangle {
     }
 
     ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         mouse-cursor: pointer;
         clicked => { popup.show(); }
     }
@@ -622,6 +627,7 @@ export component FlatSelect inherits Rectangle {
                             : (opt-ta.has-hover ? Theme.bg-surface-hover : transparent);
 
                         opt-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             clicked => {
                                 root.current-value = opt;

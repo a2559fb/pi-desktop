@@ -1,7 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Theme, Interaction } from "../theme.slint";
 import {
     ChatTurnItem,
+    LiveActivityItem,
     MarkdownBlockItem,
     ToolCallViewItem,
     TurnSegmentItem,
@@ -101,6 +102,7 @@ component ToolCallRow inherits Rectangle {
             background: hdr-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
             hdr-ta := TouchArea {
+                changed pressed => { Interaction.pointer-down = self.pressed; }
                 mouse-cursor: pointer;
                 clicked => { root.toggle-expand(tc.id); }
             }
@@ -472,6 +474,7 @@ component MarkdownBlockView inherits VerticalLayout {
 
 component WorkSegmentView inherits VerticalLayout {
     in property <TurnSegmentItem> seg;
+    in property <[LiveActivityItem]> live-items;
     callback toggle-work-segment(string, bool);
     callback toggle-thinking(string);
     callback toggle-step-tools(string, bool);
@@ -491,6 +494,7 @@ component WorkSegmentView inherits VerticalLayout {
         background: work-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
         work-ta := TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
             mouse-cursor: pointer;
             clicked => { root.toggle-work-segment(seg.id, !seg.work-expanded); }
         }
@@ -529,6 +533,93 @@ component WorkSegmentView inherits VerticalLayout {
         }
     }
 
+    // Collapsed live process block: transparent bounded viewport showing latest activities
+    if seg.work-is-live && !seg.work-expanded && root.live-items.length > 0 : Rectangle {
+        height: 96px;
+        vertical-stretch: 0;
+        background: transparent;
+        min-width: 0px;
+        clip: true;
+
+        live-scroll := ScrollView {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            content-width: live-scroll.visible-width;
+            content-height: Math.max(live-scroll.visible-height, live-col.preferred-height);
+            horizontal-scrollbar-policy: always-off;
+            changed content-height => {
+                live-scroll.content-y = live-scroll.content-height > live-scroll.visible-height
+                    ? -(live-scroll.content-height - live-scroll.visible-height)
+                    : 0px;
+            }
+
+            live-col := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                padding-left: 16px;
+                padding-right: 8px;
+                padding-top: 2px;
+                padding-bottom: 2px;
+                spacing: 2px;
+                alignment: start;
+
+                for item in root.live-items : HorizontalLayout {
+                    height: 21px;
+                    vertical-stretch: 0;
+                    min-width: 0px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        StatusDot {
+                            size: 4px;
+                            dot-color: item.kind == "preparing"
+                                ? Theme.warning
+                                : (item.kind == "status"
+                                    ? Theme.text-secondary
+                                    : (item.kind == "tool"
+                                        ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
+                                        : Theme.text-muted));
+                        }
+                    }
+
+                    StyledText {
+                        text: item.text;
+                        default-font-size: 11.5px;
+                        default-color: item.kind == "thinking"
+                            ? Theme.text-muted
+                            : (item.kind == "preparing"
+                                ? Theme.warning
+                                : (item.kind == "status"
+                                    ? Theme.text-secondary
+                                    : (item.tone == "error"
+                                        ? Theme.error
+                                        : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary))));
+                        link-color: Theme.accent;
+                        min-width: 0px;
+                        max-lines: 1;
+                        horizontal-stretch: item.detail != "" ? 0 : 1;
+                        vertical-alignment: center;
+                    }
+
+                    if item.detail != "" : Text {
+                        text: item.detail;
+                        font-family: item.kind == "tool" || item.kind == "preparing" ? Theme.font-mono : "";
+                        font-size: 10.5px;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+
     // Indent 1 (16px relative to main body): collapsed by default, manual expansion only
     if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
         padding-left: 16px;
@@ -549,6 +640,7 @@ component WorkSegmentView inherits VerticalLayout {
                 clip: true;
 
                 entry-ta := TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
                     enabled: entry.can-expand;
                     mouse-cursor: entry.can-expand ? pointer : default;
                     clicked => {
@@ -644,6 +736,66 @@ component WorkSegmentView inherits VerticalLayout {
             }
         }
     }
+
+    // Expanded live process block (synthetic streaming-text block has no detailed entries):
+    // show the complete activity list without a height cap or background.
+    if seg.work-expanded && seg.work-entries.length == 0 && root.live-items.length > 0 : VerticalLayout {
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 3px;
+        vertical-stretch: 0;
+
+        for item in root.live-items : HorizontalLayout {
+            height: 21px;
+            vertical-stretch: 0;
+            min-width: 0px;
+            spacing: 6px;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    size: 4px;
+                    dot-color: item.kind == "preparing"
+                        ? Theme.warning
+                        : (item.kind == "status"
+                            ? Theme.text-secondary
+                            : (item.kind == "tool"
+                                ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
+                                : Theme.text-muted));
+                }
+            }
+
+            StyledText {
+                text: item.text;
+                default-font-size: 11.5px;
+                default-color: item.kind == "thinking"
+                    ? Theme.text-muted
+                    : (item.kind == "preparing"
+                        ? Theme.warning
+                        : (item.kind == "status"
+                            ? Theme.text-secondary
+                            : (item.tone == "error"
+                                ? Theme.error
+                                : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary))));
+                link-color: Theme.accent;
+                min-width: 0px;
+                max-lines: 1;
+                horizontal-stretch: item.detail != "" ? 0 : 1;
+                vertical-alignment: center;
+            }
+
+            if item.detail != "" : Text {
+                text: item.detail;
+                font-family: item.kind == "tool" || item.kind == "preparing" ? Theme.font-mono : "";
+                font-size: 10.5px;
+                color: Theme.text-muted;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+    }
 }
 
 export component MessageList inherits Rectangle {
@@ -673,6 +825,7 @@ export component MessageList inherits Rectangle {
     callback load-older-turns;
 
     property <bool> at-bottom: true;
+    private property <bool> user-scrolling: false;
     private property <int> pending-scroll-bottom: 0;
     private property <bool> pending-preserve-scroll: false;
     private property <length> saved-content-height: 0px;
@@ -687,14 +840,21 @@ export component MessageList inherits Rectangle {
     }
 
     changed follow-token => {
-        if (root.at-bottom) {
+        if (root.at-bottom && !root.user-scrolling && !root.pending-preserve-scroll) {
             root.pending-preserve-scroll = false;
             root.pending-scroll-bottom = 4;
             root.scroll-to-bottom();
         }
     }
 
+    scroll-idle-timer := Timer {
+        interval: 220ms;
+        running: root.user-scrolling;
+        triggered => { root.user-scrolling = false; }
+    }
+
     public function scroll-to-bottom() {
+        root.user-scrolling = false;
         if (scroll.content-height > scroll.visible-height) {
             scroll.content-y = -(scroll.content-height - scroll.visible-height);
         } else {
@@ -747,13 +907,20 @@ export component MessageList inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
 
         scrolled => {
-            root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 24px;
-            if (scroll.content-y > -160px && scroll.content-height > scroll.visible-height && root.has-older-turns && !root.loading-older-turns && !root.pending-preserve-scroll && root.pending-scroll-bottom == 0) {
-                root.saved-content-height = scroll.content-height;
-                root.saved-content-y = scroll.content-y;
-                root.preserve-ticks = 0;
-                root.pending-preserve-scroll = true;
-                root.load-older-turns();
+            root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 8px;
+            if (!root.at-bottom) {
+                root.pending-scroll-bottom = 0;
+            }
+            if (root.pending-scroll-bottom == 0 && !root.pending-preserve-scroll) {
+                root.user-scrolling = true;
+                scroll-idle-timer.restart();
+                if (scroll.content-y > -160px && scroll.content-height > scroll.visible-height && root.has-older-turns && !root.loading-older-turns) {
+                    root.saved-content-height = scroll.content-height;
+                    root.saved-content-y = scroll.content-y;
+                    root.preserve-ticks = 0;
+                    root.pending-preserve-scroll = true;
+                    root.load-older-turns();
+                }
             }
         }
 
@@ -928,6 +1095,7 @@ export component MessageList inherits Rectangle {
 
                             if seg.kind == "work" : WorkSegmentView {
                                 seg: seg;
+                                live-items: turn.live-items;
                                 toggle-work-segment(wid, open) => { root.toggle-work-segment(wid, open); }
                                 toggle-thinking(sid) => { root.toggle-thinking(sid); }
                                 toggle-step-tools(sid, open) => { root.toggle-step-tools(sid, open); }
@@ -959,96 +1127,6 @@ export component MessageList inherits Rectangle {
                                         Image { width: 14px; height: 14px; source: @image-url("../../assets/icons/alert-circle.svg"); colorize: Theme.error; image-fit: contain; }
                                     }
                                     Text { text: seg.error-message; font-size: Theme.text-sm; color: Theme.error; wrap: word-wrap; horizontal-stretch: 1; }
-                                }
-                            }
-                        }
-                    }
-
-                    // In-progress activity feed after the last output: fixed height, auto-scrolled to latest
-                    if turn.is-streaming && turn.live-items.length > 0 : Rectangle {
-                        height: 112px;
-                        vertical-stretch: 0;
-                        border-radius: Theme.radius-sm;
-                        background: Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: Theme.border-subtle;
-                        min-width: 0px;
-                        clip: true;
-
-                        live-turn-scroll := ScrollView {
-                            x: 0;
-                            y: 0;
-                            width: parent.width;
-                            height: parent.height;
-                            content-width: live-turn-scroll.visible-width;
-                            content-height: Math.max(live-turn-scroll.visible-height, live-turn-col.preferred-height);
-                            horizontal-scrollbar-policy: always-off;
-                            changed content-height => {
-                                live-turn-scroll.content-y = live-turn-scroll.content-height > live-turn-scroll.visible-height
-                                    ? -(live-turn-scroll.content-height - live-turn-scroll.visible-height)
-                                    : 0px;
-                            }
-
-                            live-turn-col := VerticalLayout {
-                                x: 0;
-                                y: 0;
-                                width: parent.width;
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                spacing: 3px;
-                                alignment: start;
-
-                                for item in turn.live-items : HorizontalLayout {
-                                    height: 21px;
-                                    vertical-stretch: 0;
-                                    min-width: 0px;
-                                    spacing: 6px;
-                                    alignment: start;
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        StatusDot {
-                                            size: 4px;
-                                            dot-color: item.kind == "preparing"
-                                                ? Theme.warning
-                                                : (item.kind == "status"
-                                                    ? Theme.text-secondary
-                                                    : (item.kind == "tool"
-                                                        ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
-                                                        : Theme.text-muted));
-                                        }
-                                    }
-
-                                    StyledText {
-                                        text: item.text;
-                                        default-font-size: 11.5px;
-                                        default-color: item.kind == "thinking"
-                                            ? Theme.text-muted
-                                            : (item.kind == "preparing"
-                                                ? Theme.warning
-                                                : (item.kind == "status"
-                                                    ? Theme.text-secondary
-                                                    : (item.tone == "error"
-                                                        ? Theme.error
-                                                        : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary))));
-                                        link-color: Theme.accent;
-                                        min-width: 0px;
-                                        max-lines: 1;
-                                        horizontal-stretch: item.detail != "" ? 0 : 1;
-                                        vertical-alignment: center;
-                                    }
-
-                                    if item.detail != "" : Text {
-                                        text: item.detail;
-                                        font-family: item.kind == "tool" || item.kind == "preparing" ? Theme.font-mono : "";
-                                        font-size: 10.5px;
-                                        color: Theme.text-muted;
-                                        overflow: elide;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
                                 }
                             }
                         }
@@ -1140,6 +1218,7 @@ export component MessageList inherits Rectangle {
             Text { text: @tr("Jump to bottom"); font-size: 11.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
         }
         TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
             mouse-cursor: pointer;
             clicked => { root.scroll-to-bottom(); }
         }

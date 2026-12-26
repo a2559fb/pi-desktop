@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { EditorChange } from "../types.slint";
-import { Theme, TooltipHub } from "../theme.slint";
+import { Theme, TooltipHub, Interaction } from "../theme.slint";
 import {
     AttachmentChipItem,
     CommandSuggestionItem,
@@ -10,7 +10,16 @@ import {
 import { ActionButton, IconButton, RingProgress, TagBadge } from "common.slint";
 
 export component Composer inherits Rectangle {
-    in-out property <string> text: "";
+    // Controlled by MainWindow (root.composer-text); never assigned internally so
+    // page switches / send clearing keep propagating through the one-way binding.
+    in property <string> text: "";
+    private property <string> editor-text: text;
+
+    changed text => {
+        if (root.editor-text != root.text) {
+            root.editor-text = root.text;
+        }
+    }
     in property <bool> has-session: false;
     in property <bool> is-streaming: false;
     in property <string> model-label: @tr("No model");
@@ -50,10 +59,10 @@ export component Composer inherits Rectangle {
     private property <bool> suggesting: show-commands && !dismissed && command-suggestions.length > 0;
     function complete(name: string) {
         root.dismissed = true;
-        root.text = "/" + name + " ";
+        root.editor-text = "/" + name + " ";
         editor.focus();
         editor.set-selection-offsets(2147483647, 2147483647);
-        root.text-changed(root.text);
+        root.text-changed(root.editor-text);
     }
     callback open-tools-settings;
     callback toggle-project-popover;
@@ -137,6 +146,7 @@ export component Composer inherits Rectangle {
                     border-radius: 7px;
                     background: cta.has-hover || i == root.choice ? Theme.bg-surface-hover : transparent;
                     cta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         clicked => { root.complete(cmd.name); }
                     }
@@ -211,6 +221,7 @@ export component Composer inherits Rectangle {
                                     background: ((is-proj-switchable && (root.project-popover-open || chip-ta.has-hover)) || (chip.key == "tools" && chip-ta.has-hover)) ? Theme.bg-surface-hover : transparent;
 
                                     chip-ta := TouchArea {
+                                        changed pressed => { Interaction.pointer-down = self.pressed; }
                                         mouse-cursor: (chip.key == "tools" || is-proj-switchable) ? pointer : default;
                                         changed has-hover => {
                                             if (chip-box.chip-tip != "") {
@@ -358,7 +369,7 @@ export component Composer inherits Rectangle {
                             background: transparent;
                             clip: true;
 
-                            if root.text == "" : Text {
+                            if root.editor-text == "" && !editor.has-focus : Text {
                                 x: 2px;
                                 y: 2px;
                                 width: parent.width - 4px;
@@ -393,7 +404,7 @@ export component Composer inherits Rectangle {
                                     selection-foreground-color: Theme.text-primary;
                                     single-line: false;
                                     wrap: word-wrap;
-                                    text <=> root.text;
+                                    text <=> root.editor-text;
                                     edited => {
                                         root.choice = 0;
                                         root.dismissed = false;
@@ -476,6 +487,7 @@ export component Composer inherits Rectangle {
                                         background: (root.model-popover-open || m-ta.has-hover) ? Theme.bg-surface-hover : transparent;
 
                                         m-ta := TouchArea {
+                                            changed pressed => { Interaction.pointer-down = self.pressed; }
                                             mouse-cursor: pointer;
                                             changed has-hover => {
                                                 if (self.has-hover) {
@@ -555,6 +567,7 @@ export component Composer inherits Rectangle {
                                         }
 
                                         ctx-ta := TouchArea {
+                                            changed pressed => { Interaction.pointer-down = self.pressed; }
                                             mouse-cursor: pointer;
                                             changed has-hover => {
                                                 if (self.has-hover) {
@@ -589,7 +602,7 @@ export component Composer inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     send-btn := Rectangle {
-                                        property <bool> can-send: root.text != "" || root.attachments.length > 0;
+                                        property <bool> can-send: root.editor-text != "" || root.attachments.length > 0;
                                         width: 30px;
                                         height: 30px;
                                         border-radius: 15px;
@@ -608,6 +621,7 @@ export component Composer inherits Rectangle {
                                         }
 
                                         send-ta := TouchArea {
+                                            changed pressed => { Interaction.pointer-down = self.pressed; }
                                             property <string> send-tip: root.is-streaming ? @tr("Send steering instruction (Enter)") : @tr("Send message (Enter)");
                                             enabled: send-btn.can-send;
                                             mouse-cursor: send-btn.can-send ? pointer : default;

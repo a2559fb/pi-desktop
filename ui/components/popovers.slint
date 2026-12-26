@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Theme, Interaction } from "../theme.slint";
 import {
     ContextPopoverData,
     ModelOptionItem,
@@ -23,6 +23,7 @@ export component ContextUsagePopover inherits Rectangle {
     background: transparent;
 
     TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         clicked => { root.close(); }
     }
 
@@ -39,7 +40,9 @@ export component ContextUsagePopover inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         card-inner := VerticalLayout {
             padding-top: 14px;
@@ -234,6 +237,7 @@ export component ContextUsagePopover inherits Rectangle {
                     horizontal-stretch: 1;
 
                     ana-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         clicked => {
                             root.close();
@@ -291,6 +295,7 @@ export component ModelEffortPopover inherits Rectangle {
     background: transparent;
 
     backdrop-ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         changed has-hover => {
             if (self.has-hover && root.focused-row-index >= 0) {
                 root.focused-row-index = -1;
@@ -314,7 +319,9 @@ export component ModelEffortPopover inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         p-inner := VerticalLayout {
             padding-top: 10px;
@@ -388,6 +395,7 @@ export component ModelEffortPopover inherits Rectangle {
                         background: (row-ta.has-hover || is-focused) ? Theme.bg-surface-hover : transparent;
 
                         row-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             changed has-hover => {
                                 if (self.has-hover) {
@@ -503,6 +511,7 @@ export component ModelEffortPopover inherits Rectangle {
                     horizontal-stretch: 1;
 
                     mm-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         changed has-hover => {
                             if (self.has-hover && root.focused-row-index >= 0) {
@@ -542,7 +551,9 @@ export component ModelEffortPopover inherits Rectangle {
         width: 10px;
         height: effort-card.height;
         background: transparent;
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
     }
 
     // Dynamic row-aligned @tr("Thinking effort") Cascading Sub-Panel
@@ -560,7 +571,9 @@ export component ModelEffortPopover inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         e-inner := VerticalLayout {
             padding-top: 8px;
@@ -583,6 +596,7 @@ export component ModelEffortPopover inherits Rectangle {
                 background: lvl-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
                 lvl-ta := TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
                     mouse-cursor: pointer;
                     clicked => {
                         root.select-model-with-effort(root.focused-provider, root.focused-model-id, lvl.id);
@@ -628,6 +642,7 @@ export component ProjectPickerPopover inherits Rectangle {
     background: transparent;
 
     TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         clicked => { root.close(); }
     }
 
@@ -644,7 +659,9 @@ export component ProjectPickerPopover inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         p-inner := VerticalLayout {
             padding-top: 10px;
@@ -675,6 +692,7 @@ export component ProjectPickerPopover inherits Rectangle {
                     horizontal-stretch: 1;
 
                     np-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         clicked => {
                             root.select-standalone();
@@ -752,6 +770,7 @@ export component ProjectPickerPopover inherits Rectangle {
                         background: opt-ta.has-hover ? Theme.bg-surface-hover : (opt.is-selected ? Theme.bg-surface-active : transparent);
 
                         opt-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             clicked => {
                                 root.select-project(opt.cwd);
@@ -816,6 +835,7 @@ export component ProjectPickerPopover inherits Rectangle {
                     horizontal-stretch: 1;
 
                     ap-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         clicked => {
                             root.close();
@@ -864,6 +884,7 @@ export component WorkspaceSortPopover inherits Rectangle {
     background: transparent;
 
     TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         clicked => { root.close(); }
     }
 
@@ -880,7 +901,9 @@ export component WorkspaceSortPopover inherits Rectangle {
         drop-shadow-offset-y: 4px;
         drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         s-inner := VerticalLayout {
             padding: 6px;
@@ -904,6 +927,7 @@ export component WorkspaceSortPopover inherits Rectangle {
                 background: s-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
                 s-ta := TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
                     mouse-cursor: pointer;
                     clicked => {
                         root.select-sort(opt.id);
@@ -973,6 +997,7 @@ export component SettingsModelPopover inherits Rectangle {
     background: transparent;
 
     backdrop-ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         changed has-hover => {
             if (self.has-hover && root.focused-row-index >= 0) {
                 root.focused-row-index = -1;
@@ -996,7 +1021,9 @@ export component SettingsModelPopover inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         p-inner := VerticalLayout {
             padding-top: 10px;
@@ -1048,6 +1075,7 @@ export component SettingsModelPopover inherits Rectangle {
                     horizontal-stretch: 1;
 
                     auto-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         clicked => {
                             root.select-auto();
@@ -1110,6 +1138,7 @@ export component SettingsModelPopover inherits Rectangle {
                         background: (row-ta.has-hover || is-focused) ? Theme.bg-surface-hover : (!is-provider && m.is-selected ? Theme.bg-surface-active : transparent);
 
                         row-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             changed has-hover => {
                                 if (self.has-hover) {
@@ -1221,6 +1250,7 @@ export component SettingsModelPopover inherits Rectangle {
                     horizontal-stretch: 1;
 
                     mm-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
                         mouse-cursor: pointer;
                         clicked => {
                             root.close();
@@ -1254,7 +1284,9 @@ export component SettingsModelPopover inherits Rectangle {
         width: 10px;
         height: effort-card.height;
         background: transparent;
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
     }
 
     // Dynamic row-aligned Thinking effort Cascading Sub-Panel
@@ -1272,7 +1304,9 @@ export component SettingsModelPopover inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         e-inner := VerticalLayout {
             padding-top: 8px;
@@ -1295,6 +1329,7 @@ export component SettingsModelPopover inherits Rectangle {
                 background: lvl-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
                 lvl-ta := TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
                     mouse-cursor: pointer;
                     clicked => {
                         root.select-model-with-effort(root.focused-provider, root.focused-model-id, lvl.id);

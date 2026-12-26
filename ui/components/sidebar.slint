@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, TooltipHub } from "../theme.slint";
+import { Theme, TooltipHub, Interaction } from "../theme.slint";
 import { ProjectGroupItem, SessionListItem } from "../types.slint";
 import { FlatInput, IconButton, NavRowButton, StatusDot } from "common.slint";
 
@@ -18,6 +18,7 @@ component SessionRow inherits Rectangle {
     // Parent TouchArea wraps the entire row including child IconButtons so hovering
     // edit/delete never drops `sess-ta.has-hover` (zero flicker!).
     sess-ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
         mouse-cursor: pointer;
         changed has-hover => {
             if (root.show-directory) {
@@ -142,6 +143,7 @@ export component Sidebar inherits Rectangle {
             border-color: Theme.border-subtle;
 
             new-ta := TouchArea {
+                changed pressed => { Interaction.pointer-down = self.pressed; }
                 mouse-cursor: pointer;
                 clicked => { root.new-chat-global(); }
             }
@@ -331,6 +333,7 @@ export component Sidebar inherits Rectangle {
                         background: is-settings-active ? Theme.bg-surface-active : (proj-ta.has-hover ? Theme.bg-surface-hover : transparent);
 
                         proj-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             clicked => { root.project-action(proj.cwd, proj.expanded ? "collapse" : "expand"); }
 

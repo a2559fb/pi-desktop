@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Theme, Interaction } from "../theme.slint";
 import { EffortMapRow, ExtensionDialogState, ToastItem, TreeNodeItem } from "../types.slint";
 import { ActionButton, FlatInput, FlatSelect, FlatTextArea, IconButton, TagBadge, ToggleSwitch } from "common.slint";
 
@@ -14,7 +14,9 @@ export component ExtensionDialogModal inherits Rectangle {
     visible: dialog.visible;
     background: Theme.bg-modal-backdrop;
 
-    TouchArea {}
+    TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+    }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -57,6 +59,7 @@ export component ExtensionDialogModal inherits Rectangle {
                         border-radius: Theme.radius-sm;
                         background: ota.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
                         ota := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             clicked => { root.respond-value(opt); }
                         }
@@ -109,7 +112,10 @@ export component SessionTreeModal inherits Rectangle {
     visible: open;
     background: Theme.bg-modal-backdrop;
 
-    TouchArea { clicked => { root.close(); } }
+    TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        clicked => { root.close(); }
+    }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -123,7 +129,9 @@ export component SessionTreeModal inherits Rectangle {
         drop-shadow-blur: 28px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #00000024;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         VerticalLayout {
             padding: 16px;
@@ -150,7 +158,9 @@ export component SessionTreeModal inherits Rectangle {
                         vertical-stretch: 0;
                         border-radius: Theme.radius-sm;
                         background: n.is-leaf ? Theme.bg-surface-active : (nta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
-                        nta := TouchArea {}
+                        nta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
+                        }
                         HorizontalLayout {
                             padding-left: 10px + (Math.min(n.depth, 6) * 14px);
                             padding-right: 8px;
@@ -186,7 +196,10 @@ export component TextInputModal inherits Rectangle {
     visible: open;
     background: Theme.bg-modal-backdrop;
 
-    TouchArea { clicked => { root.close(); } }
+    TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        clicked => { root.close(); }
+    }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -199,7 +212,9 @@ export component TextInputModal inherits Rectangle {
         border-color: Theme.border-subtle;
         drop-shadow-blur: 24px;
         drop-shadow-color: Theme.is-dark ? #00000072 : #00000020;
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
         modal-body := VerticalLayout {
             padding: 18px;
             spacing: 12px;
@@ -251,7 +266,10 @@ export component ModelConfigModal inherits Rectangle {
     visible: open;
     background: Theme.bg-modal-backdrop;
 
-    TouchArea { clicked => { root.close(); } }
+    TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        clicked => { root.close(); }
+    }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -266,7 +284,9 @@ export component ModelConfigModal inherits Rectangle {
         drop-shadow-color: Theme.is-dark ? #00000072 : #00000024;
         clip: true;
 
-        TouchArea {}
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
 
         VerticalLayout {
             spacing: 0px;

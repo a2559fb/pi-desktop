@@ -1,4 +1,4 @@
-import { Theme, TooltipHub } from "../theme.slint";
+import { Theme, TooltipHub, Interaction } from "../theme.slint";
 import { IconButton, StatusDot } from "common.slint";
 
 component Breadcrumb inherits Text {
@@ -102,6 +102,7 @@ export component TitleBar inherits Rectangle {
 
             WindowMoveArea {
                 TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
                     double-clicked => { root.window-toggle-maximize(); }
                 }
 
@@ -120,6 +121,7 @@ export component TitleBar inherits Rectangle {
                             background: proj-pill-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
                             proj-pill-ta := TouchArea {
+                                changed pressed => { Interaction.pointer-down = self.pressed; }
                                 mouse-cursor: pointer;
                                 changed has-hover => {
                                     if (self.has-hover) {
@@ -263,6 +265,7 @@ export component TitleBar inherits Rectangle {
                         }
 
                         close-ta := TouchArea {
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
                             changed has-hover => {
                                 if (self.has-hover) {

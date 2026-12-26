@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Theme, Interaction } from "../theme.slint";
 import {
     CatalogModelItem,
     CatalogProviderItem,
@@ -211,6 +211,7 @@ export component SettingsView inherits Rectangle {
                                 border-color: (root.default-model-popover-open || dm-ta.has-hover) ? Theme.border-strong : Theme.border-subtle;
 
                                 dm-ta := TouchArea {
+                                    changed pressed => { Interaction.pointer-down = self.pressed; }
                                     mouse-cursor: pointer;
                                     clicked => {
                                         root.open-default-model-picker(
@@ -517,6 +518,7 @@ export component SettingsView inherits Rectangle {
                                         background: p.is-selected ? Theme.bg-surface-active : (p-ta.has-hover ? Theme.bg-surface-hover : transparent);
 
                                         p-ta := TouchArea {
+                                            changed pressed => { Interaction.pointer-down = self.pressed; }
                                             mouse-cursor: pointer;
                                             clicked => { root.select-catalog-provider(p.id); }
                                         }
@@ -672,7 +674,9 @@ export component SettingsView inherits Rectangle {
                                     border-radius: 8px;
                                     background: m.is-editing ? Theme.bg-surface-active : (m-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
 
-                                    m-ta := TouchArea {}
+                                    m-ta := TouchArea {
+                                        changed pressed => { Interaction.pointer-down = self.pressed; }
+                                    }
 
                                     HorizontalLayout {
                                         padding-left: 12px;

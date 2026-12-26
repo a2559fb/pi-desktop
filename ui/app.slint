@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Theme, TooltipHub } from "theme.slint";
+import { Theme, TooltipHub, Interaction } from "theme.slint";
 export { TooltipHub }
 import {
     AttachmentChipItem,
@@ -50,6 +50,11 @@ export component MainWindow inherits Window {
     background: Theme.bg-canvas;
 
     in-out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <bool> pointer-down <=> Interaction.pointer-down;
+
+    changed pointer-down => {
+        root.pointer-down-changed(root.pointer-down);
+    }
 
     init => {
         Theme.system-is-dark = root.system-dark;
@@ -319,6 +324,7 @@ export component MainWindow inherits Window {
 
     // Callbacks — Chat, Composer & Popovers
     callback composer-text-changed(string);
+    callback pointer-down-changed(bool);
     callback send-prompt(string);
     callback abort-run;
     callback clear-queue;
