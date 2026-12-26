@@ -9,6 +9,21 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BRIDGE_ENTRY = resolve(__dirname, "../src/index.ts");
 
+test("session activity separates prompts and responses across UTF-8 chunks", async (t) => {
+  const { sessionTimes } = await import("../src/session-times.ts");
+  const dir = mkdtempSync(join(tmpdir(), "pi-session-times-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "test.jsonl");
+  const record = (role, timestamp, text = "") => JSON.stringify({ type: "message", message: { role, timestamp, text } });
+  const records = [record("user", 11), record("assistant", 12, "中\u2028文\u2029".repeat(12000)), record("toolResult", 14)];
+  writeFileSync(path, records.join("\n") + "\n{broken");
+  assert.deepEqual(await sessionTimes([path]), [{ lastPromptMs: 11, lastResponseMs: 12 }]);
+  writeFileSync(path, [...records, record("user", 21)].join("\n") + "\n");
+  assert.deepEqual(await sessionTimes([path, join(dir, "missing")]), [
+    { lastPromptMs: 21, lastResponseMs: 12 }, { lastPromptMs: 0, lastResponseMs: 0 },
+  ]);
+});
+
 function createRpcClient(agentDir, cwd) {
   const proc = spawn("pi", ["--mode", "rpc", "--no-session", "-e", BRIDGE_ENTRY], {
     cwd,
@@ -387,6 +402,8 @@ test("live pi RPC integration with pi-desktop-bridge", async () => {
     assert.equal(sessions.ok, true, JSON.stringify(sessions));
     assert.ok(sessions.data.sessions.length >= 1, "expected seeded session");
     assert.equal(sessions.data.sessions[0].gitBranch, "feature/demo");
+    assert.equal(sessions.data.sessions[0].lastPromptMs, nowMs);
+    assert.equal(sessions.data.sessions[0].lastResponseMs, nowMs);
 
     const analytics = await client.callBridge("analytics", { range: "30d" });
     assert.equal(analytics.ok, true, JSON.stringify(analytics));
@@ -399,6 +416,21 @@ test("live pi RPC integration with pi-desktop-bridge", async () => {
     assert.equal(cfg.data.desktop.statusBar.showContext, true);
     assert.equal(cfg.data.desktop.statusBar.contextStyle, "percent");
     assert.equal("footerJson" in cfg.data, false);
+
+    const member = join(agentDir, "member");
+    const projects = { [projDir]: { pinned: true, collapsed: false }, [member]: { parent: projDir } };
+    const grouped = await client.callBridge("config-set", {
+      target: "desktop", patch: { projects, workspaceSort: "response" },
+    });
+    assert.equal(grouped.ok, true);
+    assert.deepEqual(grouped.data.desktop.projects, projects);
+    await client.callBridge("config-set", {
+      target: "desktop", patch: { projects: { [member]: { parent: null }, [projDir]: { archived: true } } },
+    });
+    const restored = await client.callBridge("config-get");
+    assert.equal(restored.data.desktop.workspaceSort, "response");
+    assert.equal(restored.data.desktop.projects[member].parent, undefined);
+    assert.deepEqual(restored.data.desktop.projects[projDir], { pinned: true, collapsed: false, archived: true });
 
     const updated = await client.callBridge("config-set", {
       target: "globalSettings",

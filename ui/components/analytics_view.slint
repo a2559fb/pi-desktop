@@ -95,13 +95,13 @@ export component AnalyticsView inherits Rectangle {
                 VerticalLayout {
                     spacing: 2px;
                     Text {
-                        text: "Usage & Analytics";
+                        text: @tr("Usage & Analytics");
                         font-size: Theme.text-xl;
                         font-weight: 700;
                         color: Theme.text-primary;
                     }
                     Text {
-                        text: "Aggregated from local Pi session logs by pi-desktop-bridge";
+                        text: @tr("Aggregated from local Pi session logs by pi-desktop-bridge");
                         font-size: 12px;
                         color: Theme.text-muted;
                     }
@@ -121,7 +121,7 @@ export component AnalyticsView inherits Rectangle {
                                 padding-left: 9px;
                                 padding-right: 9px;
                                 Text {
-                                    text: "Loading…";
+                                    text: @tr("Loading…");
                                     font-size: 11.5px;
                                     color: Theme.text-secondary;
                                     vertical-alignment: center;
@@ -129,12 +129,12 @@ export component AnalyticsView inherits Rectangle {
                             }
                         }
                     }
-                    VerticalLayout { alignment: center; ActionButton { label: "Today"; active: root.selected-range == "today"; subtle: root.selected-range != "today"; clicked => { root.range-changed("today"); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "7D"; active: root.selected-range == "7d"; subtle: root.selected-range != "7d"; clicked => { root.range-changed("7d"); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "30D"; active: root.selected-range == "30d"; subtle: root.selected-range != "30d"; clicked => { root.range-changed("30d"); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "All"; active: root.selected-range == "all"; subtle: root.selected-range != "all"; clicked => { root.range-changed("all"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Today"); active: root.selected-range == "today"; subtle: root.selected-range != "today"; clicked => { root.range-changed("today"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("7D"); active: root.selected-range == "7d"; subtle: root.selected-range != "7d"; clicked => { root.range-changed("7d"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("30D"); active: root.selected-range == "30d"; subtle: root.selected-range != "30d"; clicked => { root.range-changed("30d"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("All"); active: root.selected-range == "all"; subtle: root.selected-range != "all"; clicked => { root.range-changed("all"); } } }
                     Rectangle { width: 4px; }
-                    VerticalLayout { alignment: center; ActionButton { label: "Refresh"; has-icon: true; icon: @image-url("../../assets/icons/refresh.svg"); icon-size: 13px; clicked => { root.refresh(); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Refresh"); has-icon: true; icon: @image-url("../../assets/icons/refresh.svg"); icon-size: 13px; clicked => { root.refresh(); } } }
                 }
             }
 
@@ -159,22 +159,22 @@ export component AnalyticsView inherits Rectangle {
             HorizontalLayout {
                 spacing: 12px;
                 KpiCard {
-                    label: "TOTAL COST";
+                    label: @tr("TOTAL COST");
                     value: root.kpi-cost-value;
                     sub: root.kpi-cost-sub;
                 }
                 KpiCard {
-                    label: "TOTAL TOKENS";
+                    label: @tr("TOTAL TOKENS");
                     value: root.kpi-tokens-value;
                     sub: root.kpi-tokens-sub;
                 }
                 KpiCard {
-                    label: "CACHE HIT RATE";
+                    label: @tr("CACHE HIT RATE");
                     value: root.kpi-cache-value;
                     sub: root.kpi-cache-sub;
                 }
                 KpiCard {
-                    label: "SESSIONS";
+                    label: @tr("SESSIONS");
                     value: root.kpi-activity-value;
                     sub: root.kpi-activity-sub;
                 }
@@ -182,7 +182,7 @@ export component AnalyticsView inherits Rectangle {
 
             // Token Composition Bar (monochrome ramp)
             SectionCard {
-                title: "Token Composition";
+                title: @tr("Token Composition");
                 subtitle: root.token-legend;
 
                 Rectangle {
@@ -205,30 +205,30 @@ export component AnalyticsView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-1; } }
-                        Text { text: "Input"; font-size: 12px; color: Theme.text-secondary; }
+                        Text { text: @tr("Input"); font-size: 12px; color: Theme.text-secondary; }
                     }
                     HorizontalLayout {
                         spacing: 6px;
                         VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-2; } }
-                        Text { text: "Cache Read"; font-size: 12px; color: Theme.text-secondary; }
+                        Text { text: @tr("Cache Read"); font-size: 12px; color: Theme.text-secondary; }
                     }
                     HorizontalLayout {
                         spacing: 6px;
                         VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-3; } }
-                        Text { text: "Cache Write"; font-size: 12px; color: Theme.text-secondary; }
+                        Text { text: @tr("Cache Write"); font-size: 12px; color: Theme.text-secondary; }
                     }
                     HorizontalLayout {
                         spacing: 6px;
                         VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-4; } }
-                        Text { text: "Output"; font-size: 12px; color: Theme.text-secondary; }
+                        Text { text: @tr("Output"); font-size: 12px; color: Theme.text-secondary; }
                     }
                 }
             }
 
             // Daily Usage Bar Chart
             SectionCard {
-                title: "Daily Usage";
-                subtitle: daily-bars.length == 0 ? "No data in selected time range" : "Token volume by day";
+                title: @tr("Daily Usage");
+                subtitle: daily-bars.length == 0 ? @tr("No data in selected time range") : @tr("Token volume by day");
 
                 if daily-bars.length > 0 : HorizontalLayout {
                     height: 150px;
@@ -269,8 +269,8 @@ export component AnalyticsView inherits Rectangle {
 
             // Live Extension Statuses
             if live-statuses.length > 0 : SectionCard {
-                title: "Extension Statuses";
-                subtitle: "Active status lines published by installed Pi extensions";
+                title: @tr("Extension Statuses");
+                subtitle: @tr("Active status lines published by installed Pi extensions");
                 for kv in live-statuses : HorizontalLayout {
                     height: 24px;
                     alignment: space-between;
@@ -294,8 +294,8 @@ export component AnalyticsView inherits Rectangle {
 
                 SectionCard {
                     horizontal-stretch: 1;
-                    title: "By Model";
-                    if by-model.length == 0 : Text { text: "No model records"; font-size: 12px; color: Theme.text-muted; }
+                    title: @tr("By Model");
+                    if by-model.length == 0 : Text { text: @tr("No model records"); font-size: 12px; color: Theme.text-muted; }
                     for row in by-model : VerticalLayout {
                         spacing: 4px;
                         HorizontalLayout {
@@ -323,8 +323,8 @@ export component AnalyticsView inherits Rectangle {
 
                 SectionCard {
                     horizontal-stretch: 1;
-                    title: "By Workspace";
-                    if by-project.length == 0 : Text { text: "No workspace records"; font-size: 12px; color: Theme.text-muted; }
+                    title: @tr("By Workspace");
+                    if by-project.length == 0 : Text { text: @tr("No workspace records"); font-size: 12px; color: Theme.text-muted; }
                     for row in by-project : VerticalLayout {
                         spacing: 4px;
                         HorizontalLayout {
@@ -353,8 +353,8 @@ export component AnalyticsView inherits Rectangle {
 
             // Top Tools
             SectionCard {
-                title: "Top Tool Calls";
-                if top-tools.length == 0 : Text { text: "No tool calls recorded in range"; font-size: 12px; color: Theme.text-muted; }
+                title: @tr("Top Tool Calls");
+                if top-tools.length == 0 : Text { text: @tr("No tool calls recorded in range"); font-size: 12px; color: Theme.text-muted; }
                 for row in top-tools : HorizontalLayout {
                     height: 22px;
                     spacing: 12px;

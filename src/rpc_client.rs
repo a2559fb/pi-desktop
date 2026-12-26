@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, Notify, oneshot};
 use tracing::{debug, warn};
 
 use crate::protocol::{
@@ -36,7 +36,8 @@ pub struct RpcSpawnOptions {
 
 pub struct RpcWorker {
     stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
+    disconnected: Arc<Notify>,
     pending_rpc: Arc<Mutex<HashMap<String, oneshot::Sender<RpcResponse>>>>,
     pending_bridge: Arc<Mutex<HashMap<String, oneshot::Sender<BridgeResponseEnvelope>>>>,
     seq: AtomicU64,
@@ -65,7 +66,8 @@ impl RpcWorker {
         for (k, v) in opts.extra_env {
             cmd.env(k, v);
         }
-        cmd.stdin(Stdio::piped())
+        cmd.kill_on_drop(true)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -113,7 +115,7 @@ impl RpcWorker {
                         let mut tail = stderr_buf_clone.lock().await;
                         tail.push_str(&line);
                         if tail.len() > 4096 {
-                            let drain_to = tail.len() - 4096;
+                            let drain_to = tail.ceil_char_boundary(tail.len() - 4096);
                             tail.drain(..drain_to);
                         }
                     }
@@ -127,12 +129,33 @@ impl RpcWorker {
         let pending_bridge_clone = pending_bridge.clone();
         let alive_clone = alive.clone();
         let event_tx_clone = event_tx.clone();
+        let child = Arc::new(Mutex::new(child));
+        let child_ref = child.clone();
+        let disconnected = Arc::new(Notify::new());
+        let disconnect = disconnected.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::with_capacity(4096);
-            loop {
+            let mut poll = tokio::time::interval(Duration::from_secs(1));
+            let mut code = None;
+            'records: loop {
                 line.clear();
-                match reader.read_until(b'\n', &mut line).await {
+                // Descendants may inherit stdout and keep the pipe open after Pi exits.
+                // read_until is cancellation safe when the partial buffer is retained.
+                let result = loop {
+                    tokio::select! {
+                        biased;
+                        _ = disconnect.notified() => break 'records,
+                        result = reader.read_until(b'\n', &mut line) => break result,
+                        _ = poll.tick() => {
+                            if let Ok(Some(status)) = child_ref.lock().await.try_wait() {
+                                code = status.code();
+                                break 'records;
+                            }
+                        }
+                    }
+                };
+                match result {
                     Ok(0) => break,
                     Ok(_) => {
                         let trimmed = line
@@ -152,7 +175,7 @@ impl RpcWorker {
                                         continue;
                                     }
                                 }
-                                debug!("Unhandled RPC response: {:?}", resp);
+                                debug!("Ignoring late RPC response for {}", resp.command);
                             }
                             Ok(RpcIncoming::ExtensionUiRequest(req)) => {
                                 if req.method == "setStatus"
@@ -237,14 +260,19 @@ impl RpcWorker {
             }
             let tail = stderr_buf.lock().await.clone();
             let _ = event_tx_clone.send(WorkerEvent::Exited {
-                code: None,
+                code,
                 stderr_tail: tail,
             });
+            let mut child = child_ref.lock().await;
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill().await;
+            }
         });
 
         Ok(Self {
             stdin: Mutex::new(Some(stdin)),
-            child: Mutex::new(child),
+            child,
+            disconnected,
             pending_rpc,
             pending_bridge,
             seq: AtomicU64::new(1),
@@ -260,11 +288,22 @@ impl RpcWorker {
         let mut line = serde_json::to_vec(value)?;
         line.push(b'\n');
         let mut guard = self.stdin.lock().await;
+        if !self.is_alive() {
+            return Err(anyhow!("pi RPC disconnected"));
+        }
         let stdin = guard
             .as_mut()
             .ok_or_else(|| anyhow!("pi RPC stdin already closed"))?;
-        stdin.write_all(&line).await?;
-        stdin.flush().await?;
+        if let Err(e) = async {
+            stdin.write_all(&line).await?;
+            stdin.flush().await
+        }
+        .await
+        {
+            self.alive.store(false, Ordering::SeqCst);
+            self.disconnected.notify_one();
+            return Err(e.into());
+        }
         Ok(())
     }
 

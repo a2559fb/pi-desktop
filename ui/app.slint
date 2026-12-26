@@ -13,6 +13,7 @@ import {
     EffortMapRow,
     ExtensionDialogState,
     ModelOptionItem,
+    EditorChange,
     ProjectGroupItem,
     ProjectPickerOption,
     SessionListItem,
@@ -87,10 +88,11 @@ export component MainWindow inherits Window {
     in-out property <bool> has-session: false;
     in-out property <bool> can-switch-project: false;
     in-out property <bool> active-is-standalone: false;
-    in-out property <string> session-title: "New conversation";
+    pure callback breadcrumb(string, int) -> string;
+    in-out property <string> session-title: @tr("New conversation");
     in-out property <string> project-name: "";
     in-out property <string> project-branch: "";
-    in-out property <string> active-model-label: "No model";
+    in-out property <string> active-model-label: @tr("No model");
     in-out property <string> active-thinking-label: "off";
     in-out property <string> active-thinking-display: "";
     in-out property <bool> model-supports-reasoning: false;
@@ -163,7 +165,7 @@ export component MainWindow inherits Window {
     in-out property <[string]> settings-model-options;
     in-out property <string> settings-default-provider: "(automatic)";
     in-out property <string> settings-default-model: "(automatic)";
-    in-out property <string> settings-default-model-display: "Automatic (Pi default)";
+    in-out property <string> settings-default-model-display: @tr("Automatic (Pi default)");
     in-out property <string> settings-default-provider-display: "";
     in-out property <bool> settings-model-popover-open: false;
     in-out property <string> settings-model-popover-target: "global"; // "global" | "project"
@@ -241,7 +243,7 @@ export component MainWindow inherits Window {
     in-out property <[string]> project-settings-model-options;
     in-out property <string> project-settings-provider: "inherit";
     in-out property <string> project-settings-model: "inherit";
-    in-out property <string> project-settings-model-display: "Inherit global default";
+    in-out property <string> project-settings-model-display: @tr("Inherit global default");
     in-out property <string> project-settings-provider-display: "";
     in-out property <string> project-settings-thinking: "inherit";
     in-out property <bool> project-settings-hide-thinking: false;
@@ -276,7 +278,8 @@ export component MainWindow inherits Window {
     property <length> composer-left-x: root.pane-x + Math.max(28px, (root.pane-w - 780px) / 2);
     property <length> composer-right-x: root.composer-left-x + Math.min(780px, Math.max(0px, root.pane-w - 56px));
     property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 56px;
-    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 182px : 154px);
+    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 182px : 154px) - root.editor-growth;
+    property <length> editor-growth;
 
     // Callbacks — Custom Window Chrome
     callback window-minimize;
@@ -295,7 +298,8 @@ export component MainWindow inherits Window {
     callback open-project-settings(string);
     callback new-chat-global;
     callback new-chat-in-project(string);
-    callback toggle-project(string);
+    in-out property <bool> show-archived;
+    callback project-action(string, string);
     callback select-session(string);
     callback request-rename-session(string, string);
     callback delete-session(string);
@@ -314,10 +318,10 @@ export component MainWindow inherits Window {
     callback select-model-with-effort(string, string, string);
     callback attach-image;
     callback remove-attachment(string);
-    callback apply-command(string);
+    callback continue-list(string, int) -> EditorChange;
     callback toggle-thinking(string);
-    callback toggle-work-segment(string);
-    callback toggle-step-tools(string);
+    callback toggle-work-segment(string, bool);
+    callback toggle-step-tools(string, bool);
     callback toggle-tool(string, string);
     callback copy-text(string);
     callback link-clicked(string);
@@ -423,9 +427,9 @@ export component MainWindow inherits Window {
                 sidebar-collapsed: root.sidebar-collapsed;
                 search-open: root.sidebar-search-open;
                 active-page: root.active-page;
-                project-name: root.project-name;
-                project-settings-name: root.project-settings-name;
-                session-title: root.session-title;
+                project-name: root.breadcrumb(root.project-name, 20);
+                project-settings-name: root.breadcrumb(root.project-settings-name, 20);
+                session-title: root.breadcrumb(root.session-title, 32);
                 is-streaming: root.is-streaming;
                 can-switch-project: root.can-switch-project;
                 window-maximized: root.window-maximized;
@@ -512,7 +516,8 @@ export component MainWindow inherits Window {
                         root.active-page = 0;
                         root.new-chat-in-project(cwd);
                     }
-                    toggle-project(cwd) => { root.toggle-project(cwd); }
+                    show-archived: root.show-archived;
+                    project-action(cwd, action) => { root.project-action(cwd, action); }
                     select-session(k) => {
                         root.model-popover-open = false;
                         root.context-popover-open = false;
@@ -551,8 +556,8 @@ export component MainWindow inherits Window {
                             copy-text(t) => { root.copy-text(t); }
                             link-clicked(u) => { root.link-clicked(u); }
                             toggle-thinking(id) => { root.toggle-thinking(id); }
-                            toggle-work-segment(wid) => { root.toggle-work-segment(wid); }
-                            toggle-step-tools(sid) => { root.toggle-step-tools(sid); }
+                            toggle-work-segment(wid, open) => { root.toggle-work-segment(wid, open); }
+                            toggle-step-tools(sid, open) => { root.toggle-step-tools(sid, open); }
                             toggle-tool(mid, tid) => { root.toggle-tool(mid, tid); }
                             open-tree-modal => { root.open-tree-modal(); }
                             quick-prompt(p) => { root.quick-prompt(p); }
@@ -614,7 +619,8 @@ export component MainWindow inherits Window {
                             }
                             attach-image => { root.attach-image(); }
                             remove-attachment(id) => { root.remove-attachment(id); }
-                            apply-command(name) => { root.apply-command(name); }
+                            continue-list(text, pos) => { root.continue-list(text, pos) }
+                            editor-resized(growth) => { root.editor-growth = growth; }
                             open-tools-settings => {
                                 root.settings-tab = 1;
                                 root.active-page = 2;
@@ -856,7 +862,7 @@ export component MainWindow inherits Window {
     SettingsModelPopover {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.settings-model-popover-open && (root.active-page == 2 || root.active-page == 3);
-        auto-option-label: root.settings-model-popover-target == "project" ? "Inherit global default" : "Automatic (Pi default)";
+        auto-option-label: root.settings-model-popover-target == "project" ? @tr("Inherit global default") : @tr("Automatic (Pi default)");
         auto-option-selected: root.settings-model-auto-selected;
         query <=> root.settings-model-picker-query;
         models: root.settings-model-picker-options;

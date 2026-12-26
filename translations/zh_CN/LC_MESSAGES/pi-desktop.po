@@ -1,0 +1,860 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "New conversation"
+msgstr "新对话"
+
+msgid "No model"
+msgstr "未选择模型"
+
+msgid "Automatic (Pi default)"
+msgstr "自动（Pi 默认）"
+
+msgid "Inherit global default"
+msgstr "继承全局默认值"
+
+msgid "Rename"
+msgstr "重命名"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "New Conversation"
+msgstr "新建对话"
+
+msgid "Search conversations…"
+msgstr "搜索对话…"
+
+msgid "Close search"
+msgstr "关闭搜索"
+
+msgid "Conversations"
+msgstr "独立对话"
+
+msgid "Projects"
+msgstr "项目"
+
+msgid "Hide archived projects"
+msgstr "隐藏已归档项目"
+
+msgid "Show archived projects"
+msgstr "显示已归档项目"
+
+msgid "Sort workspaces"
+msgstr "项目排序"
+
+msgid "Open workspace folder"
+msgstr "打开项目文件夹"
+
+msgid "No projects yet"
+msgstr "暂无项目"
+
+msgid "Click the folder icon to add one"
+msgstr "点击文件夹图标添加项目"
+
+msgid "Add folder to project"
+msgstr "将文件夹加入此项目"
+
+msgid "Unpin project"
+msgstr "取消置顶"
+
+msgid "Pin project"
+msgstr "置顶项目"
+
+msgid "Restore project"
+msgstr "取消归档"
+
+msgid "Archive project"
+msgstr "归档项目"
+
+msgid "Project settings"
+msgstr "项目设置"
+
+msgid "New conversation in workspace"
+msgstr "在此目录新建对话"
+
+msgid "Detach folder"
+msgstr "将文件夹拆为独立项目"
+
+msgid "Analytics"
+msgstr "用量统计"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "Arguments"
+msgstr "参数"
+
+msgid "Copy arguments"
+msgstr "复制参数"
+
+msgid "Error output"
+msgstr "错误输出"
+
+msgid "Output"
+msgstr "输出"
+
+msgid "Copy output"
+msgstr "复制输出"
+
+msgid "Working… ⌄"
+msgstr "处理中… ⌄"
+
+msgid "Worked"
+msgstr "已完成"
+
+msgid "Open a workspace or send a message below"
+msgstr "打开项目或在下方发送消息"
+
+msgid "Explore codebase"
+msgstr "了解代码库"
+
+msgid "Give me a concise architectural overview of this project."
+msgstr "请简要介绍这个项目的架构。"
+
+msgid "Review git diff"
+msgstr "审查改动"
+
+msgid "Inspect git status and git diff, then summarize the changes and any risks."
+msgstr "请检查 git status 和 git diff，概述改动和潜在风险。"
+
+msgid "Run tests"
+msgstr "运行测试"
+
+msgid "Find and run the project's test suite and report results."
+msgstr "请找到并运行项目的测试，报告结果。"
+
+msgid "Loading earlier messages…"
+msgstr "正在加载更早的消息…"
+
+msgid "Load earlier messages ("
+msgstr "加载更早的消息（还剩 "
+
+msgid " more)"
+msgstr " 条）"
+
+msgid "1 image"
+msgstr "1 张图片"
+
+msgid " images"
+msgstr " 张图片"
+
+msgid "Copy turn"
+msgstr "复制本轮对话"
+
+msgid "Fork or navigate tree"
+msgstr "分叉或浏览会话树"
+
+msgid "Compacting conversation context…"
+msgstr "正在压缩对话上下文…"
+
+msgid "Jump to bottom"
+msgstr "回到底部"
+
+msgid " steering · "
+msgstr " 条引导 · "
+
+msgid " follow-up queued"
+msgstr " 条后续消息排队中"
+
+msgid "Clear & Edit"
+msgstr "清空并编辑"
+
+msgid "Switch project"
+msgstr "切换项目"
+
+msgid "Configure active tools"
+msgstr "配置启用的工具"
+
+msgid "No project"
+msgstr "无项目"
+
+msgid "Remove attachment"
+msgstr "移除附件"
+
+msgid "Send a steering instruction (Enter) or follow-up (Alt+Enter)…"
+msgstr "发送引导指令（Enter）或追加消息（Alt+Enter）…"
+
+msgid "Ask anything, / for commands, ! for shell…"
+msgstr "输入问题，/ 查看命令，Tab 补全，Shift+Enter 换行，! 执行命令…"
+
+msgid "Attach image"
+msgstr "添加图片"
+
+msgid "Select model & reasoning effort"
+msgstr "选择模型和推理强度"
+
+msgid "Context window and usage"
+msgstr "上下文窗口和用量"
+
+msgid "Context window & usage"
+msgstr "上下文窗口和用量"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Send steering instruction (Enter)"
+msgstr "发送引导指令（Enter）"
+
+msgid "Send message (Enter)"
+msgstr "发送消息（Enter）"
+
+msgid "Usage & Analytics"
+msgstr "用量统计"
+
+msgid "Aggregated from local Pi session logs by pi-desktop-bridge"
+msgstr "由 pi-desktop-bridge 根据本地 Pi 会话日志汇总"
+
+msgid "Loading…"
+msgstr "加载中…"
+
+msgid "Today"
+msgstr "今天"
+
+msgid "7D"
+msgstr "7 天"
+
+msgid "30D"
+msgstr "30 天"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "TOTAL COST"
+msgstr "总费用"
+
+msgid "TOTAL TOKENS"
+msgstr "Token 总数"
+
+msgid "CACHE HIT RATE"
+msgstr "缓存命中率"
+
+msgid "SESSIONS"
+msgstr "会话数"
+
+msgid "Token Composition"
+msgstr "Token 构成"
+
+msgid "Input"
+msgstr "输入"
+
+msgid "Cache Read"
+msgstr "缓存读取"
+
+msgid "Cache Write"
+msgstr "缓存写入"
+
+msgid "Daily Usage"
+msgstr "每日用量"
+
+msgid "No data in selected time range"
+msgstr "所选时间范围内没有数据"
+
+msgid "Token volume by day"
+msgstr "每日 Token 用量"
+
+msgid "Extension Statuses"
+msgstr "扩展状态"
+
+msgid "Active status lines published by installed Pi extensions"
+msgstr "已安装的 Pi 扩展发布的状态信息"
+
+msgid "By Model"
+msgstr "按模型"
+
+msgid "No model records"
+msgstr "暂无模型记录"
+
+msgid "By Workspace"
+msgstr "按项目"
+
+msgid "No workspace records"
+msgstr "暂无项目记录"
+
+msgid "Top Tool Calls"
+msgstr "常用工具"
+
+msgid "No tool calls recorded in range"
+msgstr "所选时间范围内没有工具调用"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Tools & Context"
+msgstr "工具和上下文"
+
+msgid "Extensions"
+msgstr "扩展"
+
+msgid "Providers & Models"
+msgstr "服务商和模型"
+
+msgid "Composer Bar"
+msgstr "输入栏"
+
+msgid "Reload"
+msgstr "重新加载"
+
+msgid "Appearance & Desktop"
+msgstr "外观和桌面"
+
+msgid "Stored in ~/.pi/agent/pi-desktop.json without altering Pi core"
+msgstr "保存在 ~/.pi/agent/pi-desktop.json，不修改 Pi 核心"
+
+msgid "Theme"
+msgstr "主题"
+
+msgid "System"
+msgstr "跟随系统"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Max idle warm sessions"
+msgstr "最大空闲会话数"
+
+msgid "Custom pi binary path"
+msgstr "自定义 pi 可执行文件路径"
+
+msgid "pi (auto-detect)"
+msgstr "pi（自动检测）"
+
+msgid "Global Model & Interaction Defaults"
+msgstr "全局模型和交互默认值"
+
+msgid "Auto-saves to ~/.pi/agent/settings.json (preserving unknown keys). Configure providers and models visually in the Providers & Models tab."
+msgstr "自动保存至 ~/.pi/agent/settings.json 并保留未知字段。在“服务商和模型”中管理模型。"
+
+msgid "Default Model"
+msgstr "默认模型"
+
+msgid "Default Thinking Level"
+msgstr "默认推理强度"
+
+msgid "Hide thinking blocks by default"
+msgstr "默认隐藏思考过程"
+
+msgid "Steering delivery mode"
+msgstr "引导消息发送方式"
+
+msgid "Follow-up delivery mode"
+msgstr "后续消息发送方式"
+
+msgid "Prompt cache warming"
+msgstr "提示缓存预热"
+
+msgid "Default project trust"
+msgstr "默认项目信任状态"
+
+msgid "Default & Active Tools"
+msgstr "默认和当前工具"
+
+msgid "Saved to defaultTools and applied live to the active session"
+msgstr "保存至 defaultTools，立即应用于当前会话"
+
+msgid "Compaction"
+msgstr "上下文压缩"
+
+msgid "Auto-saves changes to settings.json"
+msgstr "自动保存到 settings.json"
+
+msgid "Auto compaction enabled"
+msgstr "启用自动压缩"
+
+msgid "Reserve tokens"
+msgstr "预留 Token 数"
+
+msgid "Keep recent tokens"
+msgstr "保留最近的 Token 数"
+
+msgid "Network & Retries"
+msgstr "网络和重试"
+
+msgid "Auto retry transient failures"
+msgstr "遇到临时故障自动重试"
+
+msgid "Max retries"
+msgstr "最大重试次数"
+
+msgid "Preferred transport"
+msgstr "首选传输方式"
+
+msgid "HTTP proxy URL"
+msgstr "HTTP 代理地址"
+
+msgid "Built-in Extensions"
+msgstr "内置扩展"
+
+msgid "Managed cleanly via +/-builtin:<name> entries in settings.json"
+msgstr "通过 settings.json 中的 +/-builtin:<name> 管理"
+
+msgid "Installed Pi Packages"
+msgstr "已安装的 Pi 包"
+
+msgid "npm:, git:, or local package paths configured in settings.json"
+msgstr "settings.json 中配置的 npm:、git: 或本地包路径"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Custom Extension Paths"
+msgstr "自定义扩展路径"
+
+msgid "Add Provider"
+msgstr "添加服务商"
+
+msgid "Refresh providers & models"
+msgstr "刷新服务商和模型"
+
+msgid "Refreshing catalog…"
+msgstr "正在刷新目录…"
+
+msgid "No providers loaded"
+msgstr "未加载服务商"
+
+msgid " enabled"
+msgstr " 个已启用"
+
+msgid " · custom"
+msgstr " · 自定义"
+
+msgid "1 model"
+msgstr "1 个模型"
+
+msgid " models"
+msgstr " 个模型"
+
+msgid "New Custom Provider"
+msgstr "新增自定义服务商"
+
+msgid "Changes save atomically to ~/.pi/agent/models.json (auth.json secrets are never read or exposed)"
+msgstr "原子保存到 ~/.pi/agent/models.json，不读取或显示 auth.json 中的凭据"
+
+msgid "Provider ID"
+msgstr "服务商 ID"
+
+msgid "Display Name"
+msgstr "显示名称"
+
+msgid "Optional friendly label"
+msgstr "可选名称"
+
+msgid "API Protocol"
+msgstr "API 协议"
+
+msgid "Base URL"
+msgstr "基础地址"
+
+msgid "API Key / Env Var"
+msgstr "API 密钥或环境变量"
+
+msgid "Send Authorization: Bearer header"
+msgstr "发送 Authorization: Bearer 请求头"
+
+msgid "Authenticated"
+msgstr "已认证"
+
+msgid "New"
+msgstr "新增"
+
+msgid "Override / Key optional"
+msgstr "覆盖配置 / 密钥可选"
+
+msgid "Delete Provider"
+msgstr "删除服务商"
+
+msgid "Reset Override"
+msgstr "重置覆盖项"
+
+msgid "Create Provider"
+msgstr "创建服务商"
+
+msgid "Save Provider"
+msgstr "保存服务商"
+
+msgid "Models"
+msgstr "模型"
+
+msgid "Toggle which models appear in the chat picker via settings.json enabledModels, or customize metadata & effort mapping per model"
+msgstr "通过 settings.json 的 enabledModels 控制可选模型，也可以逐个配置模型信息和推理强度映射"
+
+msgid "Filter models…"
+msgstr "筛选模型…"
+
+msgid "Enable All"
+msgstr "全部启用"
+
+msgid "Disable All"
+msgstr "全部禁用"
+
+msgid "Add Model"
+msgstr "添加模型"
+
+msgid "No models in this provider yet. Click 'Add Model' to create one."
+msgstr "该服务商暂无模型，点击“添加模型”创建。"
+
+msgid " · ctx "
+msgstr " · 上下文 "
+
+msgid " · max "
+msgstr " · 上限 "
+
+msgid " · reasoning"
+msgstr " · 推理"
+
+msgid "Configure"
+msgstr "配置"
+
+msgid "Composer Tray Bar Preview"
+msgstr "输入栏预览"
+
+msgid "Integrated directly above the input card — organized solely by pi-desktop from bridge telemetry & Pi RPC"
+msgstr "显示在输入框上方，由桌面端根据桥接遥测和 Pi RPC 数据生成"
+
+msgid "Context style:"
+msgstr "上下文样式："
+
+msgid "Percent"
+msgstr "百分比"
+
+msgid "Tokens"
+msgstr "Token 数"
+
+msgid "Remaining"
+msgstr "剩余量"
+
+msgid "Context Alert Thresholds"
+msgstr "上下文警告阈值"
+
+msgid "Warning at %"
+msgstr "警告阈值 %"
+
+msgid "Critical at %"
+msgstr "严重阈值 %"
+
+msgid "Composer Bar Modules"
+msgstr "输入栏模块"
+
+msgid "Saved under statusBar in ~/.pi/agent/pi-desktop.json"
+msgstr "保存至 ~/.pi/agent/pi-desktop.json 的 statusBar 字段"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Deny"
+msgstr "拒绝"
+
+msgid "Allow"
+msgstr "允许"
+
+msgid "Submit"
+msgstr "提交"
+
+msgid "Session Tree & Fork"
+msgstr "会话树与分叉"
+
+msgid "Clone Branch"
+msgstr "克隆分支"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Jump"
+msgstr "跳转"
+
+msgid "Fork"
+msgstr "分叉"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "Add Custom Model"
+msgstr "添加自定义模型"
+
+msgid "Configure "
+msgstr "配置 "
+
+msgid "Writes to providers.<id>.models[] in models.json"
+msgstr "写入 models.json 的 providers.<id>.models[]"
+
+msgid "Writes to providers.<id>.modelOverrides.<modelId> in models.json without replacing built-in models"
+msgstr "写入 models.json 的 providers.<id>.modelOverrides.<modelId>，保留内置模型"
+
+msgid "Model ID"
+msgstr "模型 ID"
+
+msgid "Shown in model picker"
+msgstr "显示在模型选择器中"
+
+msgid "API Override"
+msgstr "API 覆盖项"
+
+msgid "Reasoning / Thinking"
+msgstr "推理 / 思考"
+
+msgid "Supports Images"
+msgstr "支持图片"
+
+msgid "Context Window"
+msgstr "上下文窗口"
+
+msgid "Max Output"
+msgstr "最大输出"
+
+msgid "Default Effort (modelThinkingLevels)"
+msgstr "默认推理强度（modelThinkingLevels）"
+
+msgid "Pricing (USD per 1M tokens)"
+msgstr "价格（美元 / 百万 Token）"
+
+msgid "In"
+msgstr "输入"
+
+msgid "Out"
+msgstr "输出"
+
+msgid "CacheR"
+msgstr "缓存读取"
+
+msgid "CacheW"
+msgstr "缓存写入"
+
+msgid "Effort Mapping (thinkingLevelMap)"
+msgstr "推理强度映射（thinkingLevelMap）"
+
+msgid "Provider effort value (e.g. extra_high)"
+msgstr "服务商强度值（如 extra_high）"
+
+msgid "Delete Model"
+msgstr "删除模型"
+
+msgid "Save Model Config"
+msgstr "保存模型配置"
+
+msgid "Dismiss"
+msgstr "关闭"
+
+msgid "Toggle sidebar"
+msgstr "切换侧栏"
+
+msgid "Search conversations"
+msgstr "搜索对话"
+
+msgid "Project Settings"
+msgstr "项目设置"
+
+msgid "Working…"
+msgstr "处理中…"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Restore"
+msgstr "还原"
+
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "No active window"
+msgstr "无活动窗口"
+
+msgid "Instructions and tools"
+msgstr "指令和工具"
+
+msgid "Conversation"
+msgstr "对话"
+
+msgid "Free"
+msgstr "可用"
+
+msgid "Usage"
+msgstr "用量"
+
+msgid "Current Session"
+msgstr "当前会话"
+
+msgid "Prompt cache"
+msgstr "提示缓存"
+
+msgid "Session spend"
+msgstr "会话费用"
+
+msgid "Open full Analytics"
+msgstr "查看完整统计"
+
+msgid "Model"
+msgstr "模型"
+
+msgid "Refresh models"
+msgstr "刷新模型"
+
+msgid "Filter providers or models…"
+msgstr "筛选服务商或模型…"
+
+msgid "No matching models"
+msgstr "没有匹配的模型"
+
+msgid "Manage Models"
+msgstr "管理模型"
+
+msgid "Thinking effort"
+msgstr "推理强度"
+
+msgid "Workspace"
+msgstr "项目"
+
+msgid "Standalone conversation"
+msgstr "独立对话"
+
+msgid "Add Project Folder…"
+msgstr "添加项目文件夹…"
+
+msgid "Recent activity"
+msgstr "最近活动"
+
+msgid "Last prompt"
+msgstr "最近提问"
+
+msgid "Last response"
+msgstr "最近回复"
+
+msgid "Name (A–Z)"
+msgstr "按名称（A–Z）"
+
+msgid "Most sessions"
+msgstr "会话数量"
+
+msgid "Project Trust"
+msgstr "项目信任"
+
+msgid "Controls whether project-local .pi settings, extensions, and MCP servers are loaded automatically"
+msgstr "控制是否自动加载项目 .pi 目录中的设置、扩展和 MCP 服务"
+
+msgid "Trust status"
+msgstr "信任状态"
+
+msgid "Ask"
+msgstr "询问"
+
+msgid "Trusted"
+msgstr "信任"
+
+msgid "Untrusted"
+msgstr "不信任"
+
+msgid "Model & Interaction Overrides"
+msgstr "模型和交互覆盖项"
+
+msgid "Auto-saves changes to .pi/settings.json. Choose 'Inherit global default' or 'inherit' to fall back to global defaults"
+msgstr "自动保存到 .pi/settings.json。选择“继承全局默认值”或 inherit 使用全局设置"
+
+msgid "Thinking Level"
+msgstr "推理强度"
+
+msgid "Hide thinking blocks"
+msgstr "隐藏思考过程"
+
+msgid "Compaction, Retries & Transport"
+msgstr "压缩、重试和传输"
+
+msgid "Project Extensions & Packages"
+msgstr "项目扩展和包"
+
+msgid "Stored in .pi/settings.json for this project only"
+msgstr "保存到 .pi/settings.json，仅对本项目生效"
+
+msgid "Packages"
+msgstr "包"
+
+msgid "Extension Paths"
+msgstr "扩展路径"
+
+msgid "Project MCP Config (.pi/mcp.json)"
+msgstr "项目 MCP 配置（.pi/mcp.json）"
+
+msgid "Atomic save for project-scoped MCP server definitions"
+msgstr "以原子方式保存项目级 MCP 服务定义"
+
+msgid "Save mcp.json"
+msgstr "保存 mcp.json"
+
+msgid "inherit"
+msgstr "继承全局默认值"
+
+msgid "off"
+msgstr "关闭"
+
+msgid "minimal"
+msgstr "最低"
+
+msgid "low"
+msgstr "低"
+
+msgid "medium"
+msgstr "中"
+
+msgid "high"
+msgstr "高"
+
+msgid "xhigh"
+msgstr "极高"
+
+msgid "max"
+msgstr "最高"
+
+msgid "one-at-a-time"
+msgstr "逐条发送"
+
+msgid "all"
+msgstr "全部发送"
+
+msgid "idle"
+msgstr "空闲时"
+
+msgid "streaming"
+msgstr "流式输出时"
+
+msgid "ask"
+msgstr "询问"
+
+msgid "always"
+msgstr "始终信任"
+
+msgid "never"
+msgstr "从不信任"
+
+msgid "auto"
+msgstr "自动"
+
+msgid "hidden"
+msgstr "隐藏"
+
+msgid "default"
+msgstr "默认"
+
+msgid "custom"
+msgstr "自定义"
+
+msgid "What can I build in {}?"
+msgstr "想在 {} 中实现什么？"
+
+msgid "What can I help you build?"
+msgstr "今天想做些什么？"
+
+msgid "Extension Prompt"
+msgstr "扩展提示"

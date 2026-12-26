@@ -52,7 +52,7 @@ export component ContextUsagePopover inherits Rectangle {
                 spacing: 8px;
 
                 Text {
-                    text: "Context Window";
+                    text: @tr("Context Window");
                     font-size: 12px;
                     font-weight: 500;
                     color: Theme.text-muted;
@@ -62,7 +62,7 @@ export component ContextUsagePopover inherits Rectangle {
                     alignment: space-between;
                     spacing: 8px;
                     Text {
-                        text: root.data.has-context ? root.data.percent-label : "No active window";
+                        text: root.data.has-context ? root.data.percent-label : @tr("No active window");
                         font-size: 14px;
                         font-weight: 600;
                         color: Theme.text-primary;
@@ -112,7 +112,7 @@ export component ContextUsagePopover inherits Rectangle {
                                 alignment: center;
                                 Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.chart-1; }
                             }
-                            Text { text: "Instructions and tools"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                            Text { text: @tr("Instructions and tools"); font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
                         }
                         Text { text: root.data.system-tokens-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
                     }
@@ -126,7 +126,7 @@ export component ContextUsagePopover inherits Rectangle {
                                 alignment: center;
                                 Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.chart-2; }
                             }
-                            Text { text: "Conversation"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                            Text { text: @tr("Conversation"); font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
                         }
                         Text { text: root.data.conv-tokens-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
                     }
@@ -140,7 +140,7 @@ export component ContextUsagePopover inherits Rectangle {
                                 alignment: center;
                                 Rectangle { width: 7px; height: 7px; border-radius: 3.5px; border-width: 1.5px; border-color: Theme.chart-3; background: transparent; }
                             }
-                            Text { text: "Free"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                            Text { text: @tr("Free"); font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
                         }
                         Text { text: root.data.free-tokens-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
                     }
@@ -154,8 +154,8 @@ export component ContextUsagePopover inherits Rectangle {
                 padding-right: 16px;
                 spacing: 10px;
 
-                Text { text: "Usage"; font-size: 12px; font-weight: 500; color: Theme.text-muted; }
-                Text { text: "Current Session"; font-size: 13px; font-weight: 600; color: Theme.text-primary; }
+                Text { text: @tr("Usage"); font-size: 12px; font-weight: 500; color: Theme.text-muted; }
+                Text { text: @tr("Current Session"); font-size: 13px; font-weight: 600; color: Theme.text-primary; }
 
                 if root.data.has-cache-hit : HorizontalLayout {
                     alignment: space-between;
@@ -163,7 +163,7 @@ export component ContextUsagePopover inherits Rectangle {
                     VerticalLayout {
                         spacing: 2px;
                         horizontal-stretch: 1;
-                        Text { text: "Prompt cache"; font-size: 12.5px; color: Theme.text-secondary; }
+                        Text { text: @tr("Prompt cache"); font-size: 12.5px; color: Theme.text-secondary; }
                         if root.data.session-tokens-sub != "" : Text { text: root.data.session-tokens-sub; font-size: 11px; color: Theme.text-muted; overflow: elide; }
                     }
                     HorizontalLayout {
@@ -183,7 +183,7 @@ export component ContextUsagePopover inherits Rectangle {
                     VerticalLayout {
                         spacing: 2px;
                         horizontal-stretch: 1;
-                        Text { text: "Session spend"; font-size: 12.5px; color: Theme.text-secondary; }
+                        Text { text: @tr("Session spend"); font-size: 12.5px; color: Theme.text-secondary; }
                         if root.data.speed-tools-sub != "" : Text { text: root.data.speed-tools-sub; font-size: 11px; color: Theme.text-muted; overflow: elide; }
                     }
                     VerticalLayout {
@@ -197,7 +197,7 @@ export component ContextUsagePopover inherits Rectangle {
                 if root.live-statuses.length > 0 : VerticalLayout {
                     spacing: 6px;
                     padding-top: 4px;
-                    Text { text: "Extensions"; font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                    Text { text: @tr("Extensions"); font-size: 12px; font-weight: 600; color: Theme.text-primary; }
                     for kv in root.live-statuses : HorizontalLayout {
                         height: 22px;
                         alignment: space-between;
@@ -245,7 +245,7 @@ export component ContextUsagePopover inherits Rectangle {
                         padding-left: 8px;
                         padding-right: 8px;
                         alignment: space-between;
-                        Text { text: "Open full Analytics"; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
+                        Text { text: @tr("Open full Analytics"); font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
                         VerticalLayout {
                             alignment: center;
                             Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
@@ -327,7 +327,7 @@ export component ModelEffortPopover inherits Rectangle {
                 padding-right: 8px;
                 alignment: space-between;
                 Text {
-                    text: "Model";
+                    text: @tr("Model");
                     font-size: 12.5px;
                     font-weight: 500;
                     color: Theme.text-muted;
@@ -337,7 +337,7 @@ export component ModelEffortPopover inherits Rectangle {
                     size: 24px;
                     icon-size: 13px;
                     icon: @image-url("../../assets/icons/refresh.svg");
-                    tooltip: "Refresh models";
+                    tooltip: @tr("Refresh models");
                     clicked => { root.refresh-models(); }
                 }
             }
@@ -350,7 +350,7 @@ export component ModelEffortPopover inherits Rectangle {
                     font-size: 12px;
                     has-icon: true;
                     icon: @image-url("../../assets/icons/search.svg");
-                    placeholder: "Filter providers or models…";
+                    placeholder: @tr("Filter providers or models…");
                     text <=> root.query;
                     edited(val) => { root.search-changed(val); }
                 }
@@ -372,7 +372,7 @@ export component ModelEffortPopover inherits Rectangle {
                         height: 34px;
                         padding-left: 10px;
                         Text {
-                            text: "No matching models";
+                            text: @tr("No matching models");
                             font-size: 12px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
@@ -524,7 +524,7 @@ export component ModelEffortPopover inherits Rectangle {
                             alignment: center;
                             Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/settings.svg"); colorize: Theme.text-secondary; image-fit: contain; }
                         }
-                        Text { text: "Manage Models"; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: @tr("Manage Models"); font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
                         VerticalLayout {
                             alignment: center;
                             Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
@@ -535,7 +535,7 @@ export component ModelEffortPopover inherits Rectangle {
         }
     }
 
-    // Transparent hover bridge across the 6px gap so moving from a model row to "Thinking effort" keeps focus
+    // Transparent hover bridge across the 6px gap so moving from a model row to @tr("Thinking effort") keeps focus
     if root.effort-visible : Rectangle {
         x: root.primary-x + primary-card.width;
         y: root.effort-y;
@@ -545,7 +545,7 @@ export component ModelEffortPopover inherits Rectangle {
         TouchArea {}
     }
 
-    // Dynamic row-aligned "Thinking effort" Cascading Sub-Panel
+    // Dynamic row-aligned @tr("Thinking effort") Cascading Sub-Panel
     effort-card := Rectangle {
         visible: root.effort-visible;
         x: Math.min(parent.width - self.width - 16px, root.primary-x + primary-card.width + 6px);
@@ -573,7 +573,7 @@ export component ModelEffortPopover inherits Rectangle {
                 height: 26px;
                 padding-left: 8px;
                 padding-right: 8px;
-                Text { text: "Thinking effort"; font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+                Text { text: @tr("Thinking effort"); font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
             }
 
             for lvl in root.effort-options : Rectangle {
@@ -656,7 +656,7 @@ export component ProjectPickerPopover inherits Rectangle {
                 padding-left: 14px;
                 padding-right: 10px;
                 Text {
-                    text: "Workspace";
+                    text: @tr("Workspace");
                     font-size: 12px;
                     font-weight: 500;
                     color: Theme.text-muted;
@@ -702,13 +702,13 @@ export component ProjectPickerPopover inherits Rectangle {
                             spacing: 1px;
                             horizontal-stretch: 1;
                             Text {
-                                text: "No project";
+                                text: @tr("No project");
                                 font-size: 12.5px;
                                 font-weight: root.is-standalone ? 600 : 500;
                                 color: Theme.text-primary;
                             }
                             Text {
-                                text: "Standalone conversation";
+                                text: @tr("Standalone conversation");
                                 font-size: 11px;
                                 color: Theme.text-muted;
                             }
@@ -838,7 +838,7 @@ export component ProjectPickerPopover inherits Rectangle {
                             }
                         }
                         Text {
-                            text: "Add Project Folder…";
+                            text: @tr("Add Project Folder…");
                             font-size: 12.5px;
                             font-weight: 500;
                             color: Theme.text-primary;
@@ -889,13 +889,15 @@ export component WorkspaceSortPopover inherits Rectangle {
             HorizontalLayout {
                 height: 24px;
                 padding-left: 8px;
-                Text { text: "Sort workspaces"; font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+                Text { text: @tr("Sort workspaces"); font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
             }
 
             for opt in [
-                { id: "recent", label: "Recent activity" },
-                { id: "name", label: "Name (A–Z)" },
-                { id: "sessions", label: "Most sessions" },
+                { id: "recent", label: @tr("Recent activity") },
+                { id: "prompt", label: @tr("Last prompt") },
+                { id: "response", label: @tr("Last response") },
+                { id: "name", label: @tr("Name (A–Z)") },
+                { id: "sessions", label: @tr("Most sessions") },
             ] : Rectangle {
                 height: 30px;
                 border-radius: 7px;
@@ -932,7 +934,7 @@ export component WorkspaceSortPopover inherits Rectangle {
 
 export component SettingsModelPopover inherits Rectangle {
     in property <bool> open: false;
-    in property <string> auto-option-label: "Automatic (Pi default)";
+    in property <string> auto-option-label: @tr("Automatic (Pi default)");
     in property <bool> auto-option-selected: false;
     in-out property <string> query: "";
     in property <[ModelOptionItem]> models;
@@ -987,7 +989,7 @@ export component SettingsModelPopover inherits Rectangle {
                 padding-right: 8px;
                 alignment: space-between;
                 Text {
-                    text: "Default Model";
+                    text: @tr("Default Model");
                     font-size: 12.5px;
                     font-weight: 500;
                     color: Theme.text-muted;
@@ -997,7 +999,7 @@ export component SettingsModelPopover inherits Rectangle {
                     size: 24px;
                     icon-size: 13px;
                     icon: @image-url("../../assets/icons/refresh.svg");
-                    tooltip: "Refresh models";
+                    tooltip: @tr("Refresh models");
                     clicked => { root.refresh-models(); }
                 }
             }
@@ -1010,7 +1012,7 @@ export component SettingsModelPopover inherits Rectangle {
                     font-size: 12px;
                     has-icon: true;
                     icon: @image-url("../../assets/icons/search.svg");
-                    placeholder: "Filter providers or models…";
+                    placeholder: @tr("Filter providers or models…");
                     text <=> root.query;
                     edited(val) => { root.search-changed(val); }
                 }
@@ -1072,7 +1074,7 @@ export component SettingsModelPopover inherits Rectangle {
                         height: 32px;
                         padding-left: 10px;
                         Text {
-                            text: "No matching models";
+                            text: @tr("No matching models");
                             font-size: 12px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
@@ -1187,7 +1189,7 @@ export component SettingsModelPopover inherits Rectangle {
                             alignment: center;
                             Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/settings.svg"); colorize: Theme.text-secondary; image-fit: contain; }
                         }
-                        Text { text: "Manage Models"; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: @tr("Manage Models"); font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
                         VerticalLayout {
                             alignment: center;
                             Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }

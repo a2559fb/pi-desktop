@@ -41,7 +41,7 @@ component CodeCard inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     ActionButton {
-                        label: "Copy";
+                        label: @tr("Copy");
                         has-icon: true;
                         icon: @image-url("../../assets/icons/copy.svg");
                         subtle: true;
@@ -188,8 +188,8 @@ component ToolCallRow inherits Rectangle {
                     HorizontalLayout {
                         height: 20px;
                         alignment: space-between;
-                        Text { text: "Arguments"; font-size: 10.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
-                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: "Copy arguments"; clicked => { root.copy-text(tc.args-json); } }
+                        Text { text: @tr("Arguments"); font-size: 10.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy arguments"); clicked => { root.copy-text(tc.args-json); } }
                     }
                     Rectangle {
                         min-width: 0px;
@@ -221,8 +221,8 @@ component ToolCallRow inherits Rectangle {
                     HorizontalLayout {
                         height: 20px;
                         alignment: space-between;
-                        Text { text: tc.is-error ? "Error output" : "Output"; font-size: 10.5px; font-weight: 600; color: tc.is-error ? Theme.error : Theme.text-muted; vertical-alignment: center; }
-                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: "Copy output"; clicked => { root.copy-text(tc.output); } }
+                        Text { text: tc.is-error ? @tr("Error output") : @tr("Output"); font-size: 10.5px; font-weight: 600; color: tc.is-error ? Theme.error : Theme.text-muted; vertical-alignment: center; }
+                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy output"); clicked => { root.copy-text(tc.output); } }
                     }
                     Rectangle {
                         min-width: 0px;
@@ -472,9 +472,10 @@ component MarkdownBlockView inherits VerticalLayout {
 
 component WorkSegmentView inherits VerticalLayout {
     in property <TurnSegmentItem> seg;
-    callback toggle-work-segment(string);
+    callback toggle-work-segment(string, bool);
     callback toggle-thinking(string);
-    callback toggle-step-tools(string);
+    callback toggle-step-tools(string, bool);
+    callback link-clicked(string);
     callback toggle-tool(string, string);
     callback copy-text(string);
 
@@ -482,7 +483,7 @@ component WorkSegmentView inherits VerticalLayout {
     vertical-stretch: 0;
     min-width: 0px;
 
-    // Indent 0: "Worked for 24s ›" / "Working… ⌄" header
+    // Indent 0: work summary header
     Rectangle {
         height: 26px;
         vertical-stretch: 0;
@@ -491,7 +492,7 @@ component WorkSegmentView inherits VerticalLayout {
 
         work-ta := TouchArea {
             mouse-cursor: pointer;
-            clicked => { root.toggle-work-segment(seg.id); }
+            clicked => { root.toggle-work-segment(seg.id, !seg.work-expanded); }
         }
 
         HorizontalLayout {
@@ -528,7 +529,7 @@ component WorkSegmentView inherits VerticalLayout {
         }
     }
 
-    // Indent 1 (16px relative to main body): thinking & merged tool-group rows inside "Worked"
+    // Indent 1 (16px relative to main body): thinking and merged tool groups
     if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
         padding-left: 16px;
         spacing: 5px;
@@ -538,31 +539,23 @@ component WorkSegmentView inherits VerticalLayout {
             spacing: 3px;
             vertical-stretch: 0;
 
-            if entry.kind == "thinking" : VerticalLayout {
-                spacing: 4px;
-                vertical-stretch: 0;
+            min-width: 0px;
+            HorizontalLayout {
+                height: 25px;
+                min-width: 0px;
+                spacing: 6px;
+                alignment: start;
 
-                Rectangle {
-                    height: 24px;
-                    vertical-stretch: 0;
+                if entry.has-thinking : Rectangle {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    clip: true;
                     border-radius: 6px;
-                    background: (entry.thinking-can-expand && th-ta.has-hover) ? Theme.bg-surface-hover : transparent;
-
-                    th-ta := TouchArea {
-                        enabled: entry.thinking-can-expand;
-                        mouse-cursor: entry.thinking-can-expand ? pointer : default;
-                        clicked => {
-                            if (entry.thinking-can-expand) {
-                                root.toggle-thinking(entry.id);
-                            }
-                        }
-                    }
-
+                    background: th-ta.has-hover && entry.thinking-can-expand ? Theme.bg-surface-hover : transparent;
                     HorizontalLayout {
                         padding-left: 2px;
                         padding-right: 6px;
                         spacing: 5px;
-                        alignment: start;
 
                         if entry.thinking-can-expand : VerticalLayout {
                             alignment: center;
@@ -577,50 +570,35 @@ component WorkSegmentView inherits VerticalLayout {
                             }
                         }
 
-                        Text {
+                        StyledText {
                             text: entry.thinking-preview;
-                            font-size: 12px;
-                            color: Theme.text-muted;
-                            overflow: elide;
+                            default-font-size: 12px;
+                            default-color: Theme.text-muted;
+                            link-color: Theme.accent;
+                            min-width: 0px;
+                            max-lines: 1;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
                     }
-                }
-
-                if entry.thinking-expanded && entry.thinking-full != "" : Rectangle {
-                    border-radius: Theme.radius-sm;
-                    background: Theme.bg-thinking;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-top: 9px;
-                        padding-bottom: 9px;
-                        Text {
-                            min-width: 0px;
-                            text: entry.thinking-full;
-                            font-size: 12.5px;
-                            color: Theme.text-secondary;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                        }
+                    th-ta := TouchArea {
+                        enabled: entry.thinking-can-expand;
+                        mouse-cursor: entry.thinking-can-expand ? pointer : default;
+                        clicked => { root.toggle-thinking(entry.id); }
                     }
                 }
-            }
 
-            if entry.kind == "tools" : VerticalLayout {
-                spacing: 2px;
-                vertical-stretch: 0;
-
-                Rectangle {
-                    height: 25px;
-                    vertical-stretch: 0;
+                if entry.tool-calls.length > 0 : Rectangle {
+                    min-width: 0px;
+                    max-width: entry.has-thinking ? parent.width * 0.45 : parent.width;
+                    horizontal-stretch: 0;
+                    clip: true;
                     border-radius: 6px;
                     background: tg-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
                     tg-ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.toggle-step-tools(entry.id); }
+                        clicked => { root.toggle-step-tools(entry.id, !entry.tools-expanded); }
                     }
 
                     HorizontalLayout {
@@ -631,6 +609,8 @@ component WorkSegmentView inherits VerticalLayout {
 
                         Text {
                             text: entry.tools-summary;
+                            min-width: 0px;
+                            overflow: elide;
                             font-size: 12.5px;
                             color: Theme.text-secondary;
                             vertical-alignment: center;
@@ -651,15 +631,31 @@ component WorkSegmentView inherits VerticalLayout {
                     }
                 }
 
-                // Indent 2 (16px inside indent 1 = 32px relative to main body): individual tool calls
-                if entry.tools-expanded : VerticalLayout {
-                    padding-left: 16px;
-                    spacing: 2px;
-                    for tc in entry.tool-calls : ToolCallRow {
-                        tc: tc;
-                        toggle-expand(tid) => { root.toggle-tool(entry.id, tid); }
-                        copy-text(t) => { root.copy-text(t); }
+            }
+
+            if entry.thinking-expanded && entry.thinking-blocks.length > 0 : Rectangle {
+                min-width: 0px;
+                clip: true;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-thinking;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+                    for block in entry.thinking-blocks : MarkdownBlockView {
+                        blk: block;
+                        copy-code(t) => { root.copy-text(t); }
+                        link-clicked(url) => { root.link-clicked(url); }
                     }
+                }
+            }
+
+            if entry.tools-expanded : VerticalLayout {
+                padding-left: 16px;
+                spacing: 2px;
+                for tc in entry.tool-calls : ToolCallRow {
+                    tc: tc;
+                    toggle-expand(tid) => { root.toggle-tool(entry.id, tid); }
+                    copy-text(t) => { root.copy-text(t); }
                 }
             }
         }
@@ -683,8 +679,8 @@ export component MessageList inherits Rectangle {
     callback copy-text(string);
     callback link-clicked(string);
     callback toggle-thinking(string);
-    callback toggle-work-segment(string);
-    callback toggle-step-tools(string);
+    callback toggle-work-segment(string, bool);
+    callback toggle-step-tools(string, bool);
     callback toggle-tool(string, string);
     callback open-tree-modal;
     callback quick-prompt(string);
@@ -802,7 +798,7 @@ export component MessageList inherits Rectangle {
                 VerticalLayout {
                     spacing: 6px;
                     Text {
-                        text: project-name != "" ? "What can I build in " + project-name + "?" : "What can I help you build?";
+                        text: project-name != "" ? @tr("What can I build in {}?", project-name) : @tr("What can I help you build?");
                         font-size: 24px * Theme.font-scale;
                         font-weight: 600;
                         color: Theme.text-primary;
@@ -810,8 +806,8 @@ export component MessageList inherits Rectangle {
                     }
                     Text {
                         text: active-model-label != ""
-                            ? active-model-label + (active-thinking-label != "" ? " · thinking " + active-thinking-label : "")
-                            : "Open a workspace or send a message below";
+                            ? active-model-label + (active-thinking-label != "" ? " · " + @tr("Thinking effort") + " " + active-thinking-label : "")
+                            : @tr("Open a workspace or send a message below");
                         font-size: Theme.text-sm;
                         color: Theme.text-muted;
                         horizontal-alignment: center;
@@ -821,9 +817,9 @@ export component MessageList inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
-                    ActionButton { label: "Explore codebase"; btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt("Give me a concise architectural overview of this project."); } }
-                    ActionButton { label: "Review git diff"; btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt("Inspect git status and git diff, then summarize the changes and any risks."); } }
-                    ActionButton { label: "Run tests"; btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt("Find and run the project's test suite and report results."); } }
+                    ActionButton { label: @tr("Explore codebase"); btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt(@tr("Give me a concise architectural overview of this project.")); } }
+                    ActionButton { label: @tr("Review git diff"); btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt(@tr("Inspect git status and git diff, then summarize the changes and any risks.")); } }
+                    ActionButton { label: @tr("Run tests"); btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt(@tr("Find and run the project's test suite and report results.")); } }
                 }
             }
 
@@ -832,8 +828,8 @@ export component MessageList inherits Rectangle {
                 alignment: center;
                 ActionButton {
                     label: root.loading-older-turns
-                        ? "Loading earlier messages…"
-                        : "Load earlier messages (" + root.older-turns-count + " more)";
+                        ? @tr("Loading earlier messages…")
+                        : @tr("Load earlier messages (") + root.older-turns-count + @tr(" more)");
                     disabled: root.loading-older-turns;
                     btn-height: 26px;
                     pad-h: 12px;
@@ -921,7 +917,7 @@ export component MessageList inherits Rectangle {
                                 if turn.user-image-count > 0 : HorizontalLayout {
                                     alignment: start;
                                     TagBadge {
-                                        label: turn.user-image-count == 1 ? "1 image" : turn.user-image-count + " images";
+                                        label: turn.user-image-count == 1 ? @tr("1 image") : turn.user-image-count + @tr(" images");
                                         tone: "accent";
                                         has-icon: true;
                                         icon: @image-url("../../assets/icons/paperclip.svg");
@@ -941,9 +937,10 @@ export component MessageList inherits Rectangle {
 
                             if seg.kind == "work" : WorkSegmentView {
                                 seg: seg;
-                                toggle-work-segment(wid) => { root.toggle-work-segment(wid); }
+                                toggle-work-segment(wid, open) => { root.toggle-work-segment(wid, open); }
                                 toggle-thinking(sid) => { root.toggle-thinking(sid); }
-                                toggle-step-tools(sid) => { root.toggle-step-tools(sid); }
+                                toggle-step-tools(sid, open) => { root.toggle-step-tools(sid, open); }
+                                link-clicked(url) => { root.link-clicked(url); }
                                 toggle-tool(sid, tid) => { root.toggle-tool(sid, tid); }
                                 copy-text(t) => { root.copy-text(t); }
                             }
@@ -989,7 +986,7 @@ export component MessageList inherits Rectangle {
                                 size: 22px;
                                 icon-size: 13px;
                                 icon: @image-url("../../assets/icons/copy.svg");
-                                tooltip: "Copy turn";
+                                tooltip: @tr("Copy turn");
                                 clicked => { root.copy-text(turn.turn-copy-text); }
                             }
                         }
@@ -999,7 +996,7 @@ export component MessageList inherits Rectangle {
                                 size: 22px;
                                 icon-size: 13px;
                                 icon: @image-url("../../assets/icons/git-fork.svg");
-                                tooltip: "Fork or navigate tree";
+                                tooltip: @tr("Fork or navigate tree");
                                 clicked => { root.open-tree-modal(); }
                             }
                         }
@@ -1013,8 +1010,8 @@ export component MessageList inherits Rectangle {
                 }
             }
 
-            // Live Compaction / Retry Indicator
-            if is-compacting || retry-note != "" : Rectangle {
+            // The agent remains active between consecutive messages and tool calls.
+            if is-streaming || is-compacting || retry-note != "" : Rectangle {
                 height: 34px;
                 vertical-stretch: 0;
                 border-radius: Theme.radius-sm;
@@ -1025,7 +1022,14 @@ export component MessageList inherits Rectangle {
                     spacing: 8px;
                     alignment: start;
                     VerticalLayout { alignment: center; StatusDot { size: 6px; dot-color: Theme.text-secondary; } }
-                    Text { text: is-compacting ? "Compacting conversation context…" : retry-note; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                    Text {
+                        text: is-compacting ? @tr("Compacting conversation context…") : retry-note != "" ? retry-note : @tr("Working…");
+                        min-width: 0px;
+                        overflow: elide;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
                 }
             }
             }
@@ -1052,7 +1056,7 @@ export component MessageList inherits Rectangle {
                 alignment: center;
                 Image { width: 12px; height: 12px; source: @image-url("../../assets/icons/arrow-down.svg"); colorize: Theme.text-primary; image-fit: contain; }
             }
-            Text { text: "Jump to bottom"; font-size: 11.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
+            Text { text: @tr("Jump to bottom"); font-size: 11.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
         }
         TouchArea {
             mouse-cursor: pointer;

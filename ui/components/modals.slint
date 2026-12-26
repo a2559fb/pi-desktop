@@ -34,7 +34,7 @@ export component ExtensionDialogModal inherits Rectangle {
             alignment: start;
 
             Text {
-                text: dialog.title != "" ? dialog.title : "Extension Prompt";
+                text: dialog.title != "" ? dialog.title : @tr("Extension Prompt");
                 font-size: Theme.text-md;
                 font-weight: 600;
                 color: Theme.text-primary;
@@ -87,11 +87,11 @@ export component ExtensionDialogModal inherits Rectangle {
                 alignment: end;
                 spacing: 8px;
 
-                ActionButton { label: "Cancel"; clicked => { root.respond-cancel(); } }
+                ActionButton { label: @tr("Cancel"); clicked => { root.respond-cancel(); } }
 
-                if dialog.method == "confirm" : ActionButton { label: "Deny"; danger: true; clicked => { root.respond-confirm(false); } }
-                if dialog.method == "confirm" : ActionButton { label: "Allow"; primary: true; clicked => { root.respond-confirm(true); } }
-                if dialog.method == "input" || dialog.method == "editor" : ActionButton { label: "Submit"; primary: true; clicked => { root.respond-value(root.input-text); } }
+                if dialog.method == "confirm" : ActionButton { label: @tr("Deny"); danger: true; clicked => { root.respond-confirm(false); } }
+                if dialog.method == "confirm" : ActionButton { label: @tr("Allow"); primary: true; clicked => { root.respond-confirm(true); } }
+                if dialog.method == "input" || dialog.method == "editor" : ActionButton { label: @tr("Submit"); primary: true; clicked => { root.respond-value(root.input-text); } }
             }
         }
     }
@@ -132,11 +132,11 @@ export component SessionTreeModal inherits Rectangle {
             HorizontalLayout {
                 height: 28px;
                 alignment: space-between;
-                Text { text: "Session Tree & Fork"; font-size: Theme.text-md; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
+                Text { text: @tr("Session Tree & Fork"); font-size: Theme.text-md; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
                 HorizontalLayout {
                     spacing: 6px;
-                    VerticalLayout { alignment: center; ActionButton { label: "Clone Branch"; btn-height: 26px; clicked => { root.clone-session(); } } }
-                    VerticalLayout { alignment: center; IconButton { size: 26px; icon-size: 14px; icon: @image-url("../../assets/icons/x.svg"); tooltip: "Close"; clicked => { root.close(); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Clone Branch"); btn-height: 26px; clicked => { root.clone-session(); } } }
+                    VerticalLayout { alignment: center; IconButton { size: 26px; icon-size: 14px; icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close"); clicked => { root.close(); } } }
                 }
             }
 
@@ -164,8 +164,8 @@ export component SessionTreeModal inherits Rectangle {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
-                            VerticalLayout { alignment: center; ActionButton { label: "Jump"; btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.navigate-to(n.entry-id); } } }
-                            if n.role == "user" : VerticalLayout { alignment: center; ActionButton { label: "Fork"; btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.fork-from(n.entry-id); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: @tr("Jump"); btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.navigate-to(n.entry-id); } } }
+                            if n.role == "user" : VerticalLayout { alignment: center; ActionButton { label: @tr("Fork"); btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.fork-from(n.entry-id); } } }
                         }
                     }
                 }
@@ -214,8 +214,8 @@ export component TextInputModal inherits Rectangle {
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                ActionButton { label: "Cancel"; clicked => { root.close(); } }
-                ActionButton { label: "Confirm"; primary: true; clicked => { root.submit(root.value); } }
+                ActionButton { label: @tr("Cancel"); clicked => { root.close(); } }
+                ActionButton { label: @tr("Confirm"); primary: true; clicked => { root.submit(root.value); } }
             }
         }
     }
@@ -289,7 +289,7 @@ export component ModelConfigModal inherits Rectangle {
                         spacing: 2px;
                         horizontal-stretch: 1;
                         Text {
-                            text: root.is-new ? "Add Custom Model" : ("Configure " + root.model-id);
+                            text: root.is-new ? @tr("Add Custom Model") : (@tr("Configure ") + root.model-id);
                             font-size: Theme.text-md;
                             font-weight: 600;
                             color: Theme.text-primary;
@@ -297,8 +297,8 @@ export component ModelConfigModal inherits Rectangle {
                         }
                         Text {
                             text: root.is-custom || root.is-new
-                                ? "Writes to providers.<id>.models[] in models.json"
-                                : "Writes to providers.<id>.modelOverrides.<modelId> in models.json without replacing built-in models";
+                                ? @tr("Writes to providers.<id>.models[] in models.json")
+                                : @tr("Writes to providers.<id>.modelOverrides.<modelId> in models.json without replacing built-in models");
                             font-size: Theme.text-xs;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -311,7 +311,7 @@ export component ModelConfigModal inherits Rectangle {
                             size: 26px;
                             icon-size: 14px;
                             icon: @image-url("../../assets/icons/x.svg");
-                            tooltip: "Close";
+                            tooltip: @tr("Close");
                             clicked => { root.close(); }
                         }
                     }
@@ -342,19 +342,19 @@ export component ModelConfigModal inherits Rectangle {
                     HorizontalLayout {
                         height: 32px;
                         alignment: space-between;
-                        Text { text: "Model ID"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                        Text { text: @tr("Model ID"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                         FlatInput { width: 320px; placeholder: "e.g. gpt-5, qwen3-coder"; text <=> root.model-id; }
                     }
                     HorizontalLayout {
                         height: 32px;
                         alignment: space-between;
-                        Text { text: "Display Name"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                        FlatInput { width: 320px; placeholder: "Shown in model picker"; text <=> root.model-name; }
+                        Text { text: @tr("Display Name"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                        FlatInput { width: 320px; placeholder: @tr("Shown in model picker"); text <=> root.model-name; }
                     }
                     if root.is-custom || root.is-new : HorizontalLayout {
                         height: 32px;
                         alignment: space-between;
-                        Text { text: "API Override"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                        Text { text: @tr("API Override"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                         FlatSelect {
                             width: 320px;
                             options: ["inherit", "openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
@@ -367,12 +367,12 @@ export component ModelConfigModal inherits Rectangle {
                         alignment: start;
                         HorizontalLayout {
                             spacing: 10px;
-                            Text { text: "Reasoning / Thinking"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Reasoning / Thinking"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.model-reasoning; } }
                         }
                         HorizontalLayout {
                             spacing: 10px;
-                            Text { text: "Supports Images"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Supports Images"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.model-images; } }
                         }
                     }
@@ -383,21 +383,21 @@ export component ModelConfigModal inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
                             horizontal-stretch: 1;
-                            Text { text: "Context Window"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Context Window"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 120px; text <=> root.model-context; }
                         }
                         HorizontalLayout {
                             spacing: 8px;
                             horizontal-stretch: 1;
                             alignment: end;
-                            Text { text: "Max Output"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Max Output"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 120px; text <=> root.model-max-tokens; }
                         }
                     }
                     HorizontalLayout {
                         height: 32px;
                         alignment: space-between;
-                        Text { text: "Default Effort (modelThinkingLevels)"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                        Text { text: @tr("Default Effort (modelThinkingLevels)"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                         FlatSelect {
                             width: 180px;
                             options: ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -407,20 +407,20 @@ export component ModelConfigModal inherits Rectangle {
 
                     VerticalLayout {
                         spacing: 6px;
-                        Text { text: "Pricing (USD per 1M tokens)"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                        Text { text: @tr("Pricing (USD per 1M tokens)"); font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
                         HorizontalLayout {
                             height: 30px;
                             spacing: 10px;
-                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: "In"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-in; } }
-                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: "Out"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-out; } }
-                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: "CacheR"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-cache-r; } }
-                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: "CacheW"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-cache-w; } }
+                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: @tr("In"); font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-in; } }
+                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: @tr("Out"); font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-out; } }
+                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: @tr("CacheR"); font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-cache-r; } }
+                            HorizontalLayout { spacing: 5px; horizontal-stretch: 1; Text { text: @tr("CacheW"); font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; } FlatInput { horizontal-stretch: 1; input-height: 28px; text <=> root.model-cost-cache-w; } }
                         }
                     }
 
                     VerticalLayout {
                         spacing: 6px;
-                        Text { text: "Effort Mapping (thinkingLevelMap)"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                        Text { text: @tr("Effort Mapping (thinkingLevelMap)"); font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
                         for er in root.effort-map : HorizontalLayout {
                             height: 28px;
                             spacing: 10px;
@@ -443,7 +443,7 @@ export component ModelConfigModal inherits Rectangle {
                                 horizontal-stretch: 1;
                                 input-height: 26px;
                                 font-size: 12px;
-                                placeholder: "Provider effort value (e.g. extra_high)";
+                                placeholder: @tr("Provider effort value (e.g. extra_high)");
                                 text: er.custom-value;
                                 edited(val) => { root.update-effort-map-value(er.level, val); }
                             }
@@ -474,7 +474,7 @@ export component ModelConfigModal inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
-                        ActionButton { label: "Cancel"; btn-height: 30px; pad-h: 14px; clicked => { root.close(); } }
+                        ActionButton { label: @tr("Cancel"); btn-height: 30px; pad-h: 14px; clicked => { root.close(); } }
                     }
 
                     HorizontalLayout {
@@ -483,7 +483,7 @@ export component ModelConfigModal inherits Rectangle {
                         if !root.is-new && root.is-custom : VerticalLayout {
                             alignment: center;
                             ActionButton {
-                                label: "Delete Model";
+                                label: @tr("Delete Model");
                                 danger: true;
                                 btn-height: 30px;
                                 clicked => { root.delete-model(root.provider-id, root.model-id); }
@@ -492,7 +492,7 @@ export component ModelConfigModal inherits Rectangle {
                         if !root.is-new && !root.is-custom && root.has-override : VerticalLayout {
                             alignment: center;
                             ActionButton {
-                                label: "Reset Override";
+                                label: @tr("Reset Override");
                                 danger: true;
                                 btn-height: 30px;
                                 clicked => { root.reset-override(root.provider-id, root.model-id); }
@@ -501,7 +501,7 @@ export component ModelConfigModal inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             ActionButton {
-                                label: root.is-new ? "Add Model" : "Save Model Config";
+                                label: root.is-new ? @tr("Add Model") : @tr("Save Model Config");
                                 primary: true;
                                 btn-height: 30px;
                                 pad-h: 14px;
@@ -551,7 +551,7 @@ export component ToastStack inherits VerticalLayout {
                     size: 20px;
                     icon-size: 11px;
                     icon: @image-url("../../assets/icons/x.svg");
-                    tooltip: "Dismiss";
+                    tooltip: @tr("Dismiss");
                     clicked => { root.dismiss(t.id); }
                 }
             }

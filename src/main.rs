@@ -7,6 +7,31 @@ mod ui_bridge;
 
 slint::include_modules!();
 
+fn chinese_ui() -> bool {
+    static CHINESE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CHINESE.get_or_init(|| {
+        ["PI_DESKTOP_LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|s| !s.is_empty())
+            .is_some_and(|s| s.to_ascii_lowercase().starts_with("zh"))
+    })
+}
+
+fn tr<'a>(en: &'a str, zh: &'a str) -> &'a str {
+    if chinese_ui() { zh } else { en }
+}
+
+fn create_window() -> Result<MainWindow, slint::PlatformError> {
+    let ui = MainWindow::new()?;
+    ui.on_breadcrumb(|text, limit| ui_bridge::breadcrumb(&text, limit.max(0) as usize).into());
+    // Slint registers the translation bundle when the first component is created.
+    if let Err(err) = slint::select_bundled_translation(tr("", "zh_CN")) {
+        tracing::warn!(%err, "Unable to load UI translations");
+    }
+    Ok(ui)
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--render-preview")
@@ -28,7 +53,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .select();
     }
 
-    let ui = MainWindow::new()?;
+    let ui = create_window()?;
     let cmd_tx = ui_bridge::start_controller(&ui);
 
     // Wire custom frameless window controls
@@ -162,6 +187,11 @@ fn populate_preview_data(ui: &MainWindow) {
             expanded: true,
             session_count: 2,
             sessions: ModelRc::from(Rc::new(VecModel::from(sessions_a))),
+            pinned: true,
+            folders: ModelRc::from(Rc::new(VecModel::from(vec![SharedString::from(
+                "/home/dev/taskgraph-web",
+            )]))),
+            ..Default::default()
         },
         ProjectGroupItem {
             cwd: "/home/dev/pi-desktop".into(),
@@ -170,6 +200,7 @@ fn populate_preview_data(ui: &MainWindow) {
             expanded: true,
             session_count: 2,
             sessions: ModelRc::from(Rc::new(VecModel::from(sessions_b))),
+            ..Default::default()
         },
     ];
     let standalone_conversations = vec![
@@ -373,30 +404,20 @@ fn populate_preview_data(ui: &MainWindow) {
             expanded: false,
         },
     ];
-    let expanded_work_entries = vec![
-        WorkEntryItem {
-            id: "th-1".into(),
-            kind: "thinking".into(),
-            thinking_preview: "Checking integration test layout and schema v2 invariants…".into(),
-            thinking_full: "Checking existing integration test layout and verifying schema v2 invariants before running the quality gate.".into(),
-            thinking_can_expand: true,
-            thinking_expanded: false,
-            tools_summary: "".into(),
-            tools_expanded: false,
-            tool_calls: ModelRc::default(),
-        },
-        WorkEntryItem {
-            id: "tools-2".into(),
-            kind: "tools".into(),
-            thinking_preview: "".into(),
-            thinking_full: "".into(),
-            thinking_can_expand: false,
-            thinking_expanded: false,
-            tools_summary: "Ran 2 commands, read 1 file".into(),
-            tools_expanded: true,
-            tool_calls: ModelRc::from(Rc::new(VecModel::from(tools))),
-        },
-    ];
+    let expanded_work_entries = vec![WorkEntryItem {
+        id: "th-1".into(),
+        has_thinking: true,
+        thinking_preview: slint::StyledText::from_markdown(
+            "**Checking integration tests** and `schema` invariants…",
+        )
+        .unwrap(),
+        thinking_blocks: ModelRc::default(),
+        thinking_can_expand: true,
+        thinking_expanded: false,
+        tools_summary: "Ran 2 commands, read 1 file".into(),
+        tools_expanded: true,
+        tool_calls: ModelRc::from(Rc::new(VecModel::from(tools))),
+    }];
     let segments = vec![
         TurnSegmentItem {
             id: "msg-1".into(),
@@ -898,7 +919,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     }))
     .expect("set software platform");
 
-    let ui = MainWindow::new()?;
+    let ui = create_window()?;
     populate_preview_data(&ui);
 
     // 1. Light Conversations
@@ -908,6 +929,41 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_model_popover_open(false);
     render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("light.ppm"))
         .expect("write light.ppm");
+
+    // Exercise both the growing editor and its capped, scrollable viewport.
+    for (name, lines) in [("composer_grow.ppm", 5), ("composer_scroll.ppm", 18)] {
+        ui.set_composer_text(
+            (1..=lines)
+                .map(|i| format!("{i}. 多行输入 / multiline input"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into(),
+        );
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(name),
+        )
+        .expect("write composer preview");
+    }
+    ui.set_composer_text(SharedString::default());
+
+    ui.set_session_title(
+        "一段包含换行和很长内容的会话标题，用来检查省略与窗口布局\n第二行不应显示".into(),
+    );
+    ui.set_project_name("a-very-long-project-name-that-must-not-push-the-title".into());
+    ui.set_is_streaming(true);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("breadcrumb.ppm"),
+    )
+    .expect("write breadcrumb preview");
+    ui.set_is_streaming(false);
+    ui.set_session_title("Refactor M14 schema runner".into());
+    ui.set_project_name("taskgraph".into());
 
     // 2. Dark Conversations
     ui.set_theme_mode(SharedString::from("dark"));

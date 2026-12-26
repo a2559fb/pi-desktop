@@ -16,7 +16,7 @@ export component SettingsView inherits Rectangle {
 
     // General & Desktop
     in-out property <string> theme-mode: "system";
-    in property <string> default-model-display: "Automatic (Pi default)";
+    in property <string> default-model-display: @tr("Automatic (Pi default)");
     in property <string> default-provider-display: "";
     in property <bool> default-model-popover-open: false;
     in-out property <string> default-thinking: "medium";
@@ -121,11 +121,11 @@ export component SettingsView inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     alignment: start;
-                    VerticalLayout { alignment: center; ActionButton { label: "General"; active: root.tab == 0; subtle: root.tab != 0; clicked => { root.tab = 0; root.tab-changed(0); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "Tools & Context"; active: root.tab == 1; subtle: root.tab != 1; clicked => { root.tab = 1; root.tab-changed(1); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "Extensions"; active: root.tab == 2; subtle: root.tab != 2; clicked => { root.tab = 2; root.tab-changed(2); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "Providers & Models"; active: root.tab == 3; subtle: root.tab != 3; clicked => { root.tab = 3; root.tab-changed(3); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: "Composer Bar"; active: root.tab == 4; subtle: root.tab != 4; clicked => { root.tab = 4; root.tab-changed(4); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("General"); active: root.tab == 0; subtle: root.tab != 0; clicked => { root.tab = 0; root.tab-changed(0); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Tools & Context"); active: root.tab == 1; subtle: root.tab != 1; clicked => { root.tab = 1; root.tab-changed(1); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Extensions"); active: root.tab == 2; subtle: root.tab != 2; clicked => { root.tab = 2; root.tab-changed(2); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Providers & Models"); active: root.tab == 3; subtle: root.tab != 3; clicked => { root.tab = 3; root.tab-changed(3); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Composer Bar"); active: root.tab == 4; subtle: root.tab != 4; clicked => { root.tab = 4; root.tab-changed(4); } } }
                 }
 
                 HorizontalLayout {
@@ -134,7 +134,7 @@ export component SettingsView inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         ActionButton {
-                            label: "Reload";
+                            label: @tr("Reload");
                             has-icon: true;
                             icon: @image-url("../../assets/icons/refresh.svg");
                             icon-size: 12px;
@@ -164,44 +164,44 @@ export component SettingsView inherits Rectangle {
                     spacing: 16px;
 
                     SectionCard {
-                        title: "Appearance & Desktop";
-                        subtitle: "Stored in ~/.pi/agent/pi-desktop.json without altering Pi core";
+                        title: @tr("Appearance & Desktop");
+                        subtitle: @tr("Stored in ~/.pi/agent/pi-desktop.json without altering Pi core");
 
                         HorizontalLayout {
                             height: 30px;
                             alignment: space-between;
-                            Text { text: "Theme"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Theme"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 6px;
-                                VerticalLayout { alignment: center; ActionButton { label: "System"; active: root.theme-mode == "system"; clicked => { root.theme-mode = "system"; root.theme-selected("system"); } } }
-                                VerticalLayout { alignment: center; ActionButton { label: "Light"; active: root.theme-mode == "light"; clicked => { root.theme-mode = "light"; root.theme-selected("light"); } } }
-                                VerticalLayout { alignment: center; ActionButton { label: "Dark"; active: root.theme-mode == "dark"; clicked => { root.theme-mode = "dark"; root.theme-selected("dark"); } } }
+                                VerticalLayout { alignment: center; ActionButton { label: @tr("System"); active: root.theme-mode == "system"; clicked => { root.theme-mode = "system"; root.theme-selected("system"); } } }
+                                VerticalLayout { alignment: center; ActionButton { label: @tr("Light"); active: root.theme-mode == "light"; clicked => { root.theme-mode = "light"; root.theme-selected("light"); } } }
+                                VerticalLayout { alignment: center; ActionButton { label: @tr("Dark"); active: root.theme-mode == "dark"; clicked => { root.theme-mode = "dark"; root.theme-selected("dark"); } } }
                             }
                         }
 
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Max idle warm sessions"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Max idle warm sessions"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 96px; text <=> root.max-idle-workers; committed(_) => { root.save-general(); } }
                         }
 
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Custom pi binary path"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                            FlatInput { width: 280px; placeholder: "pi (auto-detect)"; text <=> root.pi-path; committed(_) => { root.save-general(); } }
+                            Text { text: @tr("Custom pi binary path"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 280px; placeholder: @tr("pi (auto-detect)"); text <=> root.pi-path; committed(_) => { root.save-general(); } }
                         }
                     }
 
                     SectionCard {
-                        title: "Global Model & Interaction Defaults";
-                        subtitle: "Auto-saves to ~/.pi/agent/settings.json (preserving unknown keys). Configure providers and models visually in the Providers & Models tab.";
+                        title: @tr("Global Model & Interaction Defaults");
+                        subtitle: @tr("Auto-saves to ~/.pi/agent/settings.json (preserving unknown keys). Configure providers and models visually in the Providers & Models tab.");
 
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Default Model"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Default Model"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             default-model-btn := Rectangle {
                                 height: 30px;
                                 border-radius: 8px;
@@ -254,37 +254,37 @@ export component SettingsView inherits Rectangle {
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Default Thinking Level"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Default Thinking Level"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatSelect { width: 180px; options: ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; current-value <=> root.default-thinking; selected(_) => { root.save-general(); } }
                         }
                         HorizontalLayout {
                             height: 26px;
                             alignment: space-between;
-                            Text { text: "Hide thinking blocks by default"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Hide thinking blocks by default"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.hide-thinking; toggled(_) => { root.save-general(); } } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Steering delivery mode"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Steering delivery mode"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatSelect { width: 180px; options: ["one-at-a-time", "all"]; current-value <=> root.steering-mode; selected(_) => { root.save-general(); } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Follow-up delivery mode"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Follow-up delivery mode"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatSelect { width: 180px; options: ["one-at-a-time", "all"]; current-value <=> root.follow-up-mode; selected(_) => { root.save-general(); } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Prompt cache warming"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Prompt cache warming"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatSelect { width: 180px; options: ["idle", "streaming", "off"]; current-value <=> root.cache-warming; selected(_) => { root.save-general(); } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Default project trust"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Default project trust"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatSelect { width: 180px; options: ["ask", "always", "never"]; current-value <=> root.default-project-trust; selected(_) => { root.save-general(); } }
                         }
                     }
@@ -295,8 +295,8 @@ export component SettingsView inherits Rectangle {
                     spacing: 16px;
 
                     SectionCard {
-                        title: "Default & Active Tools";
-                        subtitle: "Saved to defaultTools and applied live to the active session";
+                        title: @tr("Default & Active Tools");
+                        subtitle: @tr("Saved to defaultTools and applied live to the active session");
                         for item in root.tool-toggles : HorizontalLayout {
                             height: 34px;
                             alignment: space-between;
@@ -315,52 +315,52 @@ export component SettingsView inherits Rectangle {
                     }
 
                     SectionCard {
-                        title: "Compaction";
-                        subtitle: "Auto-saves changes to settings.json";
+                        title: @tr("Compaction");
+                        subtitle: @tr("Auto-saves changes to settings.json");
                         HorizontalLayout {
                             height: 26px;
                             alignment: space-between;
-                            Text { text: "Auto compaction enabled"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Auto compaction enabled"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.compaction-enabled; toggled(_) => { root.save-tools-context(); } } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Reserve tokens"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Reserve tokens"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 140px; text <=> root.compaction-reserve; committed(_) => { root.save-tools-context(); } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Keep recent tokens"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Keep recent tokens"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 140px; text <=> root.compaction-keep; committed(_) => { root.save-tools-context(); } }
                         }
                     }
 
                     SectionCard {
-                        title: "Network & Retries";
+                        title: @tr("Network & Retries");
                         HorizontalLayout {
                             height: 26px;
                             alignment: space-between;
-                            Text { text: "Auto retry transient failures"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Auto retry transient failures"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.retry-enabled; toggled(_) => { root.save-tools-context(); } } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Max retries"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Max retries"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 120px; text <=> root.retry-max; committed(_) => { root.save-tools-context(); } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "Preferred transport"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("Preferred transport"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatSelect { width: 200px; options: ["auto", "sse", "websocket", "websocket-cached"]; current-value <=> root.transport-mode; selected(_) => { root.save-tools-context(); } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             alignment: space-between;
-                            Text { text: "HTTP proxy URL"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: @tr("HTTP proxy URL"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             FlatInput { width: 280px; placeholder: "http://127.0.0.1:7890"; text <=> root.http-proxy; committed(_) => { root.save-tools-context(); } }
                         }
                     }
@@ -371,8 +371,8 @@ export component SettingsView inherits Rectangle {
                     spacing: 16px;
 
                     SectionCard {
-                        title: "Built-in Extensions";
-                        subtitle: "Managed cleanly via +/-builtin:<name> entries in settings.json";
+                        title: @tr("Built-in Extensions");
+                        subtitle: @tr("Managed cleanly via +/-builtin:<name> entries in settings.json");
                         for ext in root.builtin-ext-toggles : HorizontalLayout {
                             height: 34px;
                             alignment: space-between;
@@ -390,21 +390,21 @@ export component SettingsView inherits Rectangle {
                     }
 
                     SectionCard {
-                        title: "Installed Pi Packages";
-                        subtitle: "npm:, git:, or local package paths configured in settings.json";
+                        title: @tr("Installed Pi Packages");
+                        subtitle: @tr("npm:, git:, or local package paths configured in settings.json");
                         for pkg in root.packages-list : HorizontalLayout {
                             height: 28px;
                             alignment: space-between;
                             spacing: 8px;
                             Text { text: pkg.value; font-family: Theme.font-mono; font-size: 12px; color: Theme.text-primary; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                            VerticalLayout { alignment: center; ActionButton { label: "Remove"; danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-package(pkg.value); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: @tr("Remove"); danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-package(pkg.value); } } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             spacing: 8px;
                             FlatInput { horizontal-stretch: 1; placeholder: "npm:@scope/pkg or ./local-ext"; text <=> root.new-package-input; }
                             ActionButton {
-                                label: "Add";
+                                label: @tr("Add");
                                 primary: true;
                                 btn-height: 30px;
                                 clicked => {
@@ -418,20 +418,20 @@ export component SettingsView inherits Rectangle {
                     }
 
                     SectionCard {
-                        title: "Custom Extension Paths";
+                        title: @tr("Custom Extension Paths");
                         for ep in root.extension-paths-list : HorizontalLayout {
                             height: 28px;
                             alignment: space-between;
                             spacing: 8px;
                             Text { text: ep.value; font-family: Theme.font-mono; font-size: 12px; color: Theme.text-primary; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                            VerticalLayout { alignment: center; ActionButton { label: "Remove"; danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-ext-path(ep.value); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: @tr("Remove"); danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-ext-path(ep.value); } } }
                         }
                         HorizontalLayout {
                             height: 32px;
                             spacing: 8px;
                             FlatInput { horizontal-stretch: 1; placeholder: "/path/to/extension.ts or -builtin:mcp"; text <=> root.new-ext-path-input; }
                             ActionButton {
-                                label: "Add";
+                                label: @tr("Add");
                                 btn-height: 30px;
                                 clicked => {
                                     if (root.new-ext-path-input != "") {
@@ -460,7 +460,7 @@ export component SettingsView inherits Rectangle {
                             spacing: 6px;
                             ActionButton {
                                 horizontal-stretch: 1;
-                                label: "Add Provider";
+                                label: @tr("Add Provider");
                                 has-icon: true;
                                 icon: @image-url("../../assets/icons/plus.svg");
                                 btn-height: 30px;
@@ -469,7 +469,7 @@ export component SettingsView inherits Rectangle {
                             ActionButton {
                                 has-icon: true;
                                 icon: @image-url("../../assets/icons/refresh.svg");
-                                tooltip: "Refresh providers & models";
+                                tooltip: @tr("Refresh providers & models");
                                 btn-height: 30px;
                                 pad-h: 8px;
                                 clicked => { root.refresh-catalog(); }
@@ -477,7 +477,7 @@ export component SettingsView inherits Rectangle {
                         }
 
                         if root.catalog-loading : Text {
-                            text: "Refreshing catalog…";
+                            text: @tr("Refreshing catalog…");
                             font-size: 11.5px;
                             color: Theme.text-muted;
                         }
@@ -504,7 +504,7 @@ export component SettingsView inherits Rectangle {
                                     alignment: start;
 
                                     if root.catalog-providers.length == 0 : Text {
-                                        text: "No providers loaded";
+                                        text: @tr("No providers loaded");
                                         font-size: 12px;
                                         color: Theme.text-muted;
                                     }
@@ -546,8 +546,8 @@ export component SettingsView inherits Rectangle {
                                                 }
                                                 Text {
                                                     text: (p.auth-status == "configured" || p.is-custom)
-                                                        ? (p.enabled-count + "/" + p.total-count + " enabled" + (p.is-custom ? " · custom" : ""))
-                                                        : (p.total-count == 1 ? "1 model" : p.total-count + " models");
+                                                        ? (p.enabled-count + "/" + p.total-count + @tr(" enabled") + (p.is-custom ? @tr(" · custom") : ""))
+                                                        : (p.total-count == 1 ? @tr("1 model") : p.total-count + @tr(" models"));
                                                     font-size: 11px;
                                                     color: Theme.text-muted;
                                                     overflow: elide;
@@ -568,25 +568,25 @@ export component SettingsView inherits Rectangle {
 
                         // Provider Details Card
                         SectionCard {
-                            title: root.provider-is-new ? "New Custom Provider" : (root.edit-provider-name != "" ? root.edit-provider-name : "Provider Details");
-                            subtitle: "Changes save atomically to ~/.pi/agent/models.json (auth.json secrets are never read or exposed)";
+                            title: root.provider-is-new ? @tr("New Custom Provider") : (root.edit-provider-name != "" ? root.edit-provider-name : "Provider Details");
+                            subtitle: @tr("Changes save atomically to ~/.pi/agent/models.json (auth.json secrets are never read or exposed)");
 
                             HorizontalLayout {
                                 height: 32px;
                                 alignment: space-between;
-                                Text { text: "Provider ID"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                Text { text: @tr("Provider ID"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                                 FlatInput { width: 320px; placeholder: "e.g. ollama, my-proxy, openai"; text <=> root.edit-provider-id; }
                             }
                             HorizontalLayout {
                                 height: 32px;
                                 alignment: space-between;
-                                Text { text: "Display Name"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                                FlatInput { width: 320px; placeholder: "Optional friendly label"; text <=> root.edit-provider-name; }
+                                Text { text: @tr("Display Name"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                FlatInput { width: 320px; placeholder: @tr("Optional friendly label"); text <=> root.edit-provider-name; }
                             }
                             HorizontalLayout {
                                 height: 32px;
                                 alignment: space-between;
-                                Text { text: "API Protocol"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                Text { text: @tr("API Protocol"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                                 FlatSelect {
                                     width: 320px;
                                     options: ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "azure-openai-responses"];
@@ -596,37 +596,37 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout {
                                 height: 32px;
                                 alignment: space-between;
-                                Text { text: "Base URL"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                Text { text: @tr("Base URL"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                                 FlatInput { width: 320px; placeholder: "https://api.example.com/v1"; text <=> root.edit-provider-base-url; }
                             }
                             HorizontalLayout {
                                 height: 32px;
                                 alignment: space-between;
-                                Text { text: "API Key / Env Var"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                Text { text: @tr("API Key / Env Var"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                                 FlatInput { width: 320px; placeholder: "$OPENAI_API_KEY or literal key"; text <=> root.edit-provider-api-key; }
                             }
                             HorizontalLayout {
                                 height: 26px;
                                 alignment: space-between;
-                                Text { text: "Send Authorization: Bearer header"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                Text { text: @tr("Send Authorization: Bearer header"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                                 VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.edit-provider-auth-header; } }
                             }
                             HorizontalLayout {
                                 alignment: space-between;
                                 TagBadge {
-                                    label: root.edit-provider-auth-status == "configured" ? "Authenticated" : (root.provider-is-new ? "New" : "Override / Key optional");
+                                    label: root.edit-provider-auth-status == "configured" ? @tr("Authenticated") : (root.provider-is-new ? @tr("New") : @tr("Override / Key optional"));
                                     tone: root.edit-provider-auth-status == "configured" ? "success" : "muted";
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     if !root.provider-is-new && (root.provider-is-custom || root.provider-has-json-config) : ActionButton {
-                                        label: root.provider-is-custom ? "Delete Provider" : "Reset Override";
+                                        label: root.provider-is-custom ? @tr("Delete Provider") : @tr("Reset Override");
                                         danger: true;
                                         btn-height: 28px;
                                         clicked => { root.delete-provider(root.edit-provider-id); }
                                     }
                                     ActionButton {
-                                        label: root.provider-is-new ? "Create Provider" : "Save Provider";
+                                        label: root.provider-is-new ? @tr("Create Provider") : @tr("Save Provider");
                                         primary: true;
                                         btn-height: 28px;
                                         pad-h: 14px;
@@ -638,8 +638,8 @@ export component SettingsView inherits Rectangle {
 
                         // Provider Models List Card
                         if !root.provider-is-new : SectionCard {
-                            title: "Models";
-                            subtitle: "Toggle which models appear in the chat picker via settings.json enabledModels, or customize metadata & effort mapping per model";
+                            title: @tr("Models");
+                            subtitle: @tr("Toggle which models appear in the chat picker via settings.json enabledModels, or customize metadata & effort mapping per model");
 
                             HorizontalLayout {
                                 height: 30px;
@@ -649,17 +649,17 @@ export component SettingsView inherits Rectangle {
                                     input-height: 28px;
                                     has-icon: true;
                                     icon: @image-url("../../assets/icons/search.svg");
-                                    placeholder: "Filter models…";
+                                    placeholder: @tr("Filter models…");
                                     text <=> root.provider-models-filter;
                                     edited(val) => { root.filter-provider-models(val); }
                                 }
-                                ActionButton { label: "Enable All"; btn-height: 28px; pad-h: 9px; clicked => { root.set-provider-models-enabled(root.edit-provider-id, true); } }
-                                ActionButton { label: "Disable All"; btn-height: 28px; pad-h: 9px; clicked => { root.set-provider-models-enabled(root.edit-provider-id, false); } }
-                                ActionButton { label: "Add Model"; primary: true; has-icon: true; icon: @image-url("../../assets/icons/plus.svg"); icon-size: 12px; btn-height: 28px; pad-h: 10px; clicked => { root.start-add-model(); } }
+                                ActionButton { label: @tr("Enable All"); btn-height: 28px; pad-h: 9px; clicked => { root.set-provider-models-enabled(root.edit-provider-id, true); } }
+                                ActionButton { label: @tr("Disable All"); btn-height: 28px; pad-h: 9px; clicked => { root.set-provider-models-enabled(root.edit-provider-id, false); } }
+                                ActionButton { label: @tr("Add Model"); primary: true; has-icon: true; icon: @image-url("../../assets/icons/plus.svg"); icon-size: 12px; btn-height: 28px; pad-h: 10px; clicked => { root.start-add-model(); } }
                             }
 
                             if root.catalog-models.length == 0 : Text {
-                                text: "No models in this provider yet. Click 'Add Model' to create one.";
+                                text: @tr("No models in this provider yet. Click 'Add Model' to create one.");
                                 font-size: 12px;
                                 color: Theme.text-muted;
                             }
@@ -698,7 +698,7 @@ export component SettingsView inherits Rectangle {
                                                 if m.has-override : TagBadge { label: "override"; tone: "accent"; }
                                             }
                                             Text {
-                                                text: m.id + " · ctx " + m.context-label + " · max " + m.max-tokens-label + (m.reasoning ? " · reasoning" : "") + (m.default-effort != "" && m.default-effort != "inherit" ? " · default " + m.default-effort : "");
+                                                text: m.id + @tr(" · ctx ") + m.context-label + @tr(" · max ") + m.max-tokens-label + (m.reasoning ? @tr(" · reasoning") : "") + (m.default-effort != "" && m.default-effort != "inherit" ? " · default " + m.default-effort : "");
                                                 font-family: Theme.font-mono;
                                                 font-size: 11px;
                                                 color: Theme.text-muted;
@@ -709,7 +709,7 @@ export component SettingsView inherits Rectangle {
                                         VerticalLayout {
                                             alignment: center;
                                             ActionButton {
-                                                label: "Configure";
+                                                label: @tr("Configure");
                                                 btn-height: 24px;
                                                 pad-h: 9px;
                                                 font-size: 11px;
@@ -728,8 +728,8 @@ export component SettingsView inherits Rectangle {
                     spacing: 16px;
 
                     SectionCard {
-                        title: "Composer Tray Bar Preview";
-                        subtitle: "Integrated directly above the input card — organized solely by pi-desktop from bridge telemetry & Pi RPC";
+                        title: @tr("Composer Tray Bar Preview");
+                        subtitle: @tr("Integrated directly above the input card — organized solely by pi-desktop from bridge telemetry & Pi RPC");
 
                         Rectangle {
                             height: 36px;
@@ -792,27 +792,27 @@ export component SettingsView inherits Rectangle {
                             height: 30px;
                             alignment: start;
                             spacing: 6px;
-                            Text { text: "Context style:"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
-                            VerticalLayout { alignment: center; ActionButton { label: "Percent"; active: root.ctx-style == "percent"; btn-height: 26px; clicked => { root.ctx-style = "percent"; root.status-context-style-changed("percent"); } } }
-                            VerticalLayout { alignment: center; ActionButton { label: "Tokens"; active: root.ctx-style == "tokens"; btn-height: 26px; clicked => { root.ctx-style = "tokens"; root.status-context-style-changed("tokens"); } } }
-                            VerticalLayout { alignment: center; ActionButton { label: "Remaining"; active: root.ctx-style == "remaining"; btn-height: 26px; clicked => { root.ctx-style = "remaining"; root.status-context-style-changed("remaining"); } } }
+                            Text { text: @tr("Context style:"); font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; ActionButton { label: @tr("Percent"); active: root.ctx-style == "percent"; btn-height: 26px; clicked => { root.ctx-style = "percent"; root.status-context-style-changed("percent"); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: @tr("Tokens"); active: root.ctx-style == "tokens"; btn-height: 26px; clicked => { root.ctx-style = "tokens"; root.status-context-style-changed("tokens"); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: @tr("Remaining"); active: root.ctx-style == "remaining"; btn-height: 26px; clicked => { root.ctx-style = "remaining"; root.status-context-style-changed("remaining"); } } }
                         }
                     }
 
                     SectionCard {
-                        title: "Context Alert Thresholds";
+                        title: @tr("Context Alert Thresholds");
                         HorizontalLayout {
                             height: 32px;
                             spacing: 24px;
                             alignment: start;
-                            HorizontalLayout { spacing: 8px; Text { text: "Warning at %"; font-size: 12.5px; color: Theme.warning; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-warn-at; committed(_) => { root.save-status-config(); } } }
-                            HorizontalLayout { spacing: 8px; Text { text: "Critical at %"; font-size: 12.5px; color: Theme.error; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-crit-at; committed(_) => { root.save-status-config(); } } }
+                            HorizontalLayout { spacing: 8px; Text { text: @tr("Warning at %"); font-size: 12.5px; color: Theme.warning; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-warn-at; committed(_) => { root.save-status-config(); } } }
+                            HorizontalLayout { spacing: 8px; Text { text: @tr("Critical at %"); font-size: 12.5px; color: Theme.error; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-crit-at; committed(_) => { root.save-status-config(); } } }
                         }
                     }
 
                     SectionCard {
-                        title: "Composer Bar Modules";
-                        subtitle: "Saved under statusBar in ~/.pi/agent/pi-desktop.json";
+                        title: @tr("Composer Bar Modules");
+                        subtitle: @tr("Saved under statusBar in ~/.pi/agent/pi-desktop.json");
                         for mod in root.status-modules : HorizontalLayout {
                             height: 34px;
                             alignment: space-between;

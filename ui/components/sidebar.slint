@@ -1,10 +1,11 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Theme, TooltipHub } from "../theme.slint";
 import { ProjectGroupItem, SessionListItem } from "../types.slint";
 import { FlatInput, IconButton, NavRowButton, StatusDot } from "common.slint";
 
 component SessionRow inherits Rectangle {
     in property <SessionListItem> sess;
+    in property <bool> show-directory: false;
     callback select-session(string);
     callback rename-session(string, string);
     callback delete-session(string);
@@ -18,7 +19,16 @@ component SessionRow inherits Rectangle {
     // edit/delete never drops `sess-ta.has-hover` (zero flicker!).
     sess-ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.select-session(sess.key); }
+        changed has-hover => {
+            if (root.show-directory) {
+                if (self.has-hover) {
+                    TooltipHub.enter(sess.cwd, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                } else {
+                    TooltipHub.leave(sess.cwd);
+                }
+            }
+        }
+        clicked => { TooltipHub.hide(); root.select-session(sess.key); }
 
         HorizontalLayout {
             padding-left: 9px;
@@ -58,7 +68,7 @@ component SessionRow inherits Rectangle {
                         size: 19px;
                         icon-size: 11px;
                         icon: @image-url("../../assets/icons/edit.svg");
-                        tooltip: "Rename";
+                        tooltip: @tr("Rename");
                         clicked => { root.rename-session(sess.key, sess.title); }
                     }
                 }
@@ -68,7 +78,7 @@ component SessionRow inherits Rectangle {
                         size: 19px;
                         icon-size: 11px;
                         icon: @image-url("../../assets/icons/trash.svg");
-                        tooltip: "Delete";
+                        tooltip: @tr("Delete");
                         clicked => { root.delete-session(sess.path); }
                     }
                 }
@@ -95,7 +105,8 @@ export component Sidebar inherits Rectangle {
     callback open-project-settings(string);
     callback new-chat-global;
     callback new-chat-in-project(string);
-    callback toggle-project(string);
+    in property <bool> show-archived;
+    callback project-action(string, string);
     callback select-session(string);
     callback rename-session(string, string);
     callback delete-session(string);
@@ -152,7 +163,7 @@ export component Sidebar inherits Rectangle {
                     }
                 }
                 Text {
-                    text: "New Conversation";
+                    text: @tr("New Conversation");
                     font-size: 12.5px;
                     font-weight: 500;
                     color: Theme.text-primary;
@@ -166,7 +177,7 @@ export component Sidebar inherits Rectangle {
                 size: 32px;
                 icon-size: 15px;
                 icon: @image-url("../../assets/icons/plus.svg");
-                tooltip: "New Conversation";
+                tooltip: @tr("New Conversation");
                 clicked => { root.new-chat-global(); }
             }
         }
@@ -183,7 +194,7 @@ export component Sidebar inherits Rectangle {
                 font-size: 12.5px;
                 has-icon: true;
                 icon: @image-url("../../assets/icons/search.svg");
-                placeholder: "Search conversations…";
+                placeholder: @tr("Search conversations…");
                 text <=> root.search-text;
                 edited(val) => { root.search-changed(val); }
             }
@@ -194,7 +205,7 @@ export component Sidebar inherits Rectangle {
                     size: 26px;
                     icon-size: 13px;
                     icon: @image-url("../../assets/icons/x.svg");
-                    tooltip: "Close search";
+                    tooltip: @tr("Close search");
                     clicked => { root.close-search(); }
                 }
             }
@@ -220,7 +231,7 @@ export component Sidebar inherits Rectangle {
                         padding-left: 6px;
                         padding-right: 2px;
                         Text {
-                            text: "Conversations";
+                            text: @tr("Conversations");
                             font-size: 11.5px;
                             font-weight: 500;
                             color: Theme.text-muted;
@@ -246,7 +257,7 @@ export component Sidebar inherits Rectangle {
                     alignment: space-between;
 
                     Text {
-                        text: "Projects";
+                        text: @tr("Projects");
                         font-size: 12px;
                         font-weight: 500;
                         color: Theme.text-muted;
@@ -261,9 +272,20 @@ export component Sidebar inherits Rectangle {
                             IconButton {
                                 size: 22px;
                                 icon-size: 13px;
+                                active: root.show-archived;
+                                icon: @image-url("../../assets/icons/archive.svg");
+                                tooltip: root.show-archived ? @tr("Hide archived projects") : @tr("Show archived projects");
+                                clicked => { root.project-action("", "show"); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 22px;
+                                icon-size: 13px;
                                 active: root.sort-menu-open;
                                 icon: @image-url("../../assets/icons/sort.svg");
-                                tooltip: "Sort workspaces";
+                                tooltip: @tr("Sort workspaces");
                                 clicked => { root.toggle-sort-menu(); }
                             }
                         }
@@ -273,7 +295,7 @@ export component Sidebar inherits Rectangle {
                                 size: 22px;
                                 icon-size: 13px;
                                 icon: @image-url("../../assets/icons/folder-plus.svg");
-                                tooltip: "Open workspace folder";
+                                tooltip: @tr("Open workspace folder");
                                 clicked => { root.open-project(); }
                             }
                         }
@@ -284,13 +306,13 @@ export component Sidebar inherits Rectangle {
                     padding-top: 16px;
                     spacing: 4px;
                     Text {
-                        text: "No projects yet";
+                        text: @tr("No projects yet");
                         font-size: Theme.text-xs;
                         color: Theme.text-muted;
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "Click the folder icon to add one";
+                        text: @tr("Click the folder icon to add one");
                         font-size: 11px;
                         color: Theme.text-muted;
                         horizontal-alignment: center;
@@ -310,7 +332,7 @@ export component Sidebar inherits Rectangle {
 
                         proj-ta := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.toggle-project(proj.cwd); }
+                            clicked => { root.project-action(proj.cwd, proj.expanded ? "collapse" : "expand"); }
 
                             HorizontalLayout {
                                 padding-left: 6px;
@@ -322,12 +344,13 @@ export component Sidebar inherits Rectangle {
                                     Image {
                                         width: 13px;
                                         height: 13px;
-                                        source: @image-url("../../assets/icons/folder.svg");
+                                        source: proj.archived ? @image-url("../../assets/icons/archive.svg") : proj.pinned ? @image-url("../../assets/icons/pin.svg") : @image-url("../../assets/icons/folder.svg");
                                         colorize: is-settings-active ? Theme.text-primary : Theme.text-muted;
                                         image-fit: contain;
                                     }
                                 }
                                 Text {
+                                    min-width: 0px;
                                     text: proj.name;
                                     font-size: 12.5px;
                                     font-weight: 500;
@@ -338,6 +361,36 @@ export component Sidebar inherits Rectangle {
                                 }
                                 if proj-ta.has-hover || is-settings-active : HorizontalLayout {
                                     spacing: 1px;
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            size: 20px; icon-size: 12px;
+                                            icon: @image-url("../../assets/icons/folder-plus.svg");
+                                            tooltip: @tr("Add folder to project");
+                                            clicked => { root.project-action(proj.cwd, "add"); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            size: 20px; icon-size: 12px;
+                                            icon: @image-url("../../assets/icons/pin.svg");
+                                            active: proj.pinned;
+                                            tooltip: proj.pinned ? @tr("Unpin project") : @tr("Pin project");
+                                            clicked => { root.project-action(proj.cwd, "pin"); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            size: 20px; icon-size: 12px;
+                                            icon: @image-url("../../assets/icons/archive.svg");
+                                            active: proj.archived;
+                                            tooltip: proj.archived ? @tr("Restore project") : @tr("Archive project");
+                                            clicked => { root.project-action(proj.cwd, "archive"); }
+                                        }
+                                    }
                                     VerticalLayout {
                                         alignment: center;
                                         IconButton {
@@ -345,7 +398,7 @@ export component Sidebar inherits Rectangle {
                                             icon-size: 12px;
                                             active: is-settings-active;
                                             icon: @image-url("../../assets/icons/settings.svg");
-                                            tooltip: "Project settings";
+                                            tooltip: @tr("Project settings");
                                             clicked => { root.open-project-settings(proj.cwd); }
                                         }
                                     }
@@ -355,11 +408,46 @@ export component Sidebar inherits Rectangle {
                                             size: 20px;
                                             icon-size: 12px;
                                             icon: @image-url("../../assets/icons/plus.svg");
-                                            tooltip: "New conversation in workspace";
+                                            tooltip: @tr("New conversation in workspace");
                                             clicked => { root.new-chat-in-project(proj.cwd); }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if proj.expanded && proj.folders.length > 0 : VerticalLayout {
+                        padding-left: 16px;
+                        for folder in proj.folders : HorizontalLayout {
+                            height: 22px;
+                            spacing: 2px;
+                            Text {
+                                text: folder;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                font-size: 11px;
+                                color: Theme.text-secondary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                size: 20px; icon-size: 12px;
+                                icon: @image-url("../../assets/icons/x.svg");
+                                tooltip: @tr("Detach folder");
+                                clicked => { root.project-action(folder, "detach"); }
+                            }
+                            IconButton {
+                                size: 20px; icon-size: 12px;
+                                icon: @image-url("../../assets/icons/settings.svg");
+                                tooltip: folder;
+                                clicked => { root.open-project-settings(folder); }
+                            }
+                            IconButton {
+                                size: 20px; icon-size: 12px;
+                                icon: @image-url("../../assets/icons/plus.svg");
+                                tooltip: @tr("New conversation in workspace");
+                                clicked => { root.new-chat-in-project(folder); }
                             }
                         }
                     }
@@ -371,6 +459,7 @@ export component Sidebar inherits Rectangle {
 
                         for sess in proj.sessions : SessionRow {
                             sess: sess;
+                            show-directory: proj.folders.length > 0;
                             select-session(k) => { root.select-session(k); }
                             rename-session(k, t) => { root.rename-session(k, t); }
                             delete-session(p) => { root.delete-session(p); }
@@ -390,14 +479,14 @@ export component Sidebar inherits Rectangle {
 
             NavRowButton {
                 icon: @image-url("../../assets/icons/bar-chart.svg");
-                label: "Analytics";
+                label: @tr("Analytics");
                 active: root.active-page == 1;
                 collapsed: root.collapsed;
                 clicked => { root.select-page(1); }
             }
             NavRowButton {
                 icon: @image-url("../../assets/icons/settings.svg");
-                label: "Settings";
+                label: @tr("Settings");
                 active: root.active-page == 2;
                 collapsed: root.collapsed;
                 clicked => { root.select-page(2); }

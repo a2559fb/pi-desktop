@@ -101,8 +101,9 @@ pub struct SessionViewState {
     pub streaming_msg_idx: Option<usize>,
     pub stream_msg_started: Option<Instant>,
     pub streaming_blocks: BTreeMap<usize, StreamingBlock>,
-    pub expanded_work_segments: HashSet<String>,
-    pub expanded_step_tools: HashSet<String>,
+    // Absence means auto-expand while live; an explicit false wins over child state.
+    pub expanded_work_segments: HashMap<String, bool>,
+    pub expanded_step_tools: HashMap<String, bool>,
     pub tool_lookup: HashMap<String, (usize, usize)>, // toolCallId -> (msg_idx, tc_idx)
     pub available_models: Vec<ModelInfo>,
     pub available_thinking_levels: Vec<String>,
@@ -384,6 +385,26 @@ impl SessionViewState {
         }
     }
 
+    /// Transport loss is terminal for worker-owned state, but not for the draft or history.
+    pub fn disconnected(&mut self) {
+        self.apply_event(&serde_json::json!({"type": "agent_settled"}));
+        self.is_compacting = false;
+        self.steering_queue.clear();
+        self.follow_up_queue.clear();
+        self.pending_dialogs.clear();
+        self.widgets.clear();
+        self.statuses.clear();
+        for message in &mut self.messages {
+            message.is_streaming = false;
+            for tool in &mut message.tool_calls {
+                if tool.is_running {
+                    tool.is_running = false;
+                    tool.is_error = true;
+                }
+            }
+        }
+    }
+
     /// Apply one Pi RPC session event. Returns `true` if UI should re-render.
     pub fn apply_event(&mut self, event: &Value) -> bool {
         let etype = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -405,6 +426,7 @@ impl SessionViewState {
             }
             "agent_settled" => {
                 self.is_streaming = false;
+                self.stream_msg_started = None;
                 self.retry_note = None;
                 if let Some(idx) = self.streaming_msg_idx.take()
                     && let Some(msg) = self.messages.get_mut(idx)
@@ -1237,6 +1259,10 @@ pub fn format_thinking_preview(msg: &ChatMessageState) -> (String, bool) {
 }
 
 pub fn summarize_tool_calls(tools: &[ToolCallState]) -> String {
+    summarize_tool_calls_localized(tools, false)
+}
+
+pub fn summarize_tool_calls_localized(tools: &[ToolCallState], chinese: bool) -> String {
     if tools.is_empty() {
         return String::new();
     }
@@ -1253,6 +1279,20 @@ pub fn summarize_tool_calls(tools: &[ToolCallState]) -> String {
             "grep" | "find" => searches += 1,
             _ => other += 1,
         }
+    }
+    if chinese {
+        return [
+            (cmds, "条命令"),
+            (reads, "次读取"),
+            (edits, "次编辑"),
+            (searches, "次搜索"),
+            (other, "次工具调用"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n != 0)
+        .map(|(n, label)| format!("{n} {label}"))
+        .collect::<Vec<_>>()
+        .join("，");
     }
     let mut parts = Vec::new();
     if cmds > 0 {
@@ -1320,7 +1360,10 @@ pub struct EffortMapEntry {
 pub struct AppState {
     pub active_page: ActivePage,
     pub sidebar_search: String,
-    pub workspace_sort: String, // "recent" | "name" | "sessions"
+    pub workspace_sort: String,
+    pub projects: crate::projects::Projects,
+    pub show_archived: bool,
+    pub projects_dirty: bool,
     pub model_picker_query: String,
     pub model_popover_focused: Option<(String, String)>,
     pub expanded_model_providers: HashSet<String>,
@@ -1338,8 +1381,6 @@ pub struct AppState {
     pub theme_mode: String, // "system" | "dark" | "light"
     pub sessions_list: Vec<BridgeSessionSummary>,
     pub branches: HashMap<String, String>,
-    pub extra_projects: Vec<String>,
-    pub collapsed_projects: HashMap<String, bool>,
     pub active_session_key: Option<String>,
     pub sessions: HashMap<String, SessionViewState>,
     pub control_dialogs: Vec<ExtensionUiRequest>,
@@ -1380,8 +1421,9 @@ impl Default for AppState {
             theme_mode: "system".to_string(),
             sessions_list: Vec::new(),
             branches: HashMap::new(),
-            extra_projects: Vec::new(),
-            collapsed_projects: HashMap::new(),
+            projects: Default::default(),
+            show_archived: false,
+            projects_dirty: false,
             active_session_key: None,
             sessions: HashMap::new(),
             control_dialogs: Vec::new(),
@@ -1420,6 +1462,10 @@ impl AppState {
     pub fn conversations_dir(&self) -> std::path::PathBuf {
         let base = if !self.config.agent_dir.trim().is_empty() {
             std::path::PathBuf::from(self.config.agent_dir.trim())
+        } else if let Some(agent_dir) =
+            std::env::var_os("PI_CODING_AGENT_DIR").filter(|s| !s.is_empty())
+        {
+            std::path::PathBuf::from(agent_dir)
         } else {
             dirs::home_dir()
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -1465,8 +1511,13 @@ impl AppState {
         if let Some(theme) = self.config.desktop.get("theme").and_then(|v| v.as_str()) {
             self.theme_mode = theme.to_string();
         }
-        if let Some(sort) = self.config.desktop.get("workspaceSort").and_then(|v| v.as_str())
-            && matches!(sort, "recent" | "name" | "sessions")
+        if !self.projects_dirty
+            && let Some(sort) = self
+                .config
+                .desktop
+                .get("workspaceSort")
+                .and_then(|v| v.as_str())
+            && crate::projects::valid_sort(sort)
         {
             self.workspace_sort = sort.to_string();
         }

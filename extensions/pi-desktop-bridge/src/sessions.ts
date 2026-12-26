@@ -7,6 +7,7 @@ import {
   SessionManager,
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import { sessionTimes } from "./session-times.ts";
 import { detectGitBranch, parseGitHeadContent } from "./git.ts";
 
 export { detectGitBranch, parseGitHeadContent };
@@ -20,6 +21,8 @@ export interface BridgeSessionSummary {
   created: string;
   modified: string;
   modifiedMs: number;
+  lastPromptMs: number;
+  lastResponseMs: number;
   messageCount: number;
   firstMessage: string;
   gitBranch?: string;
@@ -100,10 +103,12 @@ export async function listAllSessions(): Promise<{
     return branch;
   };
 
-  const sessions: BridgeSessionSummary[] = rawSessions.map((s) => {
+  const times = await sessionTimes(rawSessions.map((s) => s.path));
+  const sessions: BridgeSessionSummary[] = rawSessions.map((s, index) => {
     const createdDate = s.created instanceof Date ? s.created : new Date(s.created);
     const modifiedDate = s.modified instanceof Date ? s.modified : new Date(s.modified);
     return {
+      ...times[index],
       id: s.id,
       path: s.path,
       cwd: s.cwd || "",

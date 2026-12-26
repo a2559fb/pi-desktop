@@ -1,3 +1,8 @@
+export struct EditorChange {
+    text: string,
+    cursor: int,
+}
+
 export struct SessionListItem {
     key: string,
     path: string,
@@ -16,6 +21,9 @@ export struct ProjectGroupItem {
     branch: string,
     expanded: bool,
     session-count: int,
+    pinned: bool,
+    archived: bool,
+    folders: [string],
     sessions: [SessionListItem],
 }
 
@@ -64,9 +72,9 @@ export struct ToolCallViewItem {
 
 export struct WorkEntryItem {
     id: string,
-    kind: string, // "thinking" | "tools"
-    thinking-preview: string,
-    thinking-full: string,
+    has-thinking: bool,
+    thinking-preview: styled-text,
+    thinking-blocks: [MarkdownBlockItem],
     thinking-can-expand: bool,
     thinking-expanded: bool,
     tools-summary: string,

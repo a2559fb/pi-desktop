@@ -296,6 +296,10 @@ pub struct BridgeSessionSummary {
     pub modified: String,
     #[serde(default, rename = "modifiedMs")]
     pub modified_ms: i64,
+    #[serde(default, rename = "lastPromptMs")]
+    pub last_prompt_ms: i64,
+    #[serde(default, rename = "lastResponseMs")]
+    pub last_response_ms: i64,
     #[serde(default, rename = "messageCount")]
     pub message_count: usize,
     #[serde(default, rename = "firstMessage")]

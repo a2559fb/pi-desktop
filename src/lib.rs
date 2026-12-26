@@ -1,5 +1,7 @@
+pub mod composer;
 pub mod markdown;
 pub mod platform;
+pub mod projects;
 pub mod protocol;
 pub mod rpc_client;
 pub mod session_pool;

@@ -515,6 +515,28 @@ export component TooltipOverlay inherits Rectangle {
 }
 
 export component FlatSelect inherits Rectangle {
+    // Only translate the display text, never the configuration value.
+    pure function display(value: string) -> string {
+        return value == "inherit" ? @tr("inherit")
+            : value == "off" ? @tr("off")
+            : value == "minimal" ? @tr("minimal")
+            : value == "low" ? @tr("low")
+            : value == "medium" ? @tr("medium")
+            : value == "high" ? @tr("high")
+            : value == "xhigh" ? @tr("xhigh")
+            : value == "max" ? @tr("max")
+            : value == "one-at-a-time" ? @tr("one-at-a-time")
+            : value == "all" ? @tr("all")
+            : value == "idle" ? @tr("idle")
+            : value == "streaming" ? @tr("streaming")
+            : value == "ask" ? @tr("ask")
+            : value == "always" ? @tr("always")
+            : value == "never" ? @tr("never")
+            : value == "auto" ? @tr("auto")
+            : value == "hidden" ? @tr("hidden")
+            : value == "default" ? @tr("default")
+            : value == "custom" ? @tr("custom") : value;
+    }
     in property <[string]> options;
     in-out property <string> current-value: "";
     in property <length> select-height: 30px;
@@ -535,7 +557,7 @@ export component FlatSelect inherits Rectangle {
         alignment: space-between;
 
         Text {
-            text: root.current-value;
+            text: root.display(root.current-value);
             font-size: root.font-size;
             color: Theme.text-primary;
             vertical-alignment: center;
@@ -615,7 +637,7 @@ export component FlatSelect inherits Rectangle {
                             alignment: space-between;
 
                             Text {
-                                text: opt;
+                                text: root.display(opt);
                                 font-size: root.font-size;
                                 font-weight: is-cur ? 500 : 400;
                                 color: is-cur ? Theme.text-primary : Theme.text-secondary;

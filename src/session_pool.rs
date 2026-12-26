@@ -149,7 +149,6 @@ impl SessionPool {
             entry.last_used = Instant::now();
             return Some(entry.worker.clone());
         }
-        guard.remove(session_key);
         None
     }
 
@@ -159,18 +158,29 @@ impl SessionPool {
         cwd: PathBuf,
         session_path: Option<PathBuf>,
     ) -> Result<(Arc<RpcWorker>, bool)> {
-        if let Some(existing) = self.get_worker(session_key).await {
-            return Ok((existing, false));
+        // Serialize lookup + spawn + publish, not the handshake. Two fast selections
+        // must never start competing Pi processes writing the same session file.
+        let mut guard = self.workers.lock().await;
+        if let Some(entry) = guard.get_mut(session_key)
+            && entry.worker.is_alive()
+        {
+            entry.last_used = Instant::now();
+            return Ok((entry.worker.clone(), false));
         }
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let pool_tx = self.pool_tx.clone();
         let key_arc = Arc::new(Mutex::new(session_key.to_string()));
-        let key_for_task = key_arc.clone();
+        // Dropping the entry on eviction, replacement or manual close invalidates
+        // this route before shutdown can post a late exit to the new worker.
+        let key_for_task = Arc::downgrade(&key_arc);
 
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
-                let current_key = key_for_task.lock().await.clone();
+                let Some(route) = key_for_task.upgrade() else {
+                    break;
+                };
+                let current_key = route.lock().await.clone();
                 match ev {
                     WorkerEvent::SessionEvent(event) => {
                         let _ = pool_tx.send(PoolEvent::SessionEvent {
@@ -217,7 +227,6 @@ impl SessionPool {
         );
 
         let to_evict = {
-            let mut guard = self.workers.lock().await;
             guard.insert(
                 session_key.to_string(),
                 SessionWorkerEntry {
@@ -234,6 +243,7 @@ impl SessionPool {
                 .iter()
                 .filter(|(k, e)| {
                     *k != session_key && !e.is_busy && !e.has_pending_dialog && e.worker.is_alive()
+                        && Arc::strong_count(&e.worker) == 1
                 })
                 .map(|(k, e)| (k.clone(), e.last_used))
                 .collect();
@@ -250,6 +260,7 @@ impl SessionPool {
             evicted
         };
 
+        drop(guard);
         for w in to_evict {
             tokio::spawn(async move { w.shutdown().await });
         }
@@ -262,16 +273,15 @@ impl SessionPool {
         if old_key == new_key {
             return false;
         }
-        let key_arc = {
-            let mut guard = self.workers.lock().await;
-            let Some(entry) = guard.remove(old_key) else {
-                return false;
-            };
-            let arc = entry.key_arc.clone();
-            guard.insert(new_key.to_string(), entry);
-            arc
+        let mut guard = self.workers.lock().await;
+        if guard.get(new_key).is_some_and(|e| e.worker.is_alive()) {
+            return false;
+        }
+        let Some(entry) = guard.remove(old_key) else {
+            return false;
         };
-        *key_arc.lock().await = new_key.to_string();
+        *entry.key_arc.lock().await = new_key.to_string();
+        guard.insert(new_key.to_string(), entry);
         true
     }
 
@@ -300,6 +310,7 @@ impl SessionPool {
     pub async fn remove_worker(&self, session_key: &str) {
         let removed = self.workers.lock().await.remove(session_key);
         if let Some(entry) = removed {
+            drop(entry.key_arc);
             entry.worker.shutdown().await;
         }
     }

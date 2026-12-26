@@ -11,6 +11,8 @@
 - **会话进程（Session Worker）**：按需启动并按会话键（`ephemeral:<uuid>` 或规范化 `.jsonl` 路径）保活，使切换项目与对话时后台流式输出不中断。超过 `maxIdleWorkers` 时按 LRU 策略淘汰空闲且无待处理扩展弹窗的进程。
 - **键重映射与退出**：新建草稿收到首条回复并落盘后，`rekey_worker` 将 `ephemeral:` 键原子迁移至实际 `.jsonl` 会话路径。退出时 `shutdown_all()` 并发关闭所有会话 worker 与控制进程；[RpcWorker::shutdown](../src/rpc_client.rs) 关闭 stdin 后最多等待 `300ms`，超时则强制终止。
 
+会话从 `agent_start` 到 `agent_settled` 保持运行；单条消息结束、工具调用间隙、重试和中止请求回执均不代表整轮结束。首次运行结束后再按真实会话路径更新进程与视图的键。断线时清理该进程的流式状态和弹窗，不自动重放发送结果不明的请求。
+
 ## 2. 伴生桥接扩展（`pi-desktop-bridge`）
 
 [index.ts](../extensions/pi-desktop-bridge/src/index.ts) 在未设置 `PI_DESKTOP_BRIDGE=1` 时立即返回，确保不影响用户日常 CLI 使用。激活后通过 `setStatus` 状态键承载内部结构化通道（见 [protocol.ts](../extensions/pi-desktop-bridge/src/protocol.ts)）：
@@ -72,6 +74,9 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 - 发送首条消息前，用户可经标题栏或输入框顶部胶囊在独立对话与已有项目间切换，或手动选择文件夹新增项目。
 - 目录选择（[platform.rs](../src/platform.rs)）返回三态 `FolderPickResult`（`Selected` / `Cancelled` / `Unavailable`）：用户取消时不重复拉起对话框，也不回退弹窗；仅当系统文件选择器不可用时回退文本输入弹窗。
 
+- 项目分组仅改变侧栏展示。`pi-desktop.json` 的 `projects` 按目录保存上级项目、置顶、归档与手动折叠选择。加入项目的目录可拆回独立项目，各目录仍分别启动会话并管理信任与配置。归档不移动或删除文件，侧栏归档按钮可显示并恢复归档项目。
+- 未设置折叠偏好时，最近活动早于两周的未置顶项目自动折叠；搜索临时展开匹配项。`workspaceSort` 支持最近活动、提问、回复、名称和会话数量。提问与回复分别取用户、助手的消息时间；[会话时间索引](../extensions/pi-desktop-bridge/src/session-times.ts) 按 LF 从文件尾读取，按文件状态缓存。
+
 ## 6. 动态模型目录与扩展白名单同步
 
 部分扩展会在加载时先注册静态全量模型，随后异步更新 `modelRegistry`（例如应用账号白名单）。为保持实时一致且不针对特定扩展硬编码，采用以下机制：
@@ -92,6 +97,7 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 | 变量 | 用途 |
 | --- | --- |
 | `PI_BIN` | 覆盖默认 `pi` 可执行文件路径 |
+| `PI_DESKTOP_LANGUAGE` | 指定界面语言，`zh_CN` 为简体中文，`en` 为英文；未指定时依次使用 `LC_ALL`、`LC_MESSAGES`、`LANG`，中文环境使用简体中文，其余使用英文 |
 | `PI_DESKTOP_BRIDGE` | 设为 `1` 时激活 `pi-desktop-bridge` 扩展 |
 | `PI_DESKTOP_BRIDGE_PATH` | 显式指定桥接扩展入口文件 `index.ts` 路径 |
 | `PI_CODING_AGENT_DIR` | Pi 配置目录（测试隔离必设） |

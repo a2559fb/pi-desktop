@@ -1,6 +1,17 @@
 import { Theme, TooltipHub } from "../theme.slint";
 import { IconButton, StatusDot } from "common.slint";
 
+component Breadcrumb inherits Text {
+    min-width: 0px;
+    max-width: 144px;
+    max-lines: 1;
+    wrap: no-wrap;
+    overflow: elide;
+    vertical-alignment: center;
+    font-size: 13px;
+    color: Theme.text-muted;
+}
+
 export component TitleBar inherits Rectangle {
     in property <bool> sidebar-collapsed: false;
     in property <bool> search-open: false;
@@ -62,7 +73,7 @@ export component TitleBar inherits Rectangle {
                             size: 26px;
                             icon-size: 15px;
                             icon: @image-url("../../assets/icons/panel-left.svg");
-                            tooltip: "Toggle sidebar";
+                            tooltip: @tr("Toggle sidebar");
                             clicked => { root.toggle-sidebar(); }
                         }
                     }
@@ -74,7 +85,7 @@ export component TitleBar inherits Rectangle {
                             icon-size: 14px;
                             active: root.search-open;
                             icon: @image-url("../../assets/icons/search.svg");
-                            tooltip: "Search conversations";
+                            tooltip: @tr("Search conversations");
                             clicked => { root.toggle-search(); }
                         }
                     }
@@ -85,6 +96,8 @@ export component TitleBar inherits Rectangle {
         // Center Drag Zone + Seamless Breadcrumb Title (no divider lines)
         Rectangle {
             horizontal-stretch: 1;
+            min-width: 0px;
+            clip: true;
             background: Theme.bg-canvas;
 
             WindowMoveArea {
@@ -99,6 +112,7 @@ export component TitleBar inherits Rectangle {
                     alignment: start;
 
                     if root.active-page == 0 && root.can-switch-project : VerticalLayout {
+                        max-width: 170px;
                         alignment: center;
                         proj-pill := Rectangle {
                             height: 24px;
@@ -109,9 +123,9 @@ export component TitleBar inherits Rectangle {
                                 mouse-cursor: pointer;
                                 changed has-hover => {
                                     if (self.has-hover) {
-                                        TooltipHub.enter("Switch project", proj-pill.absolute-position.x, proj-pill.absolute-position.y, proj-pill.width, proj-pill.height);
+                                        TooltipHub.enter(@tr("Switch project"), proj-pill.absolute-position.x, proj-pill.absolute-position.y, proj-pill.width, proj-pill.height);
                                     } else {
-                                        TooltipHub.leave("Switch project");
+                                        TooltipHub.leave(@tr("Switch project"));
                                     }
                                 }
                                 clicked => {
@@ -123,12 +137,9 @@ export component TitleBar inherits Rectangle {
                                     padding-left: 6px;
                                     padding-right: 5px;
                                     spacing: 4px;
-                                    Text {
-                                        text: root.project-name != "" ? root.project-name : "No project";
-                                        font-size: 13px;
-                                        font-weight: 400;
+                                    Breadcrumb {
+                                        text: root.project-name != "" ? root.project-name : @tr("No project");
                                         color: Theme.text-secondary;
-                                        vertical-alignment: center;
                                     }
                                     VerticalLayout {
                                         alignment: center;
@@ -152,12 +163,8 @@ export component TitleBar inherits Rectangle {
                         vertical-alignment: center;
                     }
 
-                    if root.active-page == 0 && !root.can-switch-project && root.project-name != "" : Text {
+                    if root.active-page == 0 && !root.can-switch-project && root.project-name != "" : Breadcrumb {
                         text: root.project-name;
-                        font-size: 13px;
-                        font-weight: 400;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
                     }
 
                     if root.active-page == 0 && !root.can-switch-project && root.project-name != "" : Text {
@@ -167,12 +174,8 @@ export component TitleBar inherits Rectangle {
                         vertical-alignment: center;
                     }
 
-                    if root.active-page == 3 && root.project-settings-name != "" : Text {
+                    if root.active-page == 3 && root.project-settings-name != "" : Breadcrumb {
                         text: root.project-settings-name;
-                        font-size: 13px;
-                        font-weight: 400;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
                     }
 
                     if root.active-page == 3 && root.project-settings-name != "" : Text {
@@ -182,13 +185,11 @@ export component TitleBar inherits Rectangle {
                         vertical-alignment: center;
                     }
 
-                    Text {
-                        text: root.active-page == 1 ? "Usage & Analytics" : (root.active-page == 2 ? "Settings" : (root.active-page == 3 ? "Project Settings" : root.session-title));
-                        font-size: 13px;
+                    Breadcrumb {
+                        max-width: 268px;
+                        text: root.active-page == 1 ? @tr("Usage & Analytics") : (root.active-page == 2 ? @tr("Settings") : (root.active-page == 3 ? @tr("Project Settings") : root.session-title));
                         font-weight: 500;
                         color: Theme.text-primary;
-                        overflow: elide;
-                        vertical-alignment: center;
                     }
 
                     if root.active-page == 0 && root.is-streaming : HorizontalLayout {
@@ -202,7 +203,7 @@ export component TitleBar inherits Rectangle {
                             }
                         }
                         Text {
-                            text: "Working…";
+                            text: @tr("Working…");
                             font-size: 12px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
@@ -227,7 +228,7 @@ export component TitleBar inherits Rectangle {
                         size: 28px;
                         icon-size: 13px;
                         icon: @image-url("../../assets/icons/win-min.svg");
-                        tooltip: "Minimize";
+                        tooltip: @tr("Minimize");
                         clicked => { root.window-minimize(); }
                     }
                 }
@@ -239,7 +240,7 @@ export component TitleBar inherits Rectangle {
                         icon: root.window-maximized
                             ? @image-url("../../assets/icons/win-restore.svg")
                             : @image-url("../../assets/icons/win-max.svg");
-                        tooltip: root.window-maximized ? "Restore" : "Maximize";
+                        tooltip: root.window-maximized ? @tr("Restore") : @tr("Maximize");
                         clicked => { root.window-toggle-maximize(); }
                     }
                 }
@@ -265,9 +266,9 @@ export component TitleBar inherits Rectangle {
                             mouse-cursor: pointer;
                             changed has-hover => {
                                 if (self.has-hover) {
-                                    TooltipHub.enter("Close", close-btn.absolute-position.x, close-btn.absolute-position.y, close-btn.width, close-btn.height);
+                                    TooltipHub.enter(@tr("Close"), close-btn.absolute-position.x, close-btn.absolute-position.y, close-btn.width, close-btn.height);
                                 } else {
-                                    TooltipHub.leave("Close");
+                                    TooltipHub.leave(@tr("Close"));
                                 }
                             }
                             clicked => {

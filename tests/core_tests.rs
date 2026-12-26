@@ -351,6 +351,40 @@ fn bridge_config_deserializes_boolean_and_string_trust_decision() {
     assert_eq!(c_null.trust_decision, None);
 }
 
+#[test]
+fn run_stays_active_between_tools_retries_and_messages() {
+    let mut sv = pi_desktop::state::SessionViewState::new("test".into(), String::new(), None);
+    for event in [
+        json!({"type":"agent_start"}),
+        json!({"type":"message_start", "message":{"role":"assistant"}}),
+        json!({"type":"message_end", "message":{"role":"assistant", "content":[], "stopReason":"toolUse"}}),
+        json!({"type":"tool_execution_start", "toolCallId":"one", "toolName":"read"}),
+        json!({"type":"tool_execution_end", "toolCallId":"one"}),
+        json!({"type":"turn_end"}),
+        json!({"type":"agent_end", "willRetry":true}),
+        json!({"type":"auto_retry_start", "attempt":1}),
+        json!({"type":"auto_retry_end", "success":true}),
+        json!({"type":"agent_end"}),
+    ] {
+        sv.apply_event(&event);
+        assert!(sv.is_streaming, "premature completion at {event}");
+    }
+    sv.apply_event(&json!({"type":"agent_settled"}));
+    assert!(!sv.is_streaming);
+    sv.apply_event(&json!({"type":"agent_start"}));
+    sv.apply_event(&json!({"type":"message_start", "message":{"role":"assistant"}}));
+    sv.apply_event(&json!({"type":"tool_execution_start", "toolCallId":"two", "toolName":"read"}));
+    sv.draft_text = "保留草稿".into();
+    sv.disconnected();
+    assert!(!sv.is_streaming && sv.streaming_msg_idx.is_none());
+    assert!(
+        sv.messages
+            .iter()
+            .all(|m| !m.is_streaming && m.tool_calls.iter().all(|t| !t.is_running))
+    );
+    assert_eq!(sv.draft_text, "保留草稿");
+}
+
 #[tokio::test]
 async fn live_rpc_worker_and_session_pool_with_bridge() {
     let temp = std::env::temp_dir().join(format!("pi-desktop-rs-test-{}", uuid::Uuid::new_v4()));
@@ -397,6 +431,18 @@ async fn live_rpc_worker_and_session_pool_with_bridge() {
         .await
         .expect("analytics bridge failed");
     assert_eq!(analytics.range, "30d");
+
+    let (first, second) = tokio::join!(
+        pool.ensure_session_worker("same", proj.clone(), None),
+        pool.ensure_session_worker("same", proj.clone(), None),
+    );
+    let (first, created) = first.unwrap();
+    let (second, also_created) = second.unwrap();
+    assert_ne!(created, also_created);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_eq!(pool.active_count().await, 1);
+    pool.remove_worker("same").await;
+    assert_eq!(pool.active_count().await, 0);
 
     // Also test raw worker ping
     let (w_tx, _w_rx) = mpsc::unbounded_channel();

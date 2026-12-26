@@ -1,3 +1,5 @@
+import { ScrollView } from "std-widgets.slint";
+import { EditorChange } from "../types.slint";
 import { Theme, TooltipHub } from "../theme.slint";
 import {
     AttachmentChipItem,
@@ -11,7 +13,7 @@ export component Composer inherits Rectangle {
     in-out property <string> text: "";
     in property <bool> has-session: false;
     in property <bool> is-streaming: false;
-    in property <string> model-label: "No model";
+    in property <string> model-label: @tr("No model");
     in property <string> thinking-display: "";
     in property <bool> model-supports-reasoning: false;
     in property <bool> model-popover-open: false;
@@ -41,7 +43,18 @@ export component Composer inherits Rectangle {
     callback toggle-context-popover;
     callback attach-image;
     callback remove-attachment(string);
-    callback apply-command(string);
+    callback continue-list(string, int) -> EditorChange;
+    callback editor-resized(length);
+    private property <int> choice: 0;
+    private property <bool> dismissed: false;
+    private property <bool> suggesting: show-commands && !dismissed && command-suggestions.length > 0;
+    function complete(name: string) {
+        root.dismissed = true;
+        root.text = "/" + name + " ";
+        editor.focus();
+        editor.set-selection-offsets(2147483647, 2147483647);
+        root.text-changed(root.text);
+    }
     callback open-tools-settings;
     callback toggle-project-popover;
 
@@ -87,7 +100,7 @@ export component Composer inherits Rectangle {
                 spacing: 8px;
                 alignment: space-between;
                 Text {
-                    text: steering-queue.length + " steering · " + follow-up-queue.length + " follow-up queued";
+                    text: steering-queue.length + @tr(" steering · ") + follow-up-queue.length + @tr(" follow-up queued");
                     font-size: 12px;
                     color: Theme.text-secondary;
                     vertical-alignment: center;
@@ -95,7 +108,7 @@ export component Composer inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     ActionButton {
-                        label: "Clear & Edit";
+                        label: @tr("Clear & Edit");
                         btn-height: 22px;
                         pad-h: 8px;
                         font-size: 11px;
@@ -106,7 +119,7 @@ export component Composer inherits Rectangle {
         }
 
         // Slash Command Autocomplete Popup
-        if show-commands && command-suggestions.length > 0 : Rectangle {
+        if root.suggesting : Rectangle {
             border-radius: Theme.radius-md;
             background: Theme.bg-surface-elevated;
             border-width: 1px;
@@ -118,14 +131,14 @@ export component Composer inherits Rectangle {
             VerticalLayout {
                 padding: 5px;
                 spacing: 1px;
-                for cmd in command-suggestions : Rectangle {
+                for cmd[i] in command-suggestions : Rectangle {
                     height: 32px;
                     vertical-stretch: 0;
                     border-radius: 7px;
-                    background: cta.has-hover ? Theme.bg-surface-hover : transparent;
+                    background: cta.has-hover || i == root.choice ? Theme.bg-surface-hover : transparent;
                     cta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.apply-command(cmd.name); }
+                        clicked => { root.complete(cmd.name); }
                     }
                     HorizontalLayout {
                         padding-left: 10px;
@@ -192,7 +205,7 @@ export component Composer inherits Rectangle {
 
                                 for chip in root.top-left-chips : chip-box := Rectangle {
                                     property <bool> is-proj-switchable: chip.key == "project" && root.can-switch-project;
-                                    property <string> chip-tip: is-proj-switchable ? "Switch project" : (chip.key == "tools" ? "Configure active tools" : "");
+                                    property <string> chip-tip: is-proj-switchable ? @tr("Switch project") : (chip.key == "tools" ? @tr("Configure active tools") : "");
                                     height: 22px;
                                     border-radius: 6px;
                                     background: ((is-proj-switchable && (root.project-popover-open || chip-ta.has-hover)) || (chip.key == "tools" && chip-ta.has-hover)) ? Theme.bg-surface-hover : transparent;
@@ -228,7 +241,7 @@ export component Composer inherits Rectangle {
                                                 width: 12px;
                                                 height: 12px;
                                                 source: chip.key == "project"
-                                                    ? (root.can-switch-project && chip.text == "No project"
+                                                    ? (root.can-switch-project && chip.text == @tr("No project")
                                                         ? @image-url("../../assets/icons/message-square.svg")
                                                         : @image-url("../../assets/icons/folder.svg"))
                                                     : (chip.key == "branch"
@@ -329,7 +342,7 @@ export component Composer inherits Rectangle {
                                             size: 18px;
                                             icon-size: 11px;
                                             icon: @image-url("../../assets/icons/x.svg");
-                                            tooltip: "Remove attachment";
+                                            tooltip: @tr("Remove attachment");
                                             clicked => { root.remove-attachment(att.id); }
                                         }
                                     }
@@ -339,7 +352,8 @@ export component Composer inherits Rectangle {
 
                         // Seamless themed multi-line editor
                         Rectangle {
-                            height: 50px;
+                            height: min(180px, max(50px, editor.preferred-height + 6px));
+                            changed height => { root.editor-resized(self.height - 50px); }
                             vertical-stretch: 0;
                             background: transparent;
                             clip: true;
@@ -349,44 +363,84 @@ export component Composer inherits Rectangle {
                                 y: 2px;
                                 width: parent.width - 4px;
                                 text: is-streaming
-                                    ? "Send a steering instruction (Enter) or follow-up (Alt+Enter)…"
-                                    : "Ask anything, / for commands, ! for shell…";
+                                    ? @tr("Send a steering instruction (Enter) or follow-up (Alt+Enter)…")
+                                    : @tr("Ask anything, / for commands, ! for shell…");
                                 font-size: Theme.text-base;
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
 
-                            editor := TextInput {
-                                x: 2px;
-                                y: 2px;
+                            scroll := ScrollView {
+                                x: 2px; y: 2px;
                                 width: parent.width - 4px;
                                 height: parent.height - 4px;
-                                font-size: Theme.text-base;
-                                color: Theme.text-primary;
-                                selection-background-color: Theme.bg-surface-active;
-                                selection-foreground-color: Theme.text-primary;
-                                single-line: false;
-                                wrap: word-wrap;
-                                text <=> root.text;
-                                edited => { root.text-changed(self.text); }
-                                key-pressed(ev) => {
-                                    if (ev.text == Key.Return && !ev.modifiers.shift) {
-                                        if (ev.modifiers.alt && root.is-streaming) {
-                                            root.send-prompt("followUp");
+                                horizontal-scrollbar-policy: always-off;
+                                content-width: self.visible-width;
+                                content-height: max(self.visible-height, editor.preferred-height);
+                                editor := TextInput {
+                                    page-height: scroll.visible-height;
+                                    vertical-alignment: top;
+                                    cursor-position-changed(pos) => {
+                                        if (pos.y + scroll.content-y < 0px) {
+                                            scroll.content-y = -pos.y;
+                                        } else if (pos.y + scroll.content-y > scroll.visible-height - 22px) {
+                                            scroll.content-y = min(0px, max(scroll.visible-height - self.height, scroll.visible-height - pos.y - 22px));
+                                        }
+                                    }
+                                    font-size: Theme.text-base;
+                                    color: Theme.text-primary;
+                                    selection-background-color: Theme.bg-surface-active;
+                                    selection-foreground-color: Theme.text-primary;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    text <=> root.text;
+                                    edited => {
+                                        root.choice = 0;
+                                        root.dismissed = false;
+                                        root.text-changed(self.text);
+                                    }
+                                    key-pressed(ev) => {
+                                        if (root.suggesting) {
+                                            if (ev.text == Key.Tab && !ev.modifiers.shift) {
+                                                root.complete(root.command-suggestions[min(root.choice, root.command-suggestions.length - 1)].name);
+                                                return accept;
+                                            }
+                                            if (ev.text == Key.DownArrow || ev.text == Key.UpArrow) {
+                                                root.choice = Math.mod(root.choice + (ev.text == Key.DownArrow ? 1 : -1) + root.command-suggestions.length, root.command-suggestions.length);
+                                                return accept;
+                                            }
+                                            if (ev.text == Key.Escape) {
+                                                root.dismissed = true;
+                                                return accept;
+                                            }
+                                        }
+                                        if (ev.text == Key.Return && ev.modifiers.shift && !self.has-selection) {
+                                            let change = root.continue-list(self.text, self.cursor-position-byte-offset);
+                                            if (change.cursor >= 0) {
+                                                self.text = change.text;
+                                                self.set-selection-offsets(change.cursor, change.cursor);
+                                                root.text-changed(self.text);
+                                                return accept;
+                                            }
+                                        }
+                                        if (ev.text == Key.Return && !ev.modifiers.shift) {
+                                            if (ev.modifiers.alt && root.is-streaming) {
+                                                root.send-prompt("followUp");
+                                                return accept;
+                                            }
+                                            if (root.is-streaming) {
+                                                root.send-prompt("steer");
+                                            } else {
+                                                root.send-prompt("default");
+                                            }
                                             return accept;
                                         }
-                                        if (root.is-streaming) {
-                                            root.send-prompt("steer");
-                                        } else {
-                                            root.send-prompt("default");
+                                        if (ev.text == Key.Escape && root.is-streaming) {
+                                            root.abort-run();
+                                            return accept;
                                         }
-                                        return accept;
+                                        return reject;
                                     }
-                                    if (ev.text == Key.Escape && root.is-streaming) {
-                                        root.abort-run();
-                                        return accept;
-                                    }
-                                    return reject;
                                 }
                             }
                         }
@@ -409,7 +463,7 @@ export component Composer inherits Rectangle {
                                         size: 28px;
                                         icon-size: 15px;
                                         icon: @image-url("../../assets/icons/plus.svg");
-                                        tooltip: "Attach image";
+                                        tooltip: @tr("Attach image");
                                         clicked => { root.attach-image(); }
                                     }
                                 }
@@ -425,9 +479,9 @@ export component Composer inherits Rectangle {
                                             mouse-cursor: pointer;
                                             changed has-hover => {
                                                 if (self.has-hover) {
-                                                    TooltipHub.enter("Select model & reasoning effort", model-btn.absolute-position.x, model-btn.absolute-position.y, model-btn.width, model-btn.height);
+                                                    TooltipHub.enter(@tr("Select model & reasoning effort"), model-btn.absolute-position.x, model-btn.absolute-position.y, model-btn.width, model-btn.height);
                                                 } else {
-                                                    TooltipHub.leave("Select model & reasoning effort");
+                                                    TooltipHub.leave(@tr("Select model & reasoning effort"));
                                                 }
                                             }
                                             clicked => {
@@ -484,7 +538,7 @@ export component Composer inherits Rectangle {
                                         border-radius: 14px;
                                         background: ctx-highlighted ? Theme.ring-halo : transparent;
                                         accessible-role: button;
-                                        accessible-label: "Context window and usage";
+                                        accessible-label: @tr("Context window and usage");
 
                                         RingProgress {
                                             x: (parent.width - self.width) / 2;
@@ -504,9 +558,9 @@ export component Composer inherits Rectangle {
                                             mouse-cursor: pointer;
                                             changed has-hover => {
                                                 if (self.has-hover) {
-                                                    TooltipHub.enter("Context window & usage", ctx-btn.absolute-position.x, ctx-btn.absolute-position.y, ctx-btn.width, ctx-btn.height);
+                                                    TooltipHub.enter(@tr("Context window & usage"), ctx-btn.absolute-position.x, ctx-btn.absolute-position.y, ctx-btn.width, ctx-btn.height);
                                                 } else {
-                                                    TooltipHub.leave("Context window & usage");
+                                                    TooltipHub.leave(@tr("Context window & usage"));
                                                 }
                                             }
                                             clicked => {
@@ -520,7 +574,7 @@ export component Composer inherits Rectangle {
                                 if root.is-streaming : VerticalLayout {
                                     alignment: center;
                                     ActionButton {
-                                        label: "Stop";
+                                        label: @tr("Stop");
                                         has-icon: true;
                                         icon: @image-url("../../assets/icons/square.svg");
                                         danger: true;
@@ -554,7 +608,7 @@ export component Composer inherits Rectangle {
                                         }
 
                                         send-ta := TouchArea {
-                                            property <string> send-tip: root.is-streaming ? "Send steering instruction (Enter)" : "Send message (Enter)";
+                                            property <string> send-tip: root.is-streaming ? @tr("Send steering instruction (Enter)") : @tr("Send message (Enter)");
                                             enabled: send-btn.can-send;
                                             mouse-cursor: send-btn.can-send ? pointer : default;
                                             changed has-hover => {
