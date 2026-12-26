@@ -66,6 +66,7 @@ export struct ToolCallViewItem {
     output: string,
     duration-label: string,
     is-running: bool,
+    is-preparing: bool,
     is-error: bool,
     expanded: bool,
 }
@@ -76,10 +77,17 @@ export struct WorkEntryItem {
     thinking-preview: styled-text,
     thinking-blocks: [MarkdownBlockItem],
     thinking-can-expand: bool,
-    thinking-expanded: bool,
     tools-summary: string,
-    tools-expanded: bool,
     tool-calls: [ToolCallViewItem],
+    expanded: bool,
+    can-expand: bool,
+}
+
+export struct LiveActivityItem {
+    kind: string, // "thinking" | "preparing" | "tool" | "status"
+    text: styled-text,
+    detail: string,
+    tone: string, // "muted" | "preparing" | "running" | "error" | "done"
 }
 
 export struct TurnSegmentItem {
@@ -91,6 +99,7 @@ export struct TurnSegmentItem {
     work-entries: [WorkEntryItem],
     blocks: [MarkdownBlockItem],
     error-message: string,
+    revision: string,
 }
 
 export struct ChatTurnItem {
@@ -100,6 +109,7 @@ export struct ChatTurnItem {
     user-image-count: int,
     user-entry-id: string,
     segments: [TurnSegmentItem],
+    live-items: [LiveActivityItem],
     turn-copy-text: string,
     turn-meta: string,
     is-streaming: bool,
@@ -108,6 +118,7 @@ export struct ChatTurnItem {
     standalone-meta: string,
     standalone-text: string,
     standalone-is-error: bool,
+    revision: string,
 }
 
 export struct AttachmentChipItem {

@@ -938,6 +938,11 @@ export component SettingsModelPopover inherits Rectangle {
     in property <bool> auto-option-selected: false;
     in-out property <string> query: "";
     in property <[ModelOptionItem]> models;
+    in property <string> focused-provider: "";
+    in property <string> focused-model-id: "";
+    in property <bool> focused-supports-reasoning: false;
+    in-out property <int> focused-row-index: -1;
+    in property <[ThinkingLevelOptionItem]> effort-options;
     in property <length> anchor-left-x: 400px;
     in property <length> anchor-top-y: 260px;
     in property <length> anchor-bottom-y: 226px;
@@ -945,27 +950,42 @@ export component SettingsModelPopover inherits Rectangle {
     callback search-changed(string);
     callback refresh-models;
     callback toggle-provider(string);
+    callback focus-model(string, string, bool, int);
+    callback clear-model-focus;
     callback select-auto;
-    callback select-model(string, string);
+    callback select-model-with-effort(string, string, string);
     callback open-manage-models;
     callback close;
 
+    property <length> primary-x: Math.max(16px, Math.min(root.width - 516px, root.anchor-left-x));
     property <length> list-h: Math.min(280px, Math.max(36px, root.models.length * 35px + 4px));
     property <length> est-h: 44px + 34px + 38px + root.list-h + 44px;
     property <bool> open-up: (root.anchor-top-y + root.est-h > root.height - 16px) && (root.anchor-bottom-y > root.est-h + 16px);
+    property <length> primary-y: root.open-up
+        ? Math.max(46px, root.anchor-bottom-y - primary-card.height - 6px)
+        : Math.min(Math.max(46px, root.height - primary-card.height - 16px), root.anchor-top-y + 6px);
+    property <length> focused-row-rel-y: 125px + Math.max(0, root.focused-row-index) * 35px + list-scroll.content-y;
+    property <length> clamped-row-y: Math.max(125px, Math.min(125px + root.list-h - 34px, root.focused-row-rel-y));
+    property <bool> effort-visible: root.focused-supports-reasoning && root.effort-options.length > 0 && root.focused-row-index >= 0;
+    property <length> effort-y: Math.max(46px, Math.min(root.height - effort-card.height - 16px, root.primary-y + root.clamped-row-y - 16px));
 
     visible: open;
     background: transparent;
 
-    TouchArea {
+    backdrop-ta := TouchArea {
+        changed has-hover => {
+            if (self.has-hover && root.focused-row-index >= 0) {
+                root.focused-row-index = -1;
+                root.clear-model-focus();
+            }
+        }
         clicked => { root.close(); }
     }
 
-    card := Rectangle {
-        x: Math.max(16px, Math.min(root.width - self.width - 16px, root.anchor-left-x));
-        y: root.open-up
-            ? Math.max(46px, root.anchor-bottom-y - self.height - 6px)
-            : Math.min(Math.max(46px, root.height - self.height - 16px), root.anchor-top-y + 6px);
+    // Primary Provider -> Model Accordion Panel + unified effort selection
+    primary-card := Rectangle {
+        x: root.primary-x;
+        y: root.primary-y;
         width: 324px;
         height: p-inner.preferred-height;
         border-radius: 14px;
@@ -1081,20 +1101,35 @@ export component SettingsModelPopover inherits Rectangle {
                         }
                     }
 
-                    for m in root.models : Rectangle {
+                    for m[idx] in root.models : Rectangle {
                         property <bool> is-provider: m.row-kind == "provider";
+                        property <bool> is-focused: !is-provider && root.focused-row-index >= 0 && m.provider == root.focused-provider && m.id == root.focused-model-id;
                         height: 34px;
                         vertical-stretch: 0;
                         border-radius: 8px;
-                        background: row-ta.has-hover ? Theme.bg-surface-hover : (!is-provider && m.is-selected ? Theme.bg-surface-active : transparent);
+                        background: (row-ta.has-hover || is-focused) ? Theme.bg-surface-hover : (!is-provider && m.is-selected ? Theme.bg-surface-active : transparent);
 
                         row-ta := TouchArea {
                             mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    if (!is-provider) {
+                                        root.focused-row-index = idx;
+                                        root.focus-model(m.provider, m.id, m.supports-reasoning, idx);
+                                    } else if (root.focused-row-index >= 0) {
+                                        root.focused-row-index = -1;
+                                        root.clear-model-focus();
+                                    }
+                                }
+                            }
                             clicked => {
                                 if (is-provider) {
                                     root.toggle-provider(m.provider);
+                                } else if (m.supports-reasoning) {
+                                    root.focused-row-index = idx;
+                                    root.focus-model(m.provider, m.id, true, idx);
                                 } else {
-                                    root.select-model(m.provider, m.id);
+                                    root.select-model-with-effort(m.provider, m.id, "off");
                                     root.close();
                                 }
                             }
@@ -1146,16 +1181,28 @@ export component SettingsModelPopover inherits Rectangle {
                                 vertical-alignment: center;
                             }
                             Text {
-                                text: m.context-label;
+                                text: m.effort-label != "" ? m.effort-label : m.context-label;
                                 font-size: 11.5px;
                                 color: Theme.text-muted;
                                 overflow: elide;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
-                            if m.is-selected : VerticalLayout {
+                            if m.is-selected && !m.supports-reasoning : VerticalLayout {
                                 alignment: center;
                                 Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                            }
+                            if m.supports-reasoning : HorizontalLayout {
+                                spacing: 4px;
+                                alignment: end;
+                                if m.is-selected : VerticalLayout {
+                                    alignment: center;
+                                    Image { width: 12px; height: 12px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                                }
                             }
                         }
                     }
@@ -1194,6 +1241,80 @@ export component SettingsModelPopover inherits Rectangle {
                             alignment: center;
                             Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Transparent hover bridge across the 6px gap so moving from a model row to Thinking effort keeps focus
+    if root.effort-visible : Rectangle {
+        x: root.primary-x + primary-card.width;
+        y: root.effort-y;
+        width: 10px;
+        height: effort-card.height;
+        background: transparent;
+        TouchArea {}
+    }
+
+    // Dynamic row-aligned Thinking effort Cascading Sub-Panel
+    effort-card := Rectangle {
+        visible: root.effort-visible;
+        x: Math.min(parent.width - self.width - 16px, root.primary-x + primary-card.width + 6px);
+        y: root.effort-y;
+        width: 176px;
+        height: e-inner.preferred-height;
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+
+        TouchArea {}
+
+        e-inner := VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 6px;
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 2px;
+
+            HorizontalLayout {
+                height: 26px;
+                padding-left: 8px;
+                padding-right: 8px;
+                Text { text: @tr("Thinking effort"); font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+            }
+
+            for lvl in root.effort-options : Rectangle {
+                height: 30px;
+                vertical-stretch: 0;
+                border-radius: 8px;
+                background: lvl-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+                lvl-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.select-model-with-effort(root.focused-provider, root.focused-model-id, lvl.id);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    Text {
+                        text: lvl.label;
+                        font-size: 12.5px;
+                        font-weight: lvl.is-active ? 600 : 400;
+                        color: lvl.is-active ? Theme.text-primary : Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    if lvl.is-active : VerticalLayout {
+                        alignment: center;
+                        Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
                     }
                 }
             }

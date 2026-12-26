@@ -20,7 +20,7 @@
 
 ## 3. 窗口、路由与视觉体系
 
-- 主窗口启用 `no-frame: true` 与 `resize-border-width: 6px`，使用中性单色 Antigravity 风格 `Theme` 令牌（`system` / `light` / `dark`），并同步 `Palette.color-scheme` 以保证内置控件在深色模式下配色一致。
+- 主窗口启用 `no-frame: true` 与 `resize-border-width: 6px`，使用中性单色 Antigravity 风格 `Theme` 令牌（`system` / `light` / `dark`），并同步 `Palette.color-scheme` 以保证内置控件在深色模式下配色一致。Linux 下跟随系统模式由 Rust 侧读取 XDG Desktop Portal、GNOME `gsettings` 或 KDE 配置并轮询变化，写入 `system-dark` 属性。
 - [titlebar.slint](../ui/components/titlebar.slint) 左侧与侧边栏无缝衔接，展示单色 Pi 图标、侧栏折叠按钮与搜索切换按钮；中部展示项目切换胶囊/面包屑与标题；右侧仅保留最小化、最大化/还原、关闭三个窗口管理按钮。
 - `active-page` 四页路由：`0` 对话页（默认）、`1` 统计页（`AnalyticsView`）、`2` 全局设置页（`SettingsView`）、`3` 独立项目设置页（`ProjectSettingsView`，由侧栏项目项齿轮按钮进入）。
 - 标题栏面包屑仅显示首行，项目名和会话名分别限制字符数和像素宽度，截断不影响实际名称或工作目录。
@@ -29,7 +29,8 @@
 ## 4. 对话流排版与渐进加载
 
 - **轮次结构**：[ui_bridge.rs](../src/ui_bridge.rs) 将一轮对话整合为交替的 `work`（相邻正文输出之间的思考与连续工具调用）、`message`（正文 Markdown）与 `error` 段，仅在整轮末尾展示一次操作栏与统计（模型、总 Token、相对时间）。
-- **缩进与回退**：`Worked for …` 展开后，思考摘要与合并工具行相对正文缩进一级（`16px`），展开合并工具后的单条 `ToolCallRow` 再缩进一级（相对正文 `32px`）；正文始终位于主列。思考内容按“思考总结 → 首个非空行 → 思考中占位”回退。摘要解析行内 Markdown 后再单行省略，展开时复用正文 Markdown 渲染。仅同一条助手消息中没有正文隔开的思考与工具共用一行，两者可独立展开。手动折叠优先于运行中的自动展开，收起工具组时保留各工具的详情状态。
+- **活动流与运行状态**：运行中的会话不再自动展开 `work` 段，也不额外显示浮动“处理中”提示条；在当前轮末尾渲染固定高度、自动滚到最新的活动流（`LiveActivityItem`），依次展示思考摘要/思考文本前缀/思考中提示、正在准备工具调用或生成输出、正在调用/执行工具等状态，末位固定为“处理中…”。展开 `work` 段后，思考摘要与合并工具行相对正文缩进一级（`16px`），展开条目后的单条 `ToolCallRow` 再缩进一级（相对正文 `32px`）；正文始终位于主列。思考内容按“思考总结 → 思考文本前若干字符 → 思考中占位”回退。摘要解析行内 Markdown 后再单行省略，展开时复用正文 Markdown 渲染。仅同一条助手消息中没有正文隔开的思考与工具共用一行，且合并后只保留一个展开控件；收起条目时保留各工具的详情状态。
+- **增量刷新与滚动跟随**：运行中仅当用户位于消息列表底部时才随更新自动滚动，向上拖动后保持用户视口不动，并通过底部按钮回到底部。刷新对话/操作栏模型时按行增量更新并复用未变化的段落与嵌套模型，避免整页重建导致悬停、焦点与点击控件闪烁或失效。
 - **滚动与折行约束**：[message_list.slint](../ui/components/message_list.slint) 的 `ScrollView` 必须同时显式绑定：
   - `content-width: scroll.visible-width;`
   - `content-height: Math.max(scroll.visible-height, msg-col.preferred-height);`
@@ -44,7 +45,7 @@
 - **全局悬浮提示**：[theme.slint](../ui/theme.slint) 中的 `TooltipHub`（由 [app.slint](../ui/app.slint) 重新导出）配合延迟 `Timer` 驱动顶层 [TooltipOverlay](../ui/components/common.slint)。提示框本身不挂载 `TouchArea`，确保不遮挡点击、不被 `ScrollView` 裁剪。
 - **动态锚定浮层**（[popovers.slint](../ui/components/popovers.slint)）：
   - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；底部仅保留 `Manage Models`。
-  - `SettingsModelPopover`：复用对话模型选择器的搜索、刷新与 `Provider -> Model` 折叠手风琴样式，用于全局与项目设置的 `Default Model` 选择。
+  - `SettingsModelPopover`：复用对话模型选择器的搜索、刷新、`Provider -> Model` 折叠手风琴与行对齐 `Thinking effort` 级联面板，用于全局与项目设置统一配置默认模型与思考强度；模型列表遵循 `enabledModels` 开关过滤，强度列表遵循 `thinkingLevelMap` 隐藏不可用项。
   - `ContextUsagePopover`：锚定上下文环形进度按钮，展示窗口占用分段条、缓存命中、当前会话/今日费用与扩展状态。
   - `ProjectPickerPopover` / `WorkspaceSortPopover`：分别用于未发送草稿的项目切换与侧栏工作区排序。
 - **模态弹窗与设置自动保存**：

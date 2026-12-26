@@ -4,12 +4,12 @@ use std::time::Instant;
 use chrono::{Local, TimeZone, Utc};
 use serde_json::Value;
 
-use crate::status_bar::StatusBarConfig;
 use crate::protocol::{
     BridgeAnalyticsData, BridgeConfigData, BridgeModelsCatalog, BridgeSessionSummary,
     BridgeTelemetry, DiscoverableCommand, ExtensionUiRequest, ImageAttachment, ModelInfo,
     SessionState, SessionStats,
 };
+use crate::status_bar::StatusBarConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivePage {
@@ -28,6 +28,7 @@ pub struct ToolCallState {
     pub output: String,
     pub is_error: bool,
     pub is_running: bool,
+    pub is_preparing: bool,
     pub duration_ms: Option<u64>,
     pub expanded: bool,
 }
@@ -82,6 +83,7 @@ pub struct StreamingBlock {
     pub tool_id: String,
     pub tool_name: String,
     pub tool_args_partial: String,
+    pub tool_prepared: bool,
 }
 
 pub const INITIAL_VISIBLE_TURNS: usize = 8;
@@ -101,7 +103,7 @@ pub struct SessionViewState {
     pub streaming_msg_idx: Option<usize>,
     pub stream_msg_started: Option<Instant>,
     pub streaming_blocks: BTreeMap<usize, StreamingBlock>,
-    // Absence means auto-expand while live; an explicit false wins over child state.
+    // Absence means collapsed; only explicit user toggles expand work segments or entries.
     pub expanded_work_segments: HashMap<String, bool>,
     pub expanded_step_tools: HashMap<String, bool>,
     pub tool_lookup: HashMap<String, (usize, usize)>, // toolCallId -> (msg_idx, tc_idx)
@@ -166,7 +168,10 @@ impl SessionViewState {
 
         for (idx, msg) in raw_messages.iter().enumerate() {
             let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
-            let msg_ts = msg.get("timestamp").and_then(|v| v.as_i64()).filter(|t| *t > 0);
+            let msg_ts = msg
+                .get("timestamp")
+                .and_then(|v| v.as_i64())
+                .filter(|t| *t > 0);
             match role {
                 "system" => continue,
                 "user" => {
@@ -248,7 +253,10 @@ impl SessionViewState {
                 }
                 "compactionSummary" => {
                     let summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                    let before = msg.get("tokensBefore").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let before = msg
+                        .get("tokensBefore")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     self.messages.push(ChatMessageState {
                         id: format!("msg-{idx}"),
                         role: "compaction".to_string(),
@@ -397,8 +405,9 @@ impl SessionViewState {
         for message in &mut self.messages {
             message.is_streaming = false;
             for tool in &mut message.tool_calls {
-                if tool.is_running {
+                if tool.is_running || tool.is_preparing {
                     tool.is_running = false;
+                    tool.is_preparing = false;
                     tool.is_error = true;
                 }
             }
@@ -547,21 +556,23 @@ impl SessionViewState {
                                 tool_id: String::new(),
                                 tool_name: String::new(),
                                 tool_args_partial: String::new(),
+                                tool_prepared: false,
                             },
                         );
                     }
                     "text_delta" => {
                         let delta = ame.get("delta").and_then(|v| v.as_str()).unwrap_or("");
-                        let entry = self
-                            .streaming_blocks
-                            .entry(cidx)
-                            .or_insert_with(|| StreamingBlock {
-                                kind: "text".to_string(),
-                                text: String::new(),
-                                tool_id: String::new(),
-                                tool_name: String::new(),
-                                tool_args_partial: String::new(),
-                            });
+                        let entry =
+                            self.streaming_blocks
+                                .entry(cidx)
+                                .or_insert_with(|| StreamingBlock {
+                                    kind: "text".to_string(),
+                                    text: String::new(),
+                                    tool_id: String::new(),
+                                    tool_name: String::new(),
+                                    tool_args_partial: String::new(),
+                                    tool_prepared: false,
+                                });
                         entry.text.push_str(delta);
                     }
                     "text_end" => {
@@ -583,21 +594,23 @@ impl SessionViewState {
                                 tool_id: String::new(),
                                 tool_name: String::new(),
                                 tool_args_partial: String::new(),
+                                tool_prepared: false,
                             },
                         );
                     }
                     "thinking_delta" => {
                         let delta = ame.get("delta").and_then(|v| v.as_str()).unwrap_or("");
-                        let entry = self
-                            .streaming_blocks
-                            .entry(cidx)
-                            .or_insert_with(|| StreamingBlock {
-                                kind: "thinking".to_string(),
-                                text: String::new(),
-                                tool_id: String::new(),
-                                tool_name: String::new(),
-                                tool_args_partial: String::new(),
-                            });
+                        let entry =
+                            self.streaming_blocks
+                                .entry(cidx)
+                                .or_insert_with(|| StreamingBlock {
+                                    kind: "thinking".to_string(),
+                                    text: String::new(),
+                                    tool_id: String::new(),
+                                    tool_name: String::new(),
+                                    tool_args_partial: String::new(),
+                                    tool_prepared: false,
+                                });
                         entry.text.push_str(delta);
                     }
                     "thinking_end" => {
@@ -608,7 +621,11 @@ impl SessionViewState {
                         }
                     }
                     "toolcall_start" => {
-                        let id = ame.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let id = ame
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         let name = ame
                             .get("toolName")
                             .and_then(|v| v.as_str())
@@ -622,6 +639,7 @@ impl SessionViewState {
                                 tool_id: id,
                                 tool_name: name,
                                 tool_args_partial: String::new(),
+                                tool_prepared: false,
                             },
                         );
                     }
@@ -649,6 +667,7 @@ impl SessionViewState {
                                 entry.tool_args_partial =
                                     serde_json::to_string_pretty(args).unwrap_or_default();
                             }
+                            entry.tool_prepared = true;
                         }
                     }
                     _ => return false,
@@ -664,7 +683,10 @@ impl SessionViewState {
                 if role == "assistant" {
                     let mut parsed = parse_assistant_message(
                         msg,
-                        format!("live-a-{}", self.streaming_msg_idx.unwrap_or(self.messages.len())),
+                        format!(
+                            "live-a-{}",
+                            self.streaming_msg_idx.unwrap_or(self.messages.len())
+                        ),
                         &HashMap::new(),
                     );
                     if let Some(started) = self.stream_msg_started.take() {
@@ -702,10 +724,7 @@ impl SessionViewState {
                     .get("toolCallId")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let name = event
-                    .get("toolName")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let name = event.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
                 let args = event.get("args");
                 let args_json = args
                     .and_then(|a| serde_json::to_string_pretty(a).ok())
@@ -718,6 +737,7 @@ impl SessionViewState {
                     let now_ms = Utc::now().timestamp_millis();
                     msg.tools_start_ms.get_or_insert(now_ms);
                     tc.is_running = true;
+                    tc.is_preparing = false;
                     tc.args_json = args_json;
                     tc.args_summary = summary;
                     return true;
@@ -735,6 +755,7 @@ impl SessionViewState {
                         output: String::new(),
                         is_error: false,
                         is_running: true,
+                        is_preparing: false,
                         duration_ms: None,
                         expanded: false,
                     });
@@ -779,6 +800,7 @@ impl SessionViewState {
                     msg.tools_end_ms = Some(now_ms);
                     msg.end_timestamp_ms = Some(now_ms);
                     tc.is_running = false;
+                    tc.is_preparing = false;
                     tc.is_error = is_err;
                     tc.duration_ms = duration_ms;
                     if let Some(res) = event.get("result") {
@@ -810,10 +832,8 @@ impl SessionViewState {
                 true
             }
             "session_info_changed" => {
-                self.state.session_name = event
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
+                self.state.session_name =
+                    event.get("name").and_then(|v| v.as_str()).map(String::from);
                 true
             }
             "thinking_level_changed" => {
@@ -867,7 +887,10 @@ impl SessionViewState {
             }
             "auto_retry_start" => {
                 let attempt = event.get("attempt").and_then(|v| v.as_u64()).unwrap_or(1);
-                let max = event.get("maxAttempts").and_then(|v| v.as_u64()).unwrap_or(3);
+                let max = event
+                    .get("maxAttempts")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3);
                 let err = event
                     .get("errorMessage")
                     .and_then(|v| v.as_str())
@@ -909,7 +932,8 @@ impl SessionViewState {
                         args_summary: block.tool_args_partial.chars().take(60).collect(),
                         output: String::new(),
                         is_error: false,
-                        is_running: true,
+                        is_running: false,
+                        is_preparing: !block.tool_prepared,
                         duration_ms: None,
                         expanded: false,
                     });
@@ -1022,7 +1046,11 @@ fn parse_assistant_message(
                 }
                 "thinking" => {
                     has_thinking_block = true;
-                    if block.get("redacted").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if block
+                        .get("redacted")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
                         thinking_redacted = true;
                     }
                     if let Some(s) = block
@@ -1061,15 +1089,14 @@ fn parse_assistant_message(
                         .and_then(|a| serde_json::to_string_pretty(a).ok())
                         .unwrap_or_default();
                     let args_summary = summarize_tool_args(&name, args);
-                    let (output, is_error, duration_ms, res_ts) = pending_results
-                        .get(&tc_id)
-                        .cloned()
-                        .unwrap_or_default();
+                    let (output, is_error, duration_ms, res_ts) =
+                        pending_results.get(&tc_id).cloned().unwrap_or_default();
                     if let Some(rt) = res_ts {
                         tools_end_ms = Some(tools_end_ms.map_or(rt, |prev| prev.max(rt)));
                         if let Some(d) = duration_ms {
                             let st_est = rt.saturating_sub(d as i64);
-                            tools_start_ms = Some(tools_start_ms.map_or(st_est, |prev| prev.min(st_est)));
+                            tools_start_ms =
+                                Some(tools_start_ms.map_or(st_est, |prev| prev.min(st_est)));
                         } else {
                             tools_start_ms = Some(tools_start_ms.map_or(rt, |prev| prev.min(rt)));
                         }
@@ -1082,6 +1109,7 @@ fn parse_assistant_message(
                         output,
                         is_error,
                         is_running: false,
+                        is_preparing: false,
                         duration_ms,
                         expanded: false,
                     });
@@ -1117,11 +1145,17 @@ fn parse_assistant_message(
         .and_then(|t| t.as_u64())
         .unwrap_or(0);
     let tokens_label = if total_tokens > 0 {
-        format!("{} tok", crate::status_bar::format_compact_tokens(total_tokens))
+        format!(
+            "{} tok",
+            crate::status_bar::format_compact_tokens(total_tokens)
+        )
     } else {
         String::new()
     };
-    let timestamp_ms = msg.get("timestamp").and_then(|v| v.as_i64()).filter(|t| *t > 0);
+    let timestamp_ms = msg
+        .get("timestamp")
+        .and_then(|v| v.as_i64())
+        .filter(|t| *t > 0);
 
     ChatMessageState {
         id,
@@ -1296,19 +1330,39 @@ pub fn summarize_tool_calls_localized(tools: &[ToolCallState], chinese: bool) ->
     }
     let mut parts = Vec::new();
     if cmds > 0 {
-        parts.push(if cmds == 1 { "ran 1 command".into() } else { format!("ran {cmds} commands") });
+        parts.push(if cmds == 1 {
+            "ran 1 command".into()
+        } else {
+            format!("ran {cmds} commands")
+        });
     }
     if reads > 0 {
-        parts.push(if reads == 1 { "read 1 file".into() } else { format!("read {reads} files") });
+        parts.push(if reads == 1 {
+            "read 1 file".into()
+        } else {
+            format!("read {reads} files")
+        });
     }
     if edits > 0 {
-        parts.push(if edits == 1 { "edited 1 file".into() } else { format!("edited {edits} files") });
+        parts.push(if edits == 1 {
+            "edited 1 file".into()
+        } else {
+            format!("edited {edits} files")
+        });
     }
     if searches > 0 {
-        parts.push(if searches == 1 { "1 search".into() } else { format!("{searches} searches") });
+        parts.push(if searches == 1 {
+            "1 search".into()
+        } else {
+            format!("{searches} searches")
+        });
     }
     if other > 0 {
-        parts.push(if other == 1 { "1 tool".into() } else { format!("{other} tools") });
+        parts.push(if other == 1 {
+            "1 tool".into()
+        } else {
+            format!("{other} tools")
+        });
     }
     let mut out = parts.join(", ");
     if let Some(first) = out.get_mut(0..1) {
@@ -1366,6 +1420,7 @@ pub struct AppState {
     pub projects_dirty: bool,
     pub model_picker_query: String,
     pub model_popover_focused: Option<(String, String)>,
+    pub settings_model_focused: Option<(String, String)>,
     pub expanded_model_providers: HashSet<String>,
     pub settings_model_picker_query: String,
     pub settings_model_picker_target: String, // "global" | "project"
@@ -1406,6 +1461,7 @@ impl Default for AppState {
             workspace_sort: "recent".to_string(),
             model_picker_query: String::new(),
             model_popover_focused: None,
+            settings_model_focused: None,
             expanded_model_providers: HashSet::new(),
             settings_model_picker_query: String::new(),
             settings_model_picker_target: "global".to_string(),
@@ -1456,7 +1512,9 @@ impl AppState {
     }
 
     pub fn active_cwd(&self) -> Option<String> {
-        self.active_session().map(|s| s.cwd.clone()).filter(|s| !s.is_empty())
+        self.active_session()
+            .map(|s| s.cwd.clone())
+            .filter(|s| !s.is_empty())
     }
 
     pub fn conversations_dir(&self) -> std::path::PathBuf {
@@ -1485,10 +1543,7 @@ impl AppState {
         if norm(trimmed) == norm(&conv.to_string_lossy()) {
             return true;
         }
-        if let (Ok(c1), Ok(c2)) = (
-            std::fs::canonicalize(trimmed),
-            std::fs::canonicalize(&conv),
-        ) {
+        if let (Ok(c1), Ok(c2)) = (std::fs::canonicalize(trimmed), std::fs::canonicalize(&conv)) {
             return c1 == c2;
         }
         false

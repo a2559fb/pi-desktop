@@ -18,6 +18,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> theme-mode: "system";
     in property <string> default-model-display: @tr("Automatic (Pi default)");
     in property <string> default-provider-display: "";
+    in property <string> default-effort-display: "";
     in property <bool> default-model-popover-open: false;
     in-out property <string> default-thinking: "medium";
     in-out property <bool> hide-thinking: false;
@@ -232,6 +233,12 @@ export component SettingsView inherits Rectangle {
                                         color: Theme.text-primary;
                                         vertical-alignment: center;
                                     }
+                                    if root.default-effort-display != "" : Text {
+                                        text: root.default-effort-display;
+                                        font-size: 12px;
+                                        color: Theme.text-secondary;
+                                        vertical-alignment: center;
+                                    }
                                     if root.default-provider-display != "" : Text {
                                         text: root.default-provider-display;
                                         font-size: 12px;
@@ -250,12 +257,6 @@ export component SettingsView inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-                        HorizontalLayout {
-                            height: 32px;
-                            alignment: space-between;
-                            Text { text: @tr("Default Thinking Level"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                            FlatSelect { width: 180px; options: ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; current-value <=> root.default-thinking; selected(_) => { root.save-general(); } }
                         }
                         HorizontalLayout {
                             height: 26px;

@@ -112,15 +112,15 @@ component ToolCallRow inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    if tc.is-running : StatusDot { size: 5px; dot-color: Theme.text-secondary; }
-                    if !tc.is-running && !tc.is-error : Image {
+                    if tc.is-running || tc.is-preparing : StatusDot { size: 5px; dot-color: tc.is-preparing ? Theme.warning : Theme.text-secondary; }
+                    if !tc.is-running && !tc.is-preparing && !tc.is-error : Image {
                         width: 12px;
                         height: 12px;
                         source: @image-url("../../assets/icons/check.svg");
                         colorize: Theme.text-muted;
                         image-fit: contain;
                     }
-                    if !tc.is-running && tc.is-error : Image {
+                    if !tc.is-running && !tc.is-preparing && tc.is-error : Image {
                         width: 12px;
                         height: 12px;
                         source: @image-url("../../assets/icons/alert-circle.svg");
@@ -529,7 +529,7 @@ component WorkSegmentView inherits VerticalLayout {
         }
     }
 
-    // Indent 1 (16px relative to main body): thinking and merged tool groups
+    // Indent 1 (16px relative to main body): collapsed by default, manual expansion only
     if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
         padding-left: 16px;
         spacing: 5px;
@@ -538,38 +538,37 @@ component WorkSegmentView inherits VerticalLayout {
         for entry in seg.work-entries : VerticalLayout {
             spacing: 3px;
             vertical-stretch: 0;
-
             min-width: 0px;
-            HorizontalLayout {
+
+            Rectangle {
                 height: 25px;
                 min-width: 0px;
-                spacing: 6px;
-                alignment: start;
+                horizontal-stretch: 1;
+                border-radius: 6px;
+                background: entry-ta.has-hover && entry.can-expand ? Theme.bg-surface-hover : transparent;
+                clip: true;
 
-                if entry.has-thinking : Rectangle {
-                    min-width: 0px;
-                    horizontal-stretch: 1;
-                    clip: true;
-                    border-radius: 6px;
-                    background: th-ta.has-hover && entry.thinking-can-expand ? Theme.bg-surface-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 2px;
-                        padding-right: 6px;
-                        spacing: 5px;
-
-                        if entry.thinking-can-expand : VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 11px;
-                                height: 11px;
-                                source: entry.thinking-expanded
-                                    ? @image-url("../../assets/icons/chevron-down.svg")
-                                    : @image-url("../../assets/icons/chevron-right.svg");
-                                colorize: Theme.text-muted;
-                                image-fit: contain;
-                            }
+                entry-ta := TouchArea {
+                    enabled: entry.can-expand;
+                    mouse-cursor: entry.can-expand ? pointer : default;
+                    clicked => {
+                        if entry.tool-calls.length > 0 || !entry.has-thinking {
+                            root.toggle-step-tools(entry.id, !entry.expanded);
+                        } else {
+                            root.toggle-thinking(entry.id);
                         }
+                    }
+                }
 
+                HorizontalLayout {
+                    padding-left: 2px;
+                    padding-right: 6px;
+                    spacing: 5px;
+                    alignment: start;
+
+                    if entry.has-thinking : HorizontalLayout {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
                         StyledText {
                             text: entry.thinking-preview;
                             default-font-size: 12px;
@@ -581,59 +580,44 @@ component WorkSegmentView inherits VerticalLayout {
                             horizontal-stretch: 1;
                         }
                     }
-                    th-ta := TouchArea {
-                        enabled: entry.thinking-can-expand;
-                        mouse-cursor: entry.thinking-can-expand ? pointer : default;
-                        clicked => { root.toggle-thinking(entry.id); }
-                    }
-                }
 
-                if entry.tool-calls.length > 0 : Rectangle {
-                    min-width: 0px;
-                    max-width: entry.has-thinking ? parent.width * 0.45 : parent.width;
-                    horizontal-stretch: 0;
-                    clip: true;
-                    border-radius: 6px;
-                    background: tg-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    if entry.tool-calls.length > 0 : Rectangle {
+                        min-width: 0px;
+                        max-width: entry.has-thinking ? parent.width * 0.42 : parent.width;
+                        horizontal-stretch: 0;
+                        clip: true;
+                        background: transparent;
 
-                    tg-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle-step-tools(entry.id, !entry.tools-expanded); }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: 2px;
-                        padding-right: 8px;
-                        spacing: 5px;
-                        alignment: start;
-
-                        Text {
-                            text: entry.tools-summary;
-                            min-width: 0px;
-                            overflow: elide;
-                            font-size: 12.5px;
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 12px;
-                                height: 12px;
-                                source: entry.tools-expanded
-                                    ? @image-url("../../assets/icons/chevron-down.svg")
-                                    : @image-url("../../assets/icons/chevron-right.svg");
-                                colorize: Theme.text-muted;
-                                image-fit: contain;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: start;
+                            Text {
+                                text: entry.tools-summary;
+                                min-width: 0px;
+                                overflow: elide;
+                                font-size: 12.5px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
                             }
                         }
                     }
-                }
 
+                    if entry.can-expand : VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 12px;
+                            height: 12px;
+                            source: entry.expanded
+                                ? @image-url("../../assets/icons/chevron-down.svg")
+                                : @image-url("../../assets/icons/chevron-right.svg");
+                            colorize: Theme.text-muted;
+                            image-fit: contain;
+                        }
+                    }
+                }
             }
 
-            if entry.thinking-expanded && entry.thinking-blocks.length > 0 : Rectangle {
+            if entry.expanded && entry.has-thinking && entry.thinking-blocks.length > 0 : Rectangle {
                 min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-sm;
@@ -649,7 +633,7 @@ component WorkSegmentView inherits VerticalLayout {
                 }
             }
 
-            if entry.tools-expanded : VerticalLayout {
+            if entry.expanded && entry.tool-calls.length > 0 : VerticalLayout {
                 padding-left: 16px;
                 spacing: 2px;
                 for tc in entry.tool-calls : ToolCallRow {
@@ -668,10 +652,12 @@ export component MessageList inherits Rectangle {
     in property <string> active-model-label: "";
     in property <string> active-thinking-label: "";
     in property <bool> is-streaming: false;
+    in property <bool> preparing-tool: false;
     in property <bool> is-compacting: false;
     in property <string> retry-note: "";
     in property <bool> has-session: false;
     in property <int> scroll-token: 0;
+    in property <int> follow-token: 0;
     in property <bool> has-older-turns: false;
     in property <int> older-turns-count: 0;
     in property <bool> loading-older-turns: false;
@@ -700,6 +686,14 @@ export component MessageList inherits Rectangle {
         root.scroll-to-bottom();
     }
 
+    changed follow-token => {
+        if (root.at-bottom) {
+            root.pending-preserve-scroll = false;
+            root.pending-scroll-bottom = 4;
+            root.scroll-to-bottom();
+        }
+    }
+
     public function scroll-to-bottom() {
         if (scroll.content-height > scroll.visible-height) {
             scroll.content-y = -(scroll.content-height - scroll.visible-height);
@@ -714,11 +708,15 @@ export component MessageList inherits Rectangle {
         running: root.pending-scroll-bottom > 0 || root.pending-preserve-scroll;
         triggered => {
             if (root.pending-scroll-bottom > 0) {
-                root.scroll-to-bottom();
-                root.pending-scroll-bottom -= 1;
-                if (root.pending-scroll-bottom == 0 && scroll.content-height <= scroll.visible-height && root.has-older-turns && !root.loading-older-turns) {
-                    root.pending-scroll-bottom = 6;
-                    root.load-older-turns();
+                if (!root.at-bottom) {
+                    root.pending-scroll-bottom = 0;
+                } else {
+                    root.scroll-to-bottom();
+                    root.pending-scroll-bottom -= 1;
+                    if (root.pending-scroll-bottom == 0 && scroll.content-height <= scroll.visible-height && root.has-older-turns && !root.loading-older-turns) {
+                        root.pending-scroll-bottom = 6;
+                        root.load-older-turns();
+                    }
                 }
             } else if (root.pending-preserve-scroll) {
                 if (scroll.content-height > root.saved-content-height) {
@@ -749,7 +747,7 @@ export component MessageList inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
 
         scrolled => {
-            root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 80px;
+            root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 24px;
             if (scroll.content-y > -160px && scroll.content-height > scroll.visible-height && root.has-older-turns && !root.loading-older-turns && !root.pending-preserve-scroll && root.pending-scroll-bottom == 0) {
                 root.saved-content-height = scroll.content-height;
                 root.saved-content-y = scroll.content-y;
@@ -814,13 +812,6 @@ export component MessageList inherits Rectangle {
                     }
                 }
 
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    ActionButton { label: @tr("Explore codebase"); btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt(@tr("Give me a concise architectural overview of this project.")); } }
-                    ActionButton { label: @tr("Review git diff"); btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt(@tr("Inspect git status and git diff, then summarize the changes and any risks.")); } }
-                    ActionButton { label: @tr("Run tests"); btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt(@tr("Find and run the project's test suite and report results.")); } }
-                }
             }
 
             // Progressive history load pill at top of conversation
@@ -973,6 +964,96 @@ export component MessageList inherits Rectangle {
                         }
                     }
 
+                    // In-progress activity feed after the last output: fixed height, auto-scrolled to latest
+                    if turn.is-streaming && turn.live-items.length > 0 : Rectangle {
+                        height: 112px;
+                        vertical-stretch: 0;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        min-width: 0px;
+                        clip: true;
+
+                        live-turn-scroll := ScrollView {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: live-turn-scroll.visible-width;
+                            content-height: Math.max(live-turn-scroll.visible-height, live-turn-col.preferred-height);
+                            horizontal-scrollbar-policy: always-off;
+                            changed content-height => {
+                                live-turn-scroll.content-y = live-turn-scroll.content-height > live-turn-scroll.visible-height
+                                    ? -(live-turn-scroll.content-height - live-turn-scroll.visible-height)
+                                    : 0px;
+                            }
+
+                            live-turn-col := VerticalLayout {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                spacing: 3px;
+                                alignment: start;
+
+                                for item in turn.live-items : HorizontalLayout {
+                                    height: 21px;
+                                    vertical-stretch: 0;
+                                    min-width: 0px;
+                                    spacing: 6px;
+                                    alignment: start;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        StatusDot {
+                                            size: 4px;
+                                            dot-color: item.kind == "preparing"
+                                                ? Theme.warning
+                                                : (item.kind == "status"
+                                                    ? Theme.text-secondary
+                                                    : (item.kind == "tool"
+                                                        ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
+                                                        : Theme.text-muted));
+                                        }
+                                    }
+
+                                    StyledText {
+                                        text: item.text;
+                                        default-font-size: 11.5px;
+                                        default-color: item.kind == "thinking"
+                                            ? Theme.text-muted
+                                            : (item.kind == "preparing"
+                                                ? Theme.warning
+                                                : (item.kind == "status"
+                                                    ? Theme.text-secondary
+                                                    : (item.tone == "error"
+                                                        ? Theme.error
+                                                        : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary))));
+                                        link-color: Theme.accent;
+                                        min-width: 0px;
+                                        max-lines: 1;
+                                        horizontal-stretch: item.detail != "" ? 0 : 1;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if item.detail != "" : Text {
+                                        text: item.detail;
+                                        font-family: item.kind == "tool" || item.kind == "preparing" ? Theme.font-mono : "";
+                                        font-size: 10.5px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Turn-level Action Bar & Final Summary Stats (model · toks · relative time)
                     if !turn.is-streaming && turn.segments.length > 0 : HorizontalLayout {
                         height: 24px;
@@ -1010,8 +1091,8 @@ export component MessageList inherits Rectangle {
                 }
             }
 
-            // The agent remains active between consecutive messages and tool calls.
-            if is-streaming || is-compacting || retry-note != "" : Rectangle {
+            // Context compaction / retry notices (live activity is shown inline in the turn feed).
+            if is-compacting || retry-note != "" : Rectangle {
                 height: 34px;
                 vertical-stretch: 0;
                 border-radius: Theme.radius-sm;
@@ -1023,7 +1104,7 @@ export component MessageList inherits Rectangle {
                     alignment: start;
                     VerticalLayout { alignment: center; StatusDot { size: 6px; dot-color: Theme.text-secondary; } }
                     Text {
-                        text: is-compacting ? @tr("Compacting conversation context…") : retry-note != "" ? retry-note : @tr("Working…");
+                        text: is-compacting ? @tr("Compacting conversation context…") : retry-note;
                         min-width: 0px;
                         overflow: elide;
                         font-size: 12px;

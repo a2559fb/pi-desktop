@@ -49,11 +49,15 @@ export component MainWindow inherits Window {
     preferred-height: 820px;
     background: Theme.bg-canvas;
 
-    property <ColorScheme> os-color-scheme: ColorScheme.light;
+    in-out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
 
     init => {
-        root.os-color-scheme = Palette.color-scheme;
-        Theme.system-is-dark = root.os-color-scheme == ColorScheme.dark;
+        Theme.system-is-dark = root.system-dark;
+        root.sync-palette();
+    }
+
+    changed system-dark => {
+        Theme.system-is-dark = root.system-dark;
         root.sync-palette();
     }
 
@@ -67,7 +71,7 @@ export component MainWindow inherits Window {
         } else if (root.theme-mode == "light") {
             Palette.color-scheme = ColorScheme.light;
         } else {
-            Palette.color-scheme = root.os-color-scheme;
+            Palette.color-scheme = root.system-dark ? ColorScheme.dark : ColorScheme.light;
         }
     }
 
@@ -98,6 +102,7 @@ export component MainWindow inherits Window {
     in-out property <bool> model-supports-reasoning: false;
     in-out property <int> active-tools-count: 0;
     in-out property <bool> is-streaming: false;
+    in-out property <bool> preparing-tool: false;
     in-out property <bool> is-compacting: false;
     in-out property <string> retry-note: "";
     in-out property <[ChatTurnItem]> turns;
@@ -110,6 +115,7 @@ export component MainWindow inherits Window {
     in-out property <[CommandSuggestionItem]> command-suggestions;
     in-out property <bool> show-commands: false;
     in-out property <int> scroll-token: 0;
+    in-out property <int> follow-token: 0;
     in-out property <bool> has-older-turns: false;
     in-out property <int> older-turns-count: 0;
     in-out property <bool> loading-older-turns: false;
@@ -167,6 +173,7 @@ export component MainWindow inherits Window {
     in-out property <string> settings-default-model: "(automatic)";
     in-out property <string> settings-default-model-display: @tr("Automatic (Pi default)");
     in-out property <string> settings-default-provider-display: "";
+    in-out property <string> settings-default-effort-display: "";
     in-out property <bool> settings-model-popover-open: false;
     in-out property <string> settings-model-popover-target: "global"; // "global" | "project"
     in-out property <length> settings-model-popover-x: 400px;
@@ -175,6 +182,11 @@ export component MainWindow inherits Window {
     in-out property <string> settings-model-picker-query: "";
     in-out property <[ModelOptionItem]> settings-model-picker-options;
     in-out property <bool> settings-model-auto-selected: true;
+    in-out property <string> settings-focused-model-provider: "";
+    in-out property <string> settings-focused-model-id: "";
+    in-out property <bool> settings-focused-supports-reasoning: false;
+    in-out property <int> settings-focused-model-row-index: -1;
+    in-out property <[ThinkingLevelOptionItem]> settings-effort-options;
     in-out property <string> settings-default-thinking: "medium";
     in-out property <bool> settings-hide-thinking: false;
     in-out property <string> settings-steering-mode: "one-at-a-time";
@@ -245,6 +257,7 @@ export component MainWindow inherits Window {
     in-out property <string> project-settings-model: "inherit";
     in-out property <string> project-settings-model-display: @tr("Inherit global default");
     in-out property <string> project-settings-provider-display: "";
+    in-out property <string> project-settings-effort-display: "";
     in-out property <string> project-settings-thinking: "inherit";
     in-out property <bool> project-settings-hide-thinking: false;
     in-out property <string> project-settings-steering: "inherit";
@@ -345,7 +358,9 @@ export component MainWindow inherits Window {
     callback open-settings-model-picker(string);
     callback settings-model-search-changed(string);
     callback toggle-settings-model-provider(string);
-    callback select-settings-default-model(string, string, string);
+    callback focus-settings-model(string, string, bool, int);
+    callback clear-settings-model-focus;
+    callback select-settings-model-with-effort(string, string, string, string);
     callback settings-save-general;
     callback settings-save-tools-context;
     callback settings-toggle-tool(string, bool);
@@ -399,6 +414,10 @@ export component MainWindow inherits Window {
 
     public function scroll-chat-to-bottom() {
         root.scroll-token += 1;
+    }
+
+    public function follow-chat-bottom() {
+        root.follow-token += 1;
     }
 
     tooltip-timer := Timer {
@@ -545,10 +564,12 @@ export component MainWindow inherits Window {
                             active-model-label: root.active-model-label;
                             active-thinking-label: root.active-thinking-label;
                             is-streaming: root.is-streaming;
+                            preparing-tool: root.preparing-tool;
                             is-compacting: root.is-compacting;
                             retry-note: root.retry-note;
                             has-session: root.has-session;
                             scroll-token: root.scroll-token;
+                            follow-token: root.follow-token;
                             has-older-turns: root.has-older-turns;
                             older-turns-count: root.older-turns-count;
                             loading-older-turns: root.loading-older-turns;
@@ -565,7 +586,7 @@ export component MainWindow inherits Window {
                         }
 
                         Composer {
-                            text <=> root.composer-text;
+                            text: root.composer-text;
                             has-session: root.has-session;
                             is-streaming: root.is-streaming;
                             model-label: root.active-model-label;
@@ -587,7 +608,10 @@ export component MainWindow inherits Window {
                             command-suggestions: root.command-suggestions;
                             show-commands: root.show-commands;
 
-                            text-changed(t) => { root.composer-text-changed(t); }
+                            text-changed(t) => {
+                                root.composer-text = t;
+                                root.composer-text-changed(t);
+                            }
                             send-prompt(b) => { root.send-prompt(b); }
                             abort-run => { root.abort-run(); }
                             clear-queue => { root.clear-queue(); }
@@ -666,6 +690,7 @@ export component MainWindow inherits Window {
                         theme-mode <=> root.theme-mode;
                         default-model-display: root.settings-default-model-display;
                         default-provider-display: root.settings-default-provider-display;
+                        default-effort-display: root.settings-default-effort-display;
                         default-model-popover-open: root.settings-model-popover-open && root.settings-model-popover-target == "global";
                         default-thinking <=> root.settings-default-thinking;
                         hide-thinking <=> root.settings-hide-thinking;
@@ -756,6 +781,7 @@ export component MainWindow inherits Window {
                         trust-decision <=> root.project-settings-trust;
                         default-model-display: root.project-settings-model-display;
                         default-provider-display: root.project-settings-provider-display;
+                        default-effort-display: root.project-settings-effort-display;
                         default-model-popover-open: root.settings-model-popover-open && root.settings-model-popover-target == "project";
                         default-thinking <=> root.project-settings-thinking;
                         hide-thinking <=> root.project-settings-hide-thinking;
@@ -866,14 +892,21 @@ export component MainWindow inherits Window {
         auto-option-selected: root.settings-model-auto-selected;
         query <=> root.settings-model-picker-query;
         models: root.settings-model-picker-options;
+        focused-provider: root.settings-focused-model-provider;
+        focused-model-id: root.settings-focused-model-id;
+        focused-supports-reasoning: root.settings-focused-supports-reasoning;
+        focused-row-index <=> root.settings-focused-model-row-index;
+        effort-options: root.settings-effort-options;
         anchor-left-x: root.settings-model-popover-x;
         anchor-top-y: root.settings-model-popover-top-y;
         anchor-bottom-y: root.settings-model-popover-bottom-y;
         search-changed(q) => { root.settings-model-search-changed(q); }
         refresh-models => { root.refresh-catalog(); }
         toggle-provider(p) => { root.toggle-settings-model-provider(p); }
-        select-auto => { root.select-settings-default-model(root.settings-model-popover-target, "", ""); }
-        select-model(p, id) => { root.select-settings-default-model(root.settings-model-popover-target, p, id); }
+        focus-model(p, id, reasoning, idx) => { root.focus-settings-model(p, id, reasoning, idx); }
+        clear-model-focus => { root.clear-settings-model-focus(); }
+        select-auto => { root.select-settings-model-with-effort(root.settings-model-popover-target, "", "", ""); }
+        select-model-with-effort(p, id, lvl) => { root.select-settings-model-with-effort(root.settings-model-popover-target, p, id, lvl); }
         open-manage-models => {
             root.settings-tab = 3;
             root.active-page = 2;

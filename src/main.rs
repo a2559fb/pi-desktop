@@ -54,6 +54,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let ui = create_window()?;
+    if let Some(dark) = detect_system_dark() {
+        ui.set_system_dark(dark);
+    }
+    spawn_system_theme_watcher(ui.as_weak());
     let cmd_tx = ui_bridge::start_controller(&ui);
 
     // Wire custom frameless window controls
@@ -98,6 +102,173 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
+fn run_command_timeout(program: &str, args: &[&str], timeout_ms: u64) -> Option<String> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let output = child.wait_with_output().ok()?;
+                return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+            }
+            Ok(None) => {
+                if start.elapsed() >= Duration::from_millis(timeout_ms) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_system_dark() -> Option<bool> {
+    // 1. XDG desktop portal appearance preference (works across GNOME, KDE, etc.)
+    if let Some(out) = run_command_timeout(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "color-scheme",
+        ],
+        900,
+    ) {
+        let lower = out.to_lowercase();
+        if lower.contains("uint32 1") || lower.contains("<1>") {
+            return Some(true);
+        }
+        if lower.contains("uint32 2") || lower.contains("<2>") {
+            return Some(false);
+        }
+    }
+    // 2. GNOME/GTK settings
+    if let Some(out) = run_command_timeout(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+        700,
+    ) {
+        let lower = out.to_lowercase();
+        if lower.contains("prefer-dark") {
+            return Some(true);
+        }
+        if lower.contains("prefer-light") {
+            return Some(false);
+        }
+    }
+    if let Some(out) = run_command_timeout(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "gtk-theme"],
+        700,
+    ) {
+        let lower = out.to_lowercase();
+        if lower.contains("dark") {
+            return Some(true);
+        }
+    }
+    // 3. KDE Plasma color scheme
+    for tool in ["kreadconfig6", "kreadconfig5"] {
+        if let Some(out) = run_command_timeout(
+            tool,
+            &[
+                "--file",
+                "kdeglobals",
+                "--group",
+                "General",
+                "--key",
+                "ColorScheme",
+            ],
+            600,
+        ) {
+            let lower = out.to_lowercase();
+            if !lower.trim().is_empty() {
+                return Some(lower.contains("dark"));
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [".config/kdeglobals", ".config/gtk-3.0/settings.ini"] {
+            if let Ok(text) = std::fs::read_to_string(home.join(rel)) {
+                let lower = text.to_lowercase();
+                if rel.ends_with("kdeglobals") {
+                    if let Some(line) = lower
+                        .lines()
+                        .find(|l| l.trim_start().starts_with("colorscheme="))
+                    {
+                        return Some(line.contains("dark"));
+                    }
+                } else if lower.contains("gtk-application-prefer-dark-theme=true")
+                    || lower
+                        .lines()
+                        .any(|l| l.contains("gtk-theme") && l.contains("dark"))
+                {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    // 4. Environment hints
+    if let Ok(theme) = std::env::var("GTK_THEME")
+        && theme.to_lowercase().contains("dark")
+    {
+        return Some(true);
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_system_dark() -> Option<bool> {
+    None
+}
+
+fn spawn_system_theme_watcher(ui: slint::Weak<MainWindow>) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut last = detect_system_dark();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let current = detect_system_dark();
+                if current.is_some() && current != last {
+                    last = current;
+                    if let Some(dark) = current {
+                        let ui = ui.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui.upgrade() {
+                                u.set_system_dark(dark);
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ui;
+    }
+}
+
 struct SoftwarePreviewPlatform {
     window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
 }
@@ -116,7 +287,14 @@ fn render_frame_ppm(
     height: usize,
     out_path: &Path,
 ) -> std::io::Result<()> {
-    let mut buffer = vec![slint::Rgb8Pixel { r: 255, g: 255, b: 255 }; width * height];
+    let mut buffer = vec![
+        slint::Rgb8Pixel {
+            r: 255,
+            g: 255,
+            b: 255
+        };
+        width * height
+    ];
     window.draw_if_needed(|renderer| {
         renderer.render(&mut buffer, width);
     });
@@ -227,7 +405,9 @@ fn populate_preview_data(ui: &MainWindow) {
             is_ephemeral: false,
         },
     ];
-    ui.set_standalone_conversations(ModelRc::from(Rc::new(VecModel::from(standalone_conversations))));
+    ui.set_standalone_conversations(ModelRc::from(Rc::new(VecModel::from(
+        standalone_conversations,
+    ))));
     ui.set_projects(ModelRc::from(Rc::new(VecModel::from(projects))));
     ui.set_active_workers(2);
     ui.set_has_session(true);
@@ -257,7 +437,10 @@ fn populate_preview_data(ui: &MainWindow) {
             depth: 1,
             marker: "•".into(),
             task_state: 0,
-            styled: slint::StyledText::from_markdown("Verified `pi-desktop-bridge` schema v2 invariants").unwrap(),
+            styled: slint::StyledText::from_markdown(
+                "Verified `pi-desktop-bridge` schema v2 invariants",
+            )
+            .unwrap(),
         },
         MarkdownListRow {
             depth: 0,
@@ -378,6 +561,7 @@ fn populate_preview_data(ui: &MainWindow) {
             output: "PASS crates/tg-cli/tests/run_events.rs (5/5)\n0 warnings | 0x33dc7c1 | iiilll111 OOO000".into(),
             duration_label: "1.4s".into(),
             is_running: false,
+            is_preparing: false,
             is_error: false,
             expanded: true,
         },
@@ -389,6 +573,7 @@ fn populate_preview_data(ui: &MainWindow) {
             output: "".into(),
             duration_label: "18ms".into(),
             is_running: false,
+            is_preparing: false,
             is_error: false,
             expanded: false,
         },
@@ -400,6 +585,7 @@ fn populate_preview_data(ui: &MainWindow) {
             output: "0 warnings".into(),
             duration_label: "2.1s".into(),
             is_running: false,
+            is_preparing: false,
             is_error: false,
             expanded: false,
         },
@@ -413,10 +599,10 @@ fn populate_preview_data(ui: &MainWindow) {
         .unwrap(),
         thinking_blocks: ModelRc::default(),
         thinking_can_expand: true,
-        thinking_expanded: false,
         tools_summary: "Ran 2 commands, read 1 file".into(),
-        tools_expanded: true,
         tool_calls: ModelRc::from(Rc::new(VecModel::from(tools))),
+        expanded: true,
+        can_expand: true,
     }];
     let segments = vec![
         TurnSegmentItem {
@@ -428,6 +614,7 @@ fn populate_preview_data(ui: &MainWindow) {
             work_entries: ModelRc::default(),
             blocks: ModelRc::from(Rc::new(VecModel::from(proc1_blocks))),
             error_message: "".into(),
+            revision: "".into(),
         },
         TurnSegmentItem {
             id: "work-1".into(),
@@ -438,6 +625,7 @@ fn populate_preview_data(ui: &MainWindow) {
             work_entries: ModelRc::default(),
             blocks: ModelRc::default(),
             error_message: "".into(),
+            revision: "".into(),
         },
         TurnSegmentItem {
             id: "msg-2".into(),
@@ -448,6 +636,7 @@ fn populate_preview_data(ui: &MainWindow) {
             work_entries: ModelRc::default(),
             blocks: ModelRc::from(Rc::new(VecModel::from(proc2_blocks))),
             error_message: "".into(),
+            revision: "".into(),
         },
         TurnSegmentItem {
             id: "work-2".into(),
@@ -458,6 +647,7 @@ fn populate_preview_data(ui: &MainWindow) {
             work_entries: ModelRc::from(Rc::new(VecModel::from(expanded_work_entries))),
             blocks: ModelRc::default(),
             error_message: "".into(),
+            revision: "".into(),
         },
         TurnSegmentItem {
             id: "msg-final".into(),
@@ -468,15 +658,18 @@ fn populate_preview_data(ui: &MainWindow) {
             work_entries: ModelRc::default(),
             blocks: ModelRc::from(Rc::new(VecModel::from(final_blocks))),
             error_message: "".into(),
+            revision: "".into(),
         },
     ];
     let turns = vec![ChatTurnItem {
         id: "turn-1".into(),
         kind: "turn".into(),
-        user_text: "Please implement the M14 schema validation tests and run the quality gate.".into(),
+        user_text: "Please implement the M14 schema validation tests and run the quality gate."
+            .into(),
         user_image_count: 0,
         user_entry_id: "u1".into(),
         segments: ModelRc::from(Rc::new(VecModel::from(segments))),
+        live_items: ModelRc::default(),
         turn_copy_text: "已提交并推送至 main（提交 33dc7c1）".into(),
         turn_meta: "Kimi-K3.1-Pro · 184k tok · 5m ago".into(),
         is_streaming: false,
@@ -485,18 +678,43 @@ fn populate_preview_data(ui: &MainWindow) {
         standalone_meta: "".into(),
         standalone_text: "".into(),
         standalone_is_error: false,
+        revision: "".into(),
     }];
     ui.set_turns(ModelRc::from(Rc::new(VecModel::from(turns))));
 
     ui.set_status_left_chips(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusChipItem { key: "project".into(), text: "taskgraph".into(), tone: "default".into() },
-        StatusChipItem { key: "branch".into(), text: "master".into(), tone: "accent".into() },
-        StatusChipItem { key: "tools".into(), text: "7 tools (12 calls)".into(), tone: "muted".into() },
+        StatusChipItem {
+            key: "project".into(),
+            text: "taskgraph".into(),
+            tone: "default".into(),
+        },
+        StatusChipItem {
+            key: "branch".into(),
+            text: "master".into(),
+            tone: "accent".into(),
+        },
+        StatusChipItem {
+            key: "tools".into(),
+            text: "7 tools (12 calls)".into(),
+            tone: "muted".into(),
+        },
     ]))));
     ui.set_status_right_chips(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusChipItem { key: "tps".into(), text: "64.2 tok/s".into(), tone: "muted".into() },
-        StatusChipItem { key: "cacheHit".into(), text: "CH 97%".into(), tone: "success".into() },
-        StatusChipItem { key: "costToday".into(), text: "Today $0.42".into(), tone: "default".into() },
+        StatusChipItem {
+            key: "tps".into(),
+            text: "64.2 tok/s".into(),
+            tone: "muted".into(),
+        },
+        StatusChipItem {
+            key: "cacheHit".into(),
+            text: "CH 97%".into(),
+            tone: "success".into(),
+        },
+        StatusChipItem {
+            key: "costToday".into(),
+            text: "Today $0.42".into(),
+            tone: "default".into(),
+        },
     ]))));
     ui.set_status_has_context(true);
     ui.set_status_context_percent(0.68);
@@ -519,8 +737,20 @@ fn populate_preview_data(ui: &MainWindow) {
         speed_tools_sub: "64.2 tok/s · 12 tool calls".into(),
     });
     ui.set_live_statuses(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusKvItem { key: "quota · 5h".into(), value: "67% left".into(), tone: "success".into(), has_percent: true, percent: 0.67 },
-        StatusKvItem { key: "quota · weekly".into(), value: "64% left".into(), tone: "success".into(), has_percent: true, percent: 0.64 },
+        StatusKvItem {
+            key: "quota · 5h".into(),
+            value: "67% left".into(),
+            tone: "success".into(),
+            has_percent: true,
+            percent: 0.67,
+        },
+        StatusKvItem {
+            key: "quota · weekly".into(),
+            value: "64% left".into(),
+            tone: "success".into(),
+            has_percent: true,
+            percent: 0.64,
+        },
     ]))));
     ui.set_model_options(ModelRc::from(Rc::new(VecModel::from(vec![
         ModelOptionItem {
@@ -627,11 +857,31 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_focused_supports_reasoning(true);
     ui.set_focused_model_row_index(4);
     ui.set_effort_options(ModelRc::from(Rc::new(VecModel::from(vec![
-        ThinkingLevelOptionItem { id: "off".into(), label: "Off".into(), is_active: false },
-        ThinkingLevelOptionItem { id: "low".into(), label: "Low".into(), is_active: false },
-        ThinkingLevelOptionItem { id: "medium".into(), label: "Medium".into(), is_active: false },
-        ThinkingLevelOptionItem { id: "high".into(), label: "High".into(), is_active: true },
-        ThinkingLevelOptionItem { id: "max".into(), label: "Max".into(), is_active: false },
+        ThinkingLevelOptionItem {
+            id: "off".into(),
+            label: "Off".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "low".into(),
+            label: "Low".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "medium".into(),
+            label: "Medium".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "high".into(),
+            label: "High".into(),
+            is_active: true,
+        },
+        ThinkingLevelOptionItem {
+            id: "max".into(),
+            label: "Max".into(),
+            is_active: false,
+        },
     ]))));
 
     // Sample analytics data
@@ -649,26 +899,103 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_share_output(0.05);
     ui.set_token_legend("In 1.8M · CacheR 9.4M · CacheW 0.6M · Out 0.6M".into());
     ui.set_daily_bars(ModelRc::from(Rc::new(VecModel::from(vec![
-        DailyMetricBar { day_short: "12-20".into(), label: "2026-12-20".into(), value_label: "1.1M".into(), ratio: 0.48 },
-        DailyMetricBar { day_short: "12-21".into(), label: "2026-12-21".into(), value_label: "2.3M".into(), ratio: 1.0 },
-        DailyMetricBar { day_short: "12-22".into(), label: "2026-12-22".into(), value_label: "1.6M".into(), ratio: 0.70 },
-        DailyMetricBar { day_short: "12-23".into(), label: "2026-12-23".into(), value_label: "0.9M".into(), ratio: 0.39 },
-        DailyMetricBar { day_short: "12-24".into(), label: "2026-12-24".into(), value_label: "1.8M".into(), ratio: 0.78 },
-        DailyMetricBar { day_short: "12-25".into(), label: "2026-12-25".into(), value_label: "2.0M".into(), ratio: 0.87 },
-        DailyMetricBar { day_short: "12-26".into(), label: "2026-12-26".into(), value_label: "1.4M".into(), ratio: 0.61 },
+        DailyMetricBar {
+            day_short: "12-20".into(),
+            label: "2026-12-20".into(),
+            value_label: "1.1M".into(),
+            ratio: 0.48,
+        },
+        DailyMetricBar {
+            day_short: "12-21".into(),
+            label: "2026-12-21".into(),
+            value_label: "2.3M".into(),
+            ratio: 1.0,
+        },
+        DailyMetricBar {
+            day_short: "12-22".into(),
+            label: "2026-12-22".into(),
+            value_label: "1.6M".into(),
+            ratio: 0.70,
+        },
+        DailyMetricBar {
+            day_short: "12-23".into(),
+            label: "2026-12-23".into(),
+            value_label: "0.9M".into(),
+            ratio: 0.39,
+        },
+        DailyMetricBar {
+            day_short: "12-24".into(),
+            label: "2026-12-24".into(),
+            value_label: "1.8M".into(),
+            ratio: 0.78,
+        },
+        DailyMetricBar {
+            day_short: "12-25".into(),
+            label: "2026-12-25".into(),
+            value_label: "2.0M".into(),
+            ratio: 0.87,
+        },
+        DailyMetricBar {
+            day_short: "12-26".into(),
+            label: "2026-12-26".into(),
+            value_label: "1.4M".into(),
+            ratio: 0.61,
+        },
     ]))));
     ui.set_by_model(ModelRc::from(Rc::new(VecModel::from(vec![
-        BreakdownRowItem { title: "ustc/deepseek-flash".into(), subtitle: "110 msgs · CH 89%".into(), metric_primary: "$2.41".into(), metric_secondary: "7.2M tok".into(), ratio: 1.0 },
-        BreakdownRowItem { title: "Proxy/Kimi-K3.1-Pro".into(), subtitle: "64 msgs · CH 97%".into(), metric_primary: "$1.82".into(), metric_secondary: "4.1M tok".into(), ratio: 0.57 },
+        BreakdownRowItem {
+            title: "ustc/deepseek-flash".into(),
+            subtitle: "110 msgs · CH 89%".into(),
+            metric_primary: "$2.41".into(),
+            metric_secondary: "7.2M tok".into(),
+            ratio: 1.0,
+        },
+        BreakdownRowItem {
+            title: "Proxy/Kimi-K3.1-Pro".into(),
+            subtitle: "64 msgs · CH 97%".into(),
+            metric_primary: "$1.82".into(),
+            metric_secondary: "4.1M tok".into(),
+            ratio: 0.57,
+        },
     ]))));
     ui.set_by_project(ModelRc::from(Rc::new(VecModel::from(vec![
-        BreakdownRowItem { title: "taskgraph".into(), subtitle: "12 sessions · 184 tools".into(), metric_primary: "$2.95".into(), metric_secondary: "8.1M tok".into(), ratio: 1.0 },
-        BreakdownRowItem { title: "pi-desktop".into(), subtitle: "6 sessions · 74 tools".into(), metric_primary: "$1.14".into(), metric_secondary: "2.9M tok".into(), ratio: 0.36 },
+        BreakdownRowItem {
+            title: "taskgraph".into(),
+            subtitle: "12 sessions · 184 tools".into(),
+            metric_primary: "$2.95".into(),
+            metric_secondary: "8.1M tok".into(),
+            ratio: 1.0,
+        },
+        BreakdownRowItem {
+            title: "pi-desktop".into(),
+            subtitle: "6 sessions · 74 tools".into(),
+            metric_primary: "$1.14".into(),
+            metric_secondary: "2.9M tok".into(),
+            ratio: 0.36,
+        },
     ]))));
     ui.set_top_tools(ModelRc::from(Rc::new(VecModel::from(vec![
-        BreakdownRowItem { title: "read".into(), subtitle: "".into(), metric_primary: "128".into(), metric_secondary: "".into(), ratio: 1.0 },
-        BreakdownRowItem { title: "bash".into(), subtitle: "".into(), metric_primary: "94".into(), metric_secondary: "".into(), ratio: 0.73 },
-        BreakdownRowItem { title: "edit".into(), subtitle: "".into(), metric_primary: "62".into(), metric_secondary: "".into(), ratio: 0.48 },
+        BreakdownRowItem {
+            title: "read".into(),
+            subtitle: "".into(),
+            metric_primary: "128".into(),
+            metric_secondary: "".into(),
+            ratio: 1.0,
+        },
+        BreakdownRowItem {
+            title: "bash".into(),
+            subtitle: "".into(),
+            metric_primary: "94".into(),
+            metric_secondary: "".into(),
+            ratio: 0.73,
+        },
+        BreakdownRowItem {
+            title: "edit".into(),
+            subtitle: "".into(),
+            metric_primary: "62".into(),
+            metric_secondary: "".into(),
+            ratio: 0.48,
+        },
     ]))));
 
     // Sample settings cascading dropdowns + status bar modules
@@ -687,6 +1014,7 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_settings_default_provider("proxy".into());
     ui.set_settings_default_model("kimi-k3.1-pro".into());
     ui.set_settings_default_thinking("high".into());
+    ui.set_settings_default_effort_display("High".into());
     ui.set_settings_steering_mode("one-at-a-time".into());
     ui.set_settings_follow_up_mode("one-at-a-time".into());
     ui.set_settings_cache_warming("idle".into());
@@ -705,8 +1033,24 @@ fn populate_preview_data(ui: &MainWindow) {
         }
     };
     ui.set_catalog_providers(ModelRc::from(Rc::new(VecModel::from(vec![
-        mk_prov("ustc", "中国科大词元计划", false, "configured", 10, 10, true),
-        mk_prov("openai-codex", "OpenAI Codex", false, "configured", 11, 11, false),
+        mk_prov(
+            "ustc",
+            "中国科大词元计划",
+            false,
+            "configured",
+            10,
+            10,
+            true,
+        ),
+        mk_prov(
+            "openai-codex",
+            "OpenAI Codex",
+            false,
+            "configured",
+            11,
+            11,
+            false,
+        ),
         mk_prov("proxy", "Proxy", true, "configured", 1, 1, false),
         mk_prov("bedrock", "Amazon Bedrock", false, "none", 209, 209, false),
         mk_prov("ant-ling", "Ant Ling", false, "none", 5, 5, false),
@@ -714,8 +1058,24 @@ fn populate_preview_data(ui: &MainWindow) {
         mk_prov("azure", "Azure", false, "none", 40, 40, false),
         mk_prov("baseten", "Baseten", false, "none", 16, 16, false),
         mk_prov("cerebras", "Cerebras", false, "none", 3, 3, false),
-        mk_prov("cf-ai-gw", "Cloudflare AI Gateway", false, "none", 52, 52, false),
-        mk_prov("cf-workers", "Cloudflare Workers AI", false, "none", 14, 14, false),
+        mk_prov(
+            "cf-ai-gw",
+            "Cloudflare AI Gateway",
+            false,
+            "none",
+            52,
+            52,
+            false,
+        ),
+        mk_prov(
+            "cf-workers",
+            "Cloudflare Workers AI",
+            false,
+            "none",
+            14,
+            14,
+            false,
+        ),
         mk_prov("deepseek", "DeepSeek", false, "none", 2, 2, false),
         mk_prov("fireworks", "Fireworks", false, "none", 75, 75, false),
         mk_prov("copilot", "GitHub Copilot", false, "none", 32, 32, false),
@@ -787,6 +1147,7 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_settings_default_provider_display("Proxy".into());
     ui.set_project_settings_model_display("Inherit global default".into());
     ui.set_project_settings_provider_display("".into());
+    ui.set_project_settings_effort_display("".into());
     ui.set_settings_model_picker_options(ModelRc::from(Rc::new(VecModel::from(vec![
         ModelOptionItem {
             row_kind: "provider".into(),
@@ -862,21 +1223,81 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_edit_model_cost_cache_r("0.15".into());
     ui.set_edit_model_cost_cache_w("0.30".into());
     ui.set_edit_model_effort_map(ModelRc::from(Rc::new(VecModel::from(vec![
-        EffortMapRow { level: "off".into(), label: "Off".into(), mode: "default".into(), custom_value: "".into() },
-        EffortMapRow { level: "minimal".into(), label: "Minimal".into(), mode: "hidden".into(), custom_value: "".into() },
-        EffortMapRow { level: "low".into(), label: "Low".into(), mode: "default".into(), custom_value: "".into() },
-        EffortMapRow { level: "medium".into(), label: "Medium".into(), mode: "default".into(), custom_value: "".into() },
-        EffortMapRow { level: "high".into(), label: "High".into(), mode: "default".into(), custom_value: "".into() },
-        EffortMapRow { level: "xhigh".into(), label: "Extra High".into(), mode: "custom".into(), custom_value: "extra_high".into() },
-        EffortMapRow { level: "max".into(), label: "Max".into(), mode: "default".into(), custom_value: "".into() },
+        EffortMapRow {
+            level: "off".into(),
+            label: "Off".into(),
+            mode: "default".into(),
+            custom_value: "".into(),
+        },
+        EffortMapRow {
+            level: "minimal".into(),
+            label: "Minimal".into(),
+            mode: "hidden".into(),
+            custom_value: "".into(),
+        },
+        EffortMapRow {
+            level: "low".into(),
+            label: "Low".into(),
+            mode: "default".into(),
+            custom_value: "".into(),
+        },
+        EffortMapRow {
+            level: "medium".into(),
+            label: "Medium".into(),
+            mode: "default".into(),
+            custom_value: "".into(),
+        },
+        EffortMapRow {
+            level: "high".into(),
+            label: "High".into(),
+            mode: "default".into(),
+            custom_value: "".into(),
+        },
+        EffortMapRow {
+            level: "xhigh".into(),
+            label: "Extra High".into(),
+            mode: "custom".into(),
+            custom_value: "extra_high".into(),
+        },
+        EffortMapRow {
+            level: "max".into(),
+            label: "Max".into(),
+            mode: "default".into(),
+            custom_value: "".into(),
+        },
     ]))));
 
     ui.set_settings_status_modules(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusBarModuleItem { key: "showProject".into(), label: "Project name".into(), description: "Current workspace folder name".into(), enabled: true },
-        StatusBarModuleItem { key: "showBranch".into(), label: "Git branch".into(), description: "Active branch from .git/HEAD".into(), enabled: true },
-        StatusBarModuleItem { key: "showContext".into(), label: "Context usage".into(), description: "Context window occupancy and progress bar".into(), enabled: true },
-        StatusBarModuleItem { key: "showCacheHit".into(), label: "Cache hit rate".into(), description: "Prompt cache hit ratio of latest turn".into(), enabled: true },
-        StatusBarModuleItem { key: "showTps".into(), label: "Speed (tok/s)".into(), description: "Live output generation throughput".into(), enabled: true },
+        StatusBarModuleItem {
+            key: "showProject".into(),
+            label: "Project name".into(),
+            description: "Current workspace folder name".into(),
+            enabled: true,
+        },
+        StatusBarModuleItem {
+            key: "showBranch".into(),
+            label: "Git branch".into(),
+            description: "Active branch from .git/HEAD".into(),
+            enabled: true,
+        },
+        StatusBarModuleItem {
+            key: "showContext".into(),
+            label: "Context usage".into(),
+            description: "Context window occupancy and progress bar".into(),
+            enabled: true,
+        },
+        StatusBarModuleItem {
+            key: "showCacheHit".into(),
+            label: "Cache hit rate".into(),
+            description: "Prompt cache hit ratio of latest turn".into(),
+            enabled: true,
+        },
+        StatusBarModuleItem {
+            key: "showTps".into(),
+            label: "Speed (tok/s)".into(),
+            description: "Live output generation throughput".into(),
+            enabled: true,
+        },
     ]))));
 
     // Sample project settings
@@ -901,8 +1322,18 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_project_settings_follow_up("inherit".into());
     ui.set_project_settings_transport("inherit".into());
     ui.set_project_settings_builtin_exts(ModelRc::from(Rc::new(VecModel::from(vec![
-        SettingToggleItem { key: "builtin:mcp".into(), label: "builtin:mcp".into(), description: "Built-in Model Context Protocol support".into(), enabled: true },
-        SettingToggleItem { key: "builtin:codemode".into(), label: "builtin:codemode".into(), description: "Built-in scripted codemode tool".into(), enabled: true },
+        SettingToggleItem {
+            key: "builtin:mcp".into(),
+            label: "builtin:mcp".into(),
+            description: "Built-in Model Context Protocol support".into(),
+            enabled: true,
+        },
+        SettingToggleItem {
+            key: "builtin:codemode".into(),
+            label: "builtin:codemode".into(),
+            description: "Built-in scripted codemode tool".into(),
+            enabled: true,
+        },
     ]))));
 }
 
@@ -927,8 +1358,13 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_active_page(0);
     ui.set_context_popover_open(false);
     ui.set_model_popover_open(false);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("light.ppm"))
-        .expect("write light.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("light.ppm"),
+    )
+    .expect("write light.ppm");
 
     // Exercise both the growing editor and its capped, scrollable viewport.
     for (name, lines) in [("composer_grow.ppm", 5), ("composer_scroll.ppm", 18)] {
@@ -970,16 +1406,26 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_active_page(0);
     ui.set_context_popover_open(false);
     ui.set_model_popover_open(false);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("dark.ppm"))
-        .expect("write dark.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("dark.ppm"),
+    )
+    .expect("write dark.ppm");
 
     // 3. Light Context Window & Usage Popover
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(0);
     ui.set_context_popover_open(true);
     ui.set_model_popover_open(false);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_context.ppm"))
-        .expect("write popover_context.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_context.ppm"),
+    )
+    .expect("write popover_context.ppm");
 
     // 4a. Light Model Popover (initial unfocused state: no row shaded, no auto-opened effort panel)
     ui.set_theme_mode(SharedString::from("light"));
@@ -990,8 +1436,13 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_focused_supports_reasoning(false);
     ui.set_focused_model_row_index(-1);
     ui.set_model_popover_open(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_model.ppm"))
-        .expect("write popover_model.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_model.ppm"),
+    )
+    .expect("write popover_model.ppm");
 
     // 4b. Light Model Popover (hovered state: row-aligned Thinking effort sub-panel)
     ui.set_focused_model_provider("proxy".into());
@@ -999,37 +1450,62 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_focused_supports_reasoning(true);
     ui.set_focused_model_row_index(4);
     ui.set_model_popover_open(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_model_hover.ppm"))
-        .expect("write popover_model_hover.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_model_hover.ppm"),
+    )
+    .expect("write popover_model_hover.ppm");
 
     // 5. Light Analytics
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_context_popover_open(false);
     ui.set_model_popover_open(false);
     ui.set_active_page(1);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("analytics.ppm"))
-        .expect("write analytics.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("analytics.ppm"),
+    )
+    .expect("write analytics.ppm");
 
     // 6. Light Settings -> Providers & Models visual manager tab (modal closed)
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(2);
     ui.set_settings_tab(3);
     ui.set_model_editor_open(false);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("providers_visual.ppm"))
-        .expect("write providers_visual.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("providers_visual.ppm"),
+    )
+    .expect("write providers_visual.ppm");
 
     // 6b. Light ModelConfigModal centered over Providers & Models
     ui.set_model_editor_open(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("modal_model_config.ppm"))
-        .expect("write modal_model_config.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("modal_model_config.ppm"),
+    )
+    .expect("write modal_model_config.ppm");
     ui.set_model_editor_open(false);
 
     // 7. Light Settings -> General tab (unified Chat-style Default Model picker, no Save buttons)
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(2);
     ui.set_settings_tab(0);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("settings_general.ppm"))
-        .expect("write settings_general.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("settings_general.ppm"),
+    )
+    .expect("write settings_general.ppm");
 
     // 7b. Light Settings -> General with Default Model Popover opened
     ui.set_settings_model_popover_target("global".into());
@@ -1037,22 +1513,37 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_settings_model_popover_top_y(312.0);
     ui.set_settings_model_popover_bottom_y(282.0);
     ui.set_settings_model_popover_open(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("settings_default_model_popover.ppm"))
-        .expect("write settings_default_model_popover.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("settings_default_model_popover.ppm"),
+    )
+    .expect("write settings_default_model_popover.ppm");
     ui.set_settings_model_popover_open(false);
 
     // 7c. Dark Settings -> General tab
     ui.set_theme_mode(SharedString::from("dark"));
     ui.set_active_page(2);
     ui.set_settings_tab(0);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("settings_dark.ppm"))
-        .expect("write settings_dark.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("settings_dark.ppm"),
+    )
+    .expect("write settings_dark.ppm");
 
     // 8. Light Dedicated Project Settings
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(3);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("project_settings.ppm"))
-        .expect("write project_settings.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("project_settings.ppm"),
+    )
+    .expect("write project_settings.ppm");
 
     // 9. Light Pre-send Project Picker Popover + TitleBar/Composer alignment check
     ui.set_theme_mode(SharedString::from("light"));
@@ -1063,36 +1554,83 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_project_name("taskgraph".into());
     ui.set_project_branch("master".into());
     ui.set_status_left_chips(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusChipItem { key: "project".into(), text: "taskgraph".into(), tone: "default".into() },
-        StatusChipItem { key: "branch".into(), text: "master".into(), tone: "muted".into() },
-        StatusChipItem { key: "tools".into(), text: "27 tools".into(), tone: "muted".into() },
+        StatusChipItem {
+            key: "project".into(),
+            text: "taskgraph".into(),
+            tone: "default".into(),
+        },
+        StatusChipItem {
+            key: "branch".into(),
+            text: "master".into(),
+            tone: "muted".into(),
+        },
+        StatusChipItem {
+            key: "tools".into(),
+            text: "27 tools".into(),
+            tone: "muted".into(),
+        },
     ]))));
     ui.set_status_right_chips(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusChipItem { key: "cost_today".into(), text: "Today $25.18".into(), tone: "muted".into() },
+        StatusChipItem {
+            key: "cost_today".into(),
+            text: "Today $25.18".into(),
+            tone: "muted".into(),
+        },
     ]))));
     ui.set_project_picker_options(ModelRc::from(Rc::new(VecModel::from(vec![
-        ProjectPickerOption { cwd: "/home/dev/taskgraph".into(), name: "taskgraph".into(), branch: "master".into(), is_selected: true },
-        ProjectPickerOption { cwd: "/home/dev/pi-desktop".into(), name: "pi-desktop".into(), branch: "main".into(), is_selected: false },
-        ProjectPickerOption { cwd: "/home/dev/adaptive-pi".into(), name: "adaptive-pi".into(), branch: "dev".into(), is_selected: false },
+        ProjectPickerOption {
+            cwd: "/home/dev/taskgraph".into(),
+            name: "taskgraph".into(),
+            branch: "master".into(),
+            is_selected: true,
+        },
+        ProjectPickerOption {
+            cwd: "/home/dev/pi-desktop".into(),
+            name: "pi-desktop".into(),
+            branch: "main".into(),
+            is_selected: false,
+        },
+        ProjectPickerOption {
+            cwd: "/home/dev/adaptive-pi".into(),
+            name: "adaptive-pi".into(),
+            branch: "dev".into(),
+            is_selected: false,
+        },
     ]))));
     ui.set_project_popover_open(false);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("align_check.ppm"))
-        .expect("write align_check.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("align_check.ppm"),
+    )
+    .expect("write align_check.ppm");
     ui.set_project_popover_open(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_project.ppm"))
-        .expect("write popover_project.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_project.ppm"),
+    )
+    .expect("write popover_project.ppm");
     ui.set_project_popover_open(false);
 
     // 10. Sample TooltipOverlay visible over Light Conversations
-    ui.global::<TooltipHub>().set_text("Select model & reasoning effort".into());
+    ui.global::<TooltipHub>()
+        .set_text("Select model & reasoning effort".into());
     ui.global::<TooltipHub>().set_anchor_x(380.0);
     ui.global::<TooltipHub>().set_anchor_y(752.0);
     ui.global::<TooltipHub>().set_anchor_w(130.0);
     ui.global::<TooltipHub>().set_anchor_h(28.0);
     ui.global::<TooltipHub>().set_active(true);
     ui.global::<TooltipHub>().set_shown(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("tooltip_check.ppm"))
-        .expect("write tooltip_check.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("tooltip_check.ppm"),
+    )
+    .expect("write tooltip_check.ppm");
     ui.global::<TooltipHub>().set_shown(false);
     ui.global::<TooltipHub>().set_active(false);
 
@@ -1101,8 +1639,13 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_input_modal_placeholder("/path/to/project".into());
     ui.set_input_modal_value("/home/dev".into());
     ui.set_input_modal_open(true);
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("modal_input.ppm"))
-        .expect("write modal_input.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("modal_input.ppm"),
+    )
+    .expect("write modal_input.ppm");
     ui.set_input_modal_open(false);
 
     // 11. Regression test: long unbroken single-line JSON CodeCards must wrap cleanly without shifting layout right
@@ -1167,7 +1710,9 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
             work_entries: ModelRc::default(),
             blocks: ModelRc::from(Rc::new(VecModel::from(overflow_blocks))),
             error_message: "".into(),
+            revision: "".into(),
         }]))),
+        live_items: ModelRc::default(),
         turn_copy_text: "ok".into(),
         turn_meta: "Kimi-K3.1-Pro · 1.9M tok · 13m ago".into(),
         is_streaming: false,
@@ -1176,13 +1721,110 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         standalone_meta: "".into(),
         standalone_text: "".into(),
         standalone_is_error: false,
+        revision: "".into(),
     }];
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(0);
     ui.set_has_older_turns(false);
     ui.set_turns(ModelRc::from(Rc::new(VecModel::from(overflow_turn))));
-    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("overflow_check.ppm"))
-        .expect("write overflow_check.ppm");
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("overflow_check.ppm"),
+    )
+    .expect("write overflow_check.ppm");
+
+    // Running turn: collapsed work details + fixed-height live activity feed with status row last.
+    let live_items = vec![
+        LiveActivityItem {
+            kind: "thinking".into(),
+            text: slint::StyledText::from_plain_text("检查现有测试结构并定位失败用例…"),
+            detail: "".into(),
+            tone: "muted".into(),
+        },
+        LiveActivityItem {
+            kind: "preparing".into(),
+            text: slint::StyledText::from_plain_text("正在准备工具调用 bash"),
+            detail: "{\"command\":\"cargo test\"}".into(),
+            tone: "preparing".into(),
+        },
+        LiveActivityItem {
+            kind: "tool".into(),
+            text: slint::StyledText::from_plain_text("正在执行工具 bash"),
+            detail: "cargo test --offline".into(),
+            tone: "running".into(),
+        },
+        LiveActivityItem {
+            kind: "status".into(),
+            text: slint::StyledText::from_plain_text("处理中…"),
+            detail: "".into(),
+            tone: "muted".into(),
+        },
+    ];
+    let live_turn = vec![ChatTurnItem {
+        id: "turn-live".into(),
+        kind: "turn".into(),
+        user_text: "请修复当前测试并查看结果".into(),
+        user_image_count: 0,
+        user_entry_id: "u-live".into(),
+        segments: ModelRc::from(Rc::new(VecModel::from(vec![
+            TurnSegmentItem {
+                id: "seg-live-msg".into(),
+                kind: "message".into(),
+                work_summary: "".into(),
+                work_expanded: false,
+                work_is_live: false,
+                work_entries: ModelRc::default(),
+                blocks: ModelRc::from(Rc::new(VecModel::from(vec![MarkdownBlockItem {
+                    kind: "paragraph".into(),
+                    level: 0,
+                    styled: slint::StyledText::from_plain_text("先看一下测试布局和失败原因。"),
+                    plain: "先看一下测试布局和失败原因。".into(),
+                    lang: "".into(),
+                    code: "".into(),
+                    table_text: "".into(),
+                    table_rows: ModelRc::default(),
+                    list_items: ModelRc::default(),
+                }]))),
+                error_message: "".into(),
+                revision: "".into(),
+            },
+            TurnSegmentItem {
+                id: "seg-live-work".into(),
+                kind: "work".into(),
+                work_summary: "过程".into(),
+                work_expanded: false,
+                work_is_live: true,
+                work_entries: ModelRc::default(),
+                blocks: ModelRc::default(),
+                error_message: "".into(),
+                revision: "".into(),
+            },
+        ]))),
+        live_items: ModelRc::from(Rc::new(VecModel::from(live_items))),
+        turn_copy_text: "".into(),
+        turn_meta: "".into(),
+        is_streaming: true,
+        standalone_role: "".into(),
+        standalone_title: "".into(),
+        standalone_meta: "".into(),
+        standalone_text: "".into(),
+        standalone_is_error: false,
+        revision: "".into(),
+    }];
+    ui.set_turns(ModelRc::from(Rc::new(VecModel::from(live_turn))));
+    ui.set_is_streaming(true);
+    ui.set_has_older_turns(false);
+    ui.set_scroll_token(ui.get_scroll_token() + 1);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("live_activity.ppm"),
+    )
+    .expect("write live_activity.ppm");
+    ui.set_is_streaming(false);
 
     Ok(())
 }

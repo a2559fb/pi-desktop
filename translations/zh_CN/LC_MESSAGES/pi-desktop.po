@@ -858,3 +858,33 @@ msgstr "今天想做些什么？"
 
 msgid "Extension Prompt"
 msgstr "扩展提示"
+
+msgid "Preparing tool call…"
+msgstr "正在准备工具调用…"
+
+msgid "Preparing"
+msgstr "准备中"
+
+msgid "Inherit global"
+msgstr "继承全局"
+
+msgid "Process"
+msgstr "过程"
+
+msgid "Generating output…"
+msgstr "正在生成输出…"
+
+msgid "Preparing tool call"
+msgstr "正在准备工具调用"
+
+msgid "Running tool"
+msgstr "正在执行工具"
+
+msgid "Calling tool"
+msgstr "正在调用工具"
+
+msgid "Called tool"
+msgstr "已调用工具"
+
+msgid "Tool failed"
+msgstr "工具调用失败"

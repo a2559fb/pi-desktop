@@ -247,6 +247,7 @@ fn thinking_preview_three_tier_fallback_and_tool_summary() {
         output: String::new(),
         is_error: false,
         is_running: false,
+        is_preparing: false,
         duration_ms: None,
         expanded: false,
     };
