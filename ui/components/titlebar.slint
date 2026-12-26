@@ -1,0 +1,283 @@
+import { Theme, TooltipHub } from "../theme.slint";
+import { IconButton, StatusDot } from "common.slint";
+
+export component TitleBar inherits Rectangle {
+    in property <bool> sidebar-collapsed: false;
+    in property <bool> search-open: false;
+    in property <int> active-page: 0;
+    in property <string> project-name: "";
+    in property <string> project-settings-name: "";
+    in property <string> session-title: "Pi";
+    in property <bool> is-streaming: false;
+    in property <bool> can-switch-project: false;
+    in property <bool> window-maximized: false;
+
+    callback toggle-sidebar;
+    callback toggle-search;
+    callback toggle-project-popover;
+    callback window-minimize;
+    callback window-toggle-maximize;
+    callback window-close;
+
+    height: 38px;
+    vertical-stretch: 0;
+    background: Theme.bg-canvas;
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
+        // Left Chrome Zone (merges seamlessly into sidebar — no borders)
+        Rectangle {
+            width: root.sidebar-collapsed ? 52px : 260px;
+            horizontal-stretch: 0;
+            background: Theme.bg-sidebar;
+            animate width { duration: 150ms; easing: ease-out; }
+
+            WindowMoveArea {
+                HorizontalLayout {
+                    padding-left: root.sidebar-collapsed ? 0px : 12px;
+                    padding-right: root.sidebar-collapsed ? 0px : 8px;
+                    spacing: 4px;
+                    alignment: root.sidebar-collapsed ? center : start;
+
+                    if !root.sidebar-collapsed : VerticalLayout {
+                        alignment: center;
+                        padding-right: 4px;
+                        Image {
+                            width: 17px;
+                            height: 17px;
+                            source: @image-url("../../assets/icons/pi-logo.svg");
+                            colorize: Theme.text-primary;
+                            image-fit: contain;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: 26px;
+                            icon-size: 15px;
+                            icon: @image-url("../../assets/icons/panel-left.svg");
+                            tooltip: "Toggle sidebar";
+                            clicked => { root.toggle-sidebar(); }
+                        }
+                    }
+
+                    if !root.sidebar-collapsed : VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: 26px;
+                            icon-size: 14px;
+                            active: root.search-open;
+                            icon: @image-url("../../assets/icons/search.svg");
+                            tooltip: "Search conversations";
+                            clicked => { root.toggle-search(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Center Drag Zone + Seamless Breadcrumb Title (no divider lines)
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.bg-canvas;
+
+            WindowMoveArea {
+                TouchArea {
+                    double-clicked => { root.window-toggle-maximize(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.active-page == 0 && root.can-switch-project : VerticalLayout {
+                        alignment: center;
+                        proj-pill := Rectangle {
+                            height: 24px;
+                            border-radius: 6px;
+                            background: proj-pill-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+                            proj-pill-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipHub.enter("Switch project", proj-pill.absolute-position.x, proj-pill.absolute-position.y, proj-pill.width, proj-pill.height);
+                                    } else {
+                                        TooltipHub.leave("Switch project");
+                                    }
+                                }
+                                clicked => {
+                                    TooltipHub.hide();
+                                    root.toggle-project-popover();
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 5px;
+                                    spacing: 4px;
+                                    Text {
+                                        text: root.project-name != "" ? root.project-name : "No project";
+                                        font-size: 13px;
+                                        font-weight: 400;
+                                        color: Theme.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 11px;
+                                            height: 11px;
+                                            source: @image-url("../../assets/icons/chevron-down.svg");
+                                            colorize: Theme.text-muted;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.active-page == 0 && root.can-switch-project : Text {
+                        text: "/";
+                        font-size: 13px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-page == 0 && !root.can-switch-project && root.project-name != "" : Text {
+                        text: root.project-name;
+                        font-size: 13px;
+                        font-weight: 400;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-page == 0 && !root.can-switch-project && root.project-name != "" : Text {
+                        text: "/";
+                        font-size: 13px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-page == 3 && root.project-settings-name != "" : Text {
+                        text: root.project-settings-name;
+                        font-size: 13px;
+                        font-weight: 400;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-page == 3 && root.project-settings-name != "" : Text {
+                        text: "/";
+                        font-size: 13px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: root.active-page == 1 ? "Usage & Analytics" : (root.active-page == 2 ? "Settings" : (root.active-page == 3 ? "Project Settings" : root.session-title));
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-page == 0 && root.is-streaming : HorizontalLayout {
+                        padding-left: 6px;
+                        spacing: 5px;
+                        VerticalLayout {
+                            alignment: center;
+                            StatusDot {
+                                size: 6px;
+                                dot-color: Theme.text-secondary;
+                            }
+                        }
+                        Text {
+                            text: "Working…";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right Window Controls Only
+        Rectangle {
+            horizontal-stretch: 0;
+            background: Theme.bg-canvas;
+
+            HorizontalLayout {
+                padding-right: 8px;
+                spacing: 2px;
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        size: 28px;
+                        icon-size: 13px;
+                        icon: @image-url("../../assets/icons/win-min.svg");
+                        tooltip: "Minimize";
+                        clicked => { root.window-minimize(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        size: 28px;
+                        icon-size: 12px;
+                        icon: root.window-maximized
+                            ? @image-url("../../assets/icons/win-restore.svg")
+                            : @image-url("../../assets/icons/win-max.svg");
+                        tooltip: root.window-maximized ? "Restore" : "Maximize";
+                        clicked => { root.window-toggle-maximize(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    close-btn := Rectangle {
+                        width: 28px;
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: close-ta.has-hover ? #d93025 : transparent;
+
+                        Image {
+                            width: 12px;
+                            height: 12px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../../assets/icons/win-close.svg");
+                            colorize: close-ta.has-hover ? #ffffff : Theme.text-secondary;
+                            image-fit: contain;
+                        }
+
+                        close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipHub.enter("Close", close-btn.absolute-position.x, close-btn.absolute-position.y, close-btn.width, close-btn.height);
+                                } else {
+                                    TooltipHub.leave("Close");
+                                }
+                            }
+                            clicked => {
+                                TooltipHub.hide();
+                                root.window-close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

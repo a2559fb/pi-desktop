@@ -1,0 +1,836 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import {
+    CatalogModelItem,
+    CatalogProviderItem,
+    SettingToggleItem,
+    StatusBarModuleItem,
+    StatusChipItem,
+    StringEntryItem,
+} from "../types.slint";
+import { ActionButton, FlatInput, FlatSelect, SectionCard, StatusDot, TagBadge, ToggleSwitch } from "common.slint";
+
+export component SettingsView inherits Rectangle {
+    in-out property <int> tab: 0; // 0=General, 1=Tools&Context, 2=Extensions, 3=Providers & Models, 4=Composer Bar
+    in property <string> agent-dir: "";
+
+    // General & Desktop
+    in-out property <string> theme-mode: "system";
+    in property <string> default-model-display: "Automatic (Pi default)";
+    in property <string> default-provider-display: "";
+    in property <bool> default-model-popover-open: false;
+    in-out property <string> default-thinking: "medium";
+    in-out property <bool> hide-thinking: false;
+    in-out property <string> steering-mode: "one-at-a-time";
+    in-out property <string> follow-up-mode: "one-at-a-time";
+    in-out property <string> cache-warming: "idle";
+    in-out property <string> default-project-trust: "ask";
+    in-out property <string> max-idle-workers: "6";
+    in-out property <string> pi-path: "";
+
+    // Tools & Context
+    in property <[SettingToggleItem]> tool-toggles;
+    in-out property <bool> compaction-enabled: true;
+    in-out property <string> compaction-reserve: "16384";
+    in-out property <string> compaction-keep: "20000";
+    in-out property <bool> retry-enabled: true;
+    in-out property <string> retry-max: "3";
+    in-out property <string> transport-mode: "auto";
+    in-out property <string> http-proxy: "";
+
+    // Extensions & Packages
+    in property <[SettingToggleItem]> builtin-ext-toggles;
+    in property <[StringEntryItem]> packages-list;
+    in-out property <string> new-package-input: "";
+    in property <[StringEntryItem]> extension-paths-list;
+    in-out property <string> new-ext-path-input: "";
+
+    // Visual Providers & Models Manager (Tab 3)
+    in property <[CatalogProviderItem]> catalog-providers;
+    in property <[CatalogModelItem]> catalog-models;
+    in property <bool> catalog-loading: false;
+    in-out property <string> provider-models-filter: "";
+    in-out property <bool> provider-is-new: false;
+    in-out property <bool> provider-is-custom: false;
+    in-out property <bool> provider-has-json-config: false;
+    in-out property <string> edit-provider-id: "";
+    in-out property <string> edit-provider-name: "";
+    in-out property <string> edit-provider-api: "openai-completions";
+    in-out property <string> edit-provider-base-url: "";
+    in-out property <string> edit-provider-api-key: "";
+    in-out property <bool> edit-provider-auth-header: true;
+    in-out property <string> edit-provider-auth-status: "none";
+
+    // Bridge-Native Composer Bar Editor (Tab 4)
+    in property <[StatusChipItem]> preview-left-chips;
+    in property <[StatusChipItem]> preview-right-chips;
+    in property <[StatusBarModuleItem]> status-modules;
+    in-out property <string> ctx-style: "percent";
+    in-out property <string> ctx-warn-at: "70";
+    in-out property <string> ctx-crit-at: "90";
+
+    callback tab-changed(int);
+    callback open-default-model-picker(length, length, length);
+    callback save-general;
+    callback save-tools-context;
+    callback toggle-tool(string, bool);
+    callback toggle-builtin-ext(string, bool);
+    callback add-package(string);
+    callback remove-package(string);
+    callback add-ext-path(string);
+    callback remove-ext-path(string);
+
+    callback refresh-catalog;
+    callback select-catalog-provider(string);
+    callback start-add-provider;
+    callback save-provider;
+    callback delete-provider(string);
+    callback filter-provider-models(string);
+    callback toggle-catalog-model(string, string, bool);
+    callback set-provider-models-enabled(string, bool);
+    callback start-add-model;
+    callback open-model-editor(string, string);
+
+    callback toggle-status-module(string, bool);
+    callback status-context-style-changed(string);
+    callback save-status-config;
+    callback reload-runtime;
+    callback theme-selected(string);
+
+    vertical-stretch: 1;
+    background: Theme.bg-canvas;
+
+    VerticalLayout {
+        // Sub-header tab strip
+        Rectangle {
+            height: 46px;
+            vertical-stretch: 0;
+            background: Theme.bg-canvas;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                width: parent.width;
+                background: Theme.border-subtle;
+            }
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    VerticalLayout { alignment: center; ActionButton { label: "General"; active: root.tab == 0; subtle: root.tab != 0; clicked => { root.tab = 0; root.tab-changed(0); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "Tools & Context"; active: root.tab == 1; subtle: root.tab != 1; clicked => { root.tab = 1; root.tab-changed(1); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "Extensions"; active: root.tab == 2; subtle: root.tab != 2; clicked => { root.tab = 2; root.tab-changed(2); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "Providers & Models"; active: root.tab == 3; subtle: root.tab != 3; clicked => { root.tab = 3; root.tab-changed(3); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "Composer Bar"; active: root.tab == 4; subtle: root.tab != 4; clicked => { root.tab = 4; root.tab-changed(4); } } }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            label: "Reload";
+                            has-icon: true;
+                            icon: @image-url("../../assets/icons/refresh.svg");
+                            icon-size: 12px;
+                            btn-height: 26px;
+                            clicked => { root.reload-runtime(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+
+            VerticalLayout {
+                width: scroll.visible-width;
+                padding-left: Math.max(24px, (scroll.visible-width - (root.tab == 3 ? 960px : 820px)) / 2);
+                padding-right: Math.max(24px, (scroll.visible-width - (root.tab == 3 ? 960px : 820px)) / 2);
+                padding-top: 22px;
+                padding-bottom: 32px;
+                spacing: 16px;
+                alignment: start;
+
+                // TAB 0: General & Model (Cascading Provider -> Model dropdowns!)
+                if root.tab == 0 : VerticalLayout {
+                    spacing: 16px;
+
+                    SectionCard {
+                        title: "Appearance & Desktop";
+                        subtitle: "Stored in ~/.pi/agent/pi-desktop.json without altering Pi core";
+
+                        HorizontalLayout {
+                            height: 30px;
+                            alignment: space-between;
+                            Text { text: "Theme"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout { alignment: center; ActionButton { label: "System"; active: root.theme-mode == "system"; clicked => { root.theme-mode = "system"; root.theme-selected("system"); } } }
+                                VerticalLayout { alignment: center; ActionButton { label: "Light"; active: root.theme-mode == "light"; clicked => { root.theme-mode = "light"; root.theme-selected("light"); } } }
+                                VerticalLayout { alignment: center; ActionButton { label: "Dark"; active: root.theme-mode == "dark"; clicked => { root.theme-mode = "dark"; root.theme-selected("dark"); } } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Max idle warm sessions"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 96px; text <=> root.max-idle-workers; committed(_) => { root.save-general(); } }
+                        }
+
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Custom pi binary path"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 280px; placeholder: "pi (auto-detect)"; text <=> root.pi-path; committed(_) => { root.save-general(); } }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Global Model & Interaction Defaults";
+                        subtitle: "Auto-saves to ~/.pi/agent/settings.json (preserving unknown keys). Configure providers and models visually in the Providers & Models tab.";
+
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Default Model"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            default-model-btn := Rectangle {
+                                height: 30px;
+                                border-radius: 8px;
+                                background: (root.default-model-popover-open || dm-ta.has-hover) ? Theme.bg-surface-hover : Theme.bg-input;
+                                border-width: 1px;
+                                border-color: (root.default-model-popover-open || dm-ta.has-hover) ? Theme.border-strong : Theme.border-subtle;
+
+                                dm-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.open-default-model-picker(
+                                            default-model-btn.absolute-position.x,
+                                            default-model-btn.absolute-position.y + default-model-btn.height,
+                                            default-model-btn.absolute-position.y
+                                        );
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: root.default-model-display;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.default-provider-display != "" : Text {
+                                        text: root.default-provider-display;
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 12px;
+                                            height: 12px;
+                                            source: @image-url("../../assets/icons/chevron-down.svg");
+                                            colorize: Theme.text-muted;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Default Thinking Level"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatSelect { width: 180px; options: ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; current-value <=> root.default-thinking; selected(_) => { root.save-general(); } }
+                        }
+                        HorizontalLayout {
+                            height: 26px;
+                            alignment: space-between;
+                            Text { text: "Hide thinking blocks by default"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.hide-thinking; toggled(_) => { root.save-general(); } } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Steering delivery mode"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatSelect { width: 180px; options: ["one-at-a-time", "all"]; current-value <=> root.steering-mode; selected(_) => { root.save-general(); } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Follow-up delivery mode"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatSelect { width: 180px; options: ["one-at-a-time", "all"]; current-value <=> root.follow-up-mode; selected(_) => { root.save-general(); } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Prompt cache warming"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatSelect { width: 180px; options: ["idle", "streaming", "off"]; current-value <=> root.cache-warming; selected(_) => { root.save-general(); } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Default project trust"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatSelect { width: 180px; options: ["ask", "always", "never"]; current-value <=> root.default-project-trust; selected(_) => { root.save-general(); } }
+                        }
+                    }
+                }
+
+                // TAB 1: Tools & Context
+                if root.tab == 1 : VerticalLayout {
+                    spacing: 16px;
+
+                    SectionCard {
+                        title: "Default & Active Tools";
+                        subtitle: "Saved to defaultTools and applied live to the active session";
+                        for item in root.tool-toggles : HorizontalLayout {
+                            height: 34px;
+                            alignment: space-between;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: item.label; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; }
+                                if item.description != "" : Text { text: item.description; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ToggleSwitch { checked: item.enabled; toggled(val) => { root.toggle-tool(item.key, val); } }
+                            }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Compaction";
+                        subtitle: "Auto-saves changes to settings.json";
+                        HorizontalLayout {
+                            height: 26px;
+                            alignment: space-between;
+                            Text { text: "Auto compaction enabled"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.compaction-enabled; toggled(_) => { root.save-tools-context(); } } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Reserve tokens"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 140px; text <=> root.compaction-reserve; committed(_) => { root.save-tools-context(); } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Keep recent tokens"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 140px; text <=> root.compaction-keep; committed(_) => { root.save-tools-context(); } }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Network & Retries";
+                        HorizontalLayout {
+                            height: 26px;
+                            alignment: space-between;
+                            Text { text: "Auto retry transient failures"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.retry-enabled; toggled(_) => { root.save-tools-context(); } } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Max retries"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 120px; text <=> root.retry-max; committed(_) => { root.save-tools-context(); } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "Preferred transport"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatSelect { width: 200px; options: ["auto", "sse", "websocket", "websocket-cached"]; current-value <=> root.transport-mode; selected(_) => { root.save-tools-context(); } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text { text: "HTTP proxy URL"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            FlatInput { width: 280px; placeholder: "http://127.0.0.1:7890"; text <=> root.http-proxy; committed(_) => { root.save-tools-context(); } }
+                        }
+                    }
+                }
+
+                // TAB 2: Extensions
+                if root.tab == 2 : VerticalLayout {
+                    spacing: 16px;
+
+                    SectionCard {
+                        title: "Built-in Extensions";
+                        subtitle: "Managed cleanly via +/-builtin:<name> entries in settings.json";
+                        for ext in root.builtin-ext-toggles : HorizontalLayout {
+                            height: 34px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: ext.label; font-family: Theme.font-mono; font-size: 12.5px; color: Theme.text-primary; }
+                                Text { text: ext.description; font-size: 11px; color: Theme.text-muted; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ToggleSwitch { checked: ext.enabled; toggled(val) => { root.toggle-builtin-ext(ext.key, val); } }
+                            }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Installed Pi Packages";
+                        subtitle: "npm:, git:, or local package paths configured in settings.json";
+                        for pkg in root.packages-list : HorizontalLayout {
+                            height: 28px;
+                            alignment: space-between;
+                            spacing: 8px;
+                            Text { text: pkg.value; font-family: Theme.font-mono; font-size: 12px; color: Theme.text-primary; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                            VerticalLayout { alignment: center; ActionButton { label: "Remove"; danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-package(pkg.value); } } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 8px;
+                            FlatInput { horizontal-stretch: 1; placeholder: "npm:@scope/pkg or ./local-ext"; text <=> root.new-package-input; }
+                            ActionButton {
+                                label: "Add";
+                                primary: true;
+                                btn-height: 30px;
+                                clicked => {
+                                    if (root.new-package-input != "") {
+                                        root.add-package(root.new-package-input);
+                                        root.new-package-input = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Custom Extension Paths";
+                        for ep in root.extension-paths-list : HorizontalLayout {
+                            height: 28px;
+                            alignment: space-between;
+                            spacing: 8px;
+                            Text { text: ep.value; font-family: Theme.font-mono; font-size: 12px; color: Theme.text-primary; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                            VerticalLayout { alignment: center; ActionButton { label: "Remove"; danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-ext-path(ep.value); } } }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 8px;
+                            FlatInput { horizontal-stretch: 1; placeholder: "/path/to/extension.ts or -builtin:mcp"; text <=> root.new-ext-path-input; }
+                            ActionButton {
+                                label: "Add";
+                                btn-height: 30px;
+                                clicked => {
+                                    if (root.new-ext-path-input != "") {
+                                        root.add-ext-path(root.new-ext-path-input);
+                                        root.new-ext-path-input = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 3: Full Visual Providers & Models Manager
+                if root.tab == 3 : HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+
+                    // Left Column: Bounded scrollable Providers List
+                    VerticalLayout {
+                        width: 224px;
+                        horizontal-stretch: 0;
+                        spacing: 10px;
+                        alignment: start;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionButton {
+                                horizontal-stretch: 1;
+                                label: "Add Provider";
+                                has-icon: true;
+                                icon: @image-url("../../assets/icons/plus.svg");
+                                btn-height: 30px;
+                                clicked => { root.start-add-provider(); }
+                            }
+                            ActionButton {
+                                has-icon: true;
+                                icon: @image-url("../../assets/icons/refresh.svg");
+                                tooltip: "Refresh providers & models";
+                                btn-height: 30px;
+                                pad-h: 8px;
+                                clicked => { root.refresh-catalog(); }
+                            }
+                        }
+
+                        if root.catalog-loading : Text {
+                            text: "Refreshing catalog…";
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                        }
+
+                        Rectangle {
+                            height: Math.min(600px, Math.max(88px, root.catalog-providers.length * 46px + 12px));
+                            vertical-stretch: 0;
+                            border-radius: Theme.radius-md;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg-surface-elevated;
+                            clip: true;
+
+                            ScrollView {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-scrollbar-policy: always-off;
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    alignment: start;
+
+                                    if root.catalog-providers.length == 0 : Text {
+                                        text: "No providers loaded";
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                    }
+
+                                    for p in root.catalog-providers : Rectangle {
+                                        height: 44px;
+                                        vertical-stretch: 0;
+                                        border-radius: 8px;
+                                        background: p.is-selected ? Theme.bg-surface-active : (p-ta.has-hover ? Theme.bg-surface-hover : transparent);
+
+                                        p-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.select-catalog-provider(p.id); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                StatusDot {
+                                                    size: 6px;
+                                                    dot-color: p.auth-status == "configured" ? Theme.success : (p.is-custom ? Theme.chart-2 : Theme.border-strong);
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 1px;
+                                                horizontal-stretch: 1;
+                                                Text {
+                                                    text: p.name;
+                                                    font-size: 12.5px;
+                                                    font-weight: p.is-selected ? 600 : 500;
+                                                    color: Theme.text-primary;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: (p.auth-status == "configured" || p.is-custom)
+                                                        ? (p.enabled-count + "/" + p.total-count + " enabled" + (p.is-custom ? " · custom" : ""))
+                                                        : (p.total-count == 1 ? "1 model" : p.total-count + " models");
+                                                    font-size: 11px;
+                                                    color: Theme.text-muted;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right Column: Provider Config + Models List + Model Special Config Editor
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 16px;
+                        alignment: start;
+
+                        // Provider Details Card
+                        SectionCard {
+                            title: root.provider-is-new ? "New Custom Provider" : (root.edit-provider-name != "" ? root.edit-provider-name : "Provider Details");
+                            subtitle: "Changes save atomically to ~/.pi/agent/models.json (auth.json secrets are never read or exposed)";
+
+                            HorizontalLayout {
+                                height: 32px;
+                                alignment: space-between;
+                                Text { text: "Provider ID"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                FlatInput { width: 320px; placeholder: "e.g. ollama, my-proxy, openai"; text <=> root.edit-provider-id; }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                alignment: space-between;
+                                Text { text: "Display Name"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                FlatInput { width: 320px; placeholder: "Optional friendly label"; text <=> root.edit-provider-name; }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                alignment: space-between;
+                                Text { text: "API Protocol"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                FlatSelect {
+                                    width: 320px;
+                                    options: ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "azure-openai-responses"];
+                                    current-value <=> root.edit-provider-api;
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                alignment: space-between;
+                                Text { text: "Base URL"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                FlatInput { width: 320px; placeholder: "https://api.example.com/v1"; text <=> root.edit-provider-base-url; }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                alignment: space-between;
+                                Text { text: "API Key / Env Var"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                FlatInput { width: 320px; placeholder: "$OPENAI_API_KEY or literal key"; text <=> root.edit-provider-api-key; }
+                            }
+                            HorizontalLayout {
+                                height: 26px;
+                                alignment: space-between;
+                                Text { text: "Send Authorization: Bearer header"; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.edit-provider-auth-header; } }
+                            }
+                            HorizontalLayout {
+                                alignment: space-between;
+                                TagBadge {
+                                    label: root.edit-provider-auth-status == "configured" ? "Authenticated" : (root.provider-is-new ? "New" : "Override / Key optional");
+                                    tone: root.edit-provider-auth-status == "configured" ? "success" : "muted";
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    if !root.provider-is-new && (root.provider-is-custom || root.provider-has-json-config) : ActionButton {
+                                        label: root.provider-is-custom ? "Delete Provider" : "Reset Override";
+                                        danger: true;
+                                        btn-height: 28px;
+                                        clicked => { root.delete-provider(root.edit-provider-id); }
+                                    }
+                                    ActionButton {
+                                        label: root.provider-is-new ? "Create Provider" : "Save Provider";
+                                        primary: true;
+                                        btn-height: 28px;
+                                        pad-h: 14px;
+                                        clicked => { root.save-provider(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Provider Models List Card
+                        if !root.provider-is-new : SectionCard {
+                            title: "Models";
+                            subtitle: "Toggle which models appear in the chat picker via settings.json enabledModels, or customize metadata & effort mapping per model";
+
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 8px;
+                                FlatInput {
+                                    horizontal-stretch: 1;
+                                    input-height: 28px;
+                                    has-icon: true;
+                                    icon: @image-url("../../assets/icons/search.svg");
+                                    placeholder: "Filter models…";
+                                    text <=> root.provider-models-filter;
+                                    edited(val) => { root.filter-provider-models(val); }
+                                }
+                                ActionButton { label: "Enable All"; btn-height: 28px; pad-h: 9px; clicked => { root.set-provider-models-enabled(root.edit-provider-id, true); } }
+                                ActionButton { label: "Disable All"; btn-height: 28px; pad-h: 9px; clicked => { root.set-provider-models-enabled(root.edit-provider-id, false); } }
+                                ActionButton { label: "Add Model"; primary: true; has-icon: true; icon: @image-url("../../assets/icons/plus.svg"); icon-size: 12px; btn-height: 28px; pad-h: 10px; clicked => { root.start-add-model(); } }
+                            }
+
+                            if root.catalog-models.length == 0 : Text {
+                                text: "No models in this provider yet. Click 'Add Model' to create one.";
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                for m in root.catalog-models : Rectangle {
+                                    height: 46px;
+                                    border-radius: 8px;
+                                    background: m.is-editing ? Theme.bg-surface-active : (m-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+
+                                    m-ta := TouchArea {}
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 10px;
+                                        spacing: 10px;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            ToggleSwitch {
+                                                checked: m.is-enabled;
+                                                toggled(val) => { root.toggle-catalog-model(m.provider, m.id, val); }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 1px;
+                                            horizontal-stretch: 1;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                Text { text: m.name; font-size: 12.5px; font-weight: 600; color: Theme.text-primary; overflow: elide; }
+                                                if m.is-custom : TagBadge { label: "custom"; tone: "muted"; }
+                                                if m.has-override : TagBadge { label: "override"; tone: "accent"; }
+                                            }
+                                            Text {
+                                                text: m.id + " · ctx " + m.context-label + " · max " + m.max-tokens-label + (m.reasoning ? " · reasoning" : "") + (m.default-effort != "" && m.default-effort != "inherit" ? " · default " + m.default-effort : "");
+                                                font-family: Theme.font-mono;
+                                                font-size: 11px;
+                                                color: Theme.text-muted;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            ActionButton {
+                                                label: "Configure";
+                                                btn-height: 24px;
+                                                pad-h: 9px;
+                                                font-size: 11px;
+                                                clicked => { root.open-model-editor(m.provider, m.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 4: Bridge-Native Composer Bar Customization
+                if root.tab == 4 : VerticalLayout {
+                    spacing: 16px;
+
+                    SectionCard {
+                        title: "Composer Tray Bar Preview";
+                        subtitle: "Integrated directly above the input card — organized solely by pi-desktop from bridge telemetry & Pi RPC";
+
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 12px;
+                            background: Theme.bg-tray;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            clip: true;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        height: 22px;
+                                        spacing: 12px;
+                                        alignment: start;
+                                        for chip in root.preview-left-chips : HorizontalLayout {
+                                            spacing: 4px;
+                                            if chip.key == "project" || chip.key == "branch" || chip.key == "tools" : VerticalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    width: 12px;
+                                                    height: 12px;
+                                                    source: chip.key == "project"
+                                                        ? @image-url("../../assets/icons/folder.svg")
+                                                        : (chip.key == "branch"
+                                                            ? @image-url("../../assets/icons/git-branch.svg")
+                                                            : @image-url("../../assets/icons/wrench.svg"));
+                                                    colorize: Theme.text-muted;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                            Text { text: chip.text; font-size: 11.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        height: 22px;
+                                        spacing: 8px;
+                                        alignment: end;
+                                        for chip[idx] in root.preview-right-chips : HorizontalLayout {
+                                            spacing: 8px;
+                                            if idx > 0 : Text { text: "·"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                            Text { text: chip.text; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: 30px;
+                            alignment: start;
+                            spacing: 6px;
+                            Text { text: "Context style:"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; ActionButton { label: "Percent"; active: root.ctx-style == "percent"; btn-height: 26px; clicked => { root.ctx-style = "percent"; root.status-context-style-changed("percent"); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: "Tokens"; active: root.ctx-style == "tokens"; btn-height: 26px; clicked => { root.ctx-style = "tokens"; root.status-context-style-changed("tokens"); } } }
+                            VerticalLayout { alignment: center; ActionButton { label: "Remaining"; active: root.ctx-style == "remaining"; btn-height: 26px; clicked => { root.ctx-style = "remaining"; root.status-context-style-changed("remaining"); } } }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Context Alert Thresholds";
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 24px;
+                            alignment: start;
+                            HorizontalLayout { spacing: 8px; Text { text: "Warning at %"; font-size: 12.5px; color: Theme.warning; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-warn-at; committed(_) => { root.save-status-config(); } } }
+                            HorizontalLayout { spacing: 8px; Text { text: "Critical at %"; font-size: 12.5px; color: Theme.error; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-crit-at; committed(_) => { root.save-status-config(); } } }
+                        }
+                    }
+
+                    SectionCard {
+                        title: "Composer Bar Modules";
+                        subtitle: "Saved under statusBar in ~/.pi/agent/pi-desktop.json";
+                        for mod in root.status-modules : HorizontalLayout {
+                            height: 34px;
+                            alignment: space-between;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: mod.label; font-size: 13px; font-weight: 500; color: Theme.text-primary; }
+                                Text { text: mod.description; font-size: 11px; color: Theme.text-muted; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ToggleSwitch { checked: mod.enabled; toggled(val) => { root.toggle-status-module(mod.key, val); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

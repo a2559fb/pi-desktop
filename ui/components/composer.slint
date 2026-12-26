@@ -1,0 +1,598 @@
+import { Theme, TooltipHub } from "../theme.slint";
+import {
+    AttachmentChipItem,
+    CommandSuggestionItem,
+    StatusChipItem,
+    WidgetCardItem,
+} from "../types.slint";
+import { ActionButton, IconButton, RingProgress, TagBadge } from "common.slint";
+
+export component Composer inherits Rectangle {
+    in-out property <string> text: "";
+    in property <bool> has-session: false;
+    in property <bool> is-streaming: false;
+    in property <string> model-label: "No model";
+    in property <string> thinking-display: "";
+    in property <bool> model-supports-reasoning: false;
+    in property <bool> model-popover-open: false;
+    in property <bool> context-popover-open: false;
+    in property <bool> can-switch-project: false;
+    in property <bool> project-popover-open: false;
+    in property <float> context-percent: 0.0;
+    in property <string> context-tone: "muted";
+    in property <[StatusChipItem]> top-left-chips;
+    in property <[StatusChipItem]> top-right-chips;
+    in property <[AttachmentChipItem]> attachments;
+    in property <[string]> steering-queue;
+    in property <[string]> follow-up-queue;
+    in property <[WidgetCardItem]> widgets-above;
+    in property <[WidgetCardItem]> widgets-below;
+    in property <[CommandSuggestionItem]> command-suggestions;
+    in property <bool> show-commands: false;
+
+    out property <length> column-left-x: inner.x;
+    out property <length> column-right-x: inner.x + inner.width;
+
+    callback text-changed(string);
+    callback send-prompt(string); // "default" | "steer" | "followUp"
+    callback abort-run;
+    callback clear-queue;
+    callback toggle-model-popover;
+    callback toggle-context-popover;
+    callback attach-image;
+    callback remove-attachment(string);
+    callback apply-command(string);
+    callback open-tools-settings;
+    callback toggle-project-popover;
+
+    vertical-stretch: 0;
+    height: inner.preferred-height;
+    background: Theme.bg-canvas;
+
+    // Centered column matching MessageList pixel-for-pixel (avoids width/padding binding loop)
+    inner := VerticalLayout {
+        x: Math.max(28px, (root.width - 780px) / 2);
+        y: 0px;
+        width: Math.min(780px, Math.max(0px, root.width - 56px));
+        padding-top: 6px;
+        padding-bottom: 14px;
+        spacing: 8px;
+
+        // Extension Widgets (above editor)
+        for w in widgets-above : Rectangle {
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-surface;
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 9px;
+                Text {
+                    text: w.text;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        // Queued Steering / Follow-Up Bar
+        if steering-queue.length > 0 || follow-up-queue.length > 0 : Rectangle {
+            height: 32px;
+            vertical-stretch: 0;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-surface;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                spacing: 8px;
+                alignment: space-between;
+                Text {
+                    text: steering-queue.length + " steering · " + follow-up-queue.length + " follow-up queued";
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        label: "Clear & Edit";
+                        btn-height: 22px;
+                        pad-h: 8px;
+                        font-size: 11px;
+                        clicked => { root.clear-queue(); }
+                    }
+                }
+            }
+        }
+
+        // Slash Command Autocomplete Popup
+        if show-commands && command-suggestions.length > 0 : Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.bg-surface-elevated;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            vertical-stretch: 0;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
+
+            VerticalLayout {
+                padding: 5px;
+                spacing: 1px;
+                for cmd in command-suggestions : Rectangle {
+                    height: 32px;
+                    vertical-stretch: 0;
+                    border-radius: 7px;
+                    background: cta.has-hover ? Theme.bg-surface-hover : transparent;
+                    cta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.apply-command(cmd.name); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        Text {
+                            text: "/" + cmd.name;
+                            font-family: Theme.font-mono;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: cmd.description;
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            TagBadge {
+                                label: cmd.source;
+                                tone: "muted";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Antigravity Soft-Gray Outer Tray wrapping Top Info Strip + Inner Input Card (Image 4)
+        Rectangle {
+            border-radius: Theme.radius-xl;
+            background: Theme.bg-tray;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            vertical-stretch: 0;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 0px;
+
+                // Compact Info Strip Integrated Directly Above Input Card
+                if root.top-left-chips.length > 0 || root.top-right-chips.length > 0 : Rectangle {
+                    height: 30px;
+                    vertical-stretch: 0;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        alignment: space-between;
+
+                        // Left metadata chips: project, branch, tools, workers
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+
+                                for chip in root.top-left-chips : chip-box := Rectangle {
+                                    property <bool> is-proj-switchable: chip.key == "project" && root.can-switch-project;
+                                    property <string> chip-tip: is-proj-switchable ? "Switch project" : (chip.key == "tools" ? "Configure active tools" : "");
+                                    height: 22px;
+                                    border-radius: 6px;
+                                    background: ((is-proj-switchable && (root.project-popover-open || chip-ta.has-hover)) || (chip.key == "tools" && chip-ta.has-hover)) ? Theme.bg-surface-hover : transparent;
+
+                                    chip-ta := TouchArea {
+                                        mouse-cursor: (chip.key == "tools" || is-proj-switchable) ? pointer : default;
+                                        changed has-hover => {
+                                            if (chip-box.chip-tip != "") {
+                                                if (self.has-hover) {
+                                                    TooltipHub.enter(chip-box.chip-tip, chip-box.absolute-position.x, chip-box.absolute-position.y, chip-box.width, chip-box.height);
+                                                } else {
+                                                    TooltipHub.leave(chip-box.chip-tip);
+                                                }
+                                            }
+                                        }
+                                        clicked => {
+                                            TooltipHub.hide();
+                                            if (chip.key == "tools") {
+                                                root.open-tools-settings();
+                                            } else if (is-proj-switchable) {
+                                                root.toggle-project-popover();
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 4px;
+                                        padding-right: is-proj-switchable ? 4px : 3px;
+                                        spacing: 4px;
+                                        if chip.key == "project" || chip.key == "branch" || chip.key == "tools" : VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 12px;
+                                                height: 12px;
+                                                source: chip.key == "project"
+                                                    ? (root.can-switch-project && chip.text == "No project"
+                                                        ? @image-url("../../assets/icons/message-square.svg")
+                                                        : @image-url("../../assets/icons/folder.svg"))
+                                                    : (chip.key == "branch"
+                                                        ? @image-url("../../assets/icons/git-branch.svg")
+                                                        : @image-url("../../assets/icons/wrench.svg"));
+                                                colorize: Theme.text-muted;
+                                                image-fit: contain;
+                                            }
+                                        }
+                                        Text {
+                                            text: chip.text;
+                                            font-size: 11.5px;
+                                            font-weight: is-proj-switchable ? 500 : 400;
+                                            color: is-proj-switchable ? Theme.text-primary : Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        if is-proj-switchable : VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 11px;
+                                                height: 11px;
+                                                source: @image-url("../../assets/icons/chevron-down.svg");
+                                                colorize: Theme.text-muted;
+                                                image-fit: contain;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Right concise live telemetry: tok/s, cache hit, tokens, cost, ext statuses
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                height: 22px;
+                                spacing: 9px;
+                                alignment: end;
+
+                                for chip[idx] in root.top-right-chips : HorizontalLayout {
+                                    spacing: 9px;
+                                    if idx > 0 : Text {
+                                        text: "·";
+                                        font-size: 11.5px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: chip.text;
+                                        font-size: 11.5px;
+                                        color: chip.tone == "error" ? Theme.error : (chip.tone == "warning" ? Theme.warning : Theme.text-muted);
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Inner White / Elevated Composer Input Card
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.bg-composer;
+                    border-width: 1px;
+                    border-color: editor.has-focus ? Theme.border-strong : Theme.border-subtle;
+                    vertical-stretch: 0;
+
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        padding-top: 10px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+
+                        // Attachments row
+                        if attachments.length > 0 : HorizontalLayout {
+                            height: 24px;
+                            vertical-stretch: 0;
+                            spacing: 6px;
+                            alignment: start;
+                            for att in attachments : Rectangle {
+                                height: 24px;
+                                border-radius: 6px;
+                                background: Theme.bg-surface;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 3px;
+                                    spacing: 4px;
+                                    Text {
+                                        text: att.name;
+                                        font-size: 11.5px;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            size: 18px;
+                                            icon-size: 11px;
+                                            icon: @image-url("../../assets/icons/x.svg");
+                                            tooltip: "Remove attachment";
+                                            clicked => { root.remove-attachment(att.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Seamless themed multi-line editor
+                        Rectangle {
+                            height: 50px;
+                            vertical-stretch: 0;
+                            background: transparent;
+                            clip: true;
+
+                            if root.text == "" : Text {
+                                x: 2px;
+                                y: 2px;
+                                width: parent.width - 4px;
+                                text: is-streaming
+                                    ? "Send a steering instruction (Enter) or follow-up (Alt+Enter)…"
+                                    : "Ask anything, / for commands, ! for shell…";
+                                font-size: Theme.text-base;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+
+                            editor := TextInput {
+                                x: 2px;
+                                y: 2px;
+                                width: parent.width - 4px;
+                                height: parent.height - 4px;
+                                font-size: Theme.text-base;
+                                color: Theme.text-primary;
+                                selection-background-color: Theme.bg-surface-active;
+                                selection-foreground-color: Theme.text-primary;
+                                single-line: false;
+                                wrap: word-wrap;
+                                text <=> root.text;
+                                edited => { root.text-changed(self.text); }
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Return && !ev.modifiers.shift) {
+                                        if (ev.modifiers.alt && root.is-streaming) {
+                                            root.send-prompt("followUp");
+                                            return accept;
+                                        }
+                                        if (root.is-streaming) {
+                                            root.send-prompt("steer");
+                                        } else {
+                                            root.send-prompt("default");
+                                        }
+                                        return accept;
+                                    }
+                                    if (ev.text == Key.Escape && root.is-streaming) {
+                                        root.abort-run();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+
+                        // Bottom 30px Ghost Toolbar
+                        HorizontalLayout {
+                            height: 30px;
+                            vertical-stretch: 0;
+                            alignment: space-between;
+                            spacing: 6px;
+
+                            // Left: "+" attach button + Unified "Model · Effort ⌄" trigger
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        size: 28px;
+                                        icon-size: 15px;
+                                        icon: @image-url("../../assets/icons/plus.svg");
+                                        tooltip: "Attach image";
+                                        clicked => { root.attach-image(); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    model-btn := Rectangle {
+                                        height: 28px;
+                                        border-radius: 8px;
+                                        background: (root.model-popover-open || m-ta.has-hover) ? Theme.bg-surface-hover : transparent;
+
+                                        m-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if (self.has-hover) {
+                                                    TooltipHub.enter("Select model & reasoning effort", model-btn.absolute-position.x, model-btn.absolute-position.y, model-btn.width, model-btn.height);
+                                                } else {
+                                                    TooltipHub.leave("Select model & reasoning effort");
+                                                }
+                                            }
+                                            clicked => {
+                                                TooltipHub.hide();
+                                                root.toggle-model-popover();
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 7px;
+                                            spacing: 5px;
+
+                                            Text {
+                                                text: root.model-label;
+                                                font-size: 12.5px;
+                                                font-weight: 500;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                            }
+                                            if root.model-supports-reasoning && root.thinking-display != "" : Text {
+                                                text: root.thinking-display;
+                                                font-size: 12.5px;
+                                                font-weight: 400;
+                                                color: Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    width: 12px;
+                                                    height: 12px;
+                                                    source: @image-url("../../assets/icons/chevron-down.svg");
+                                                    colorize: Theme.text-muted;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Right: Context Ring Button + Stop (when streaming) + Circular Send Button
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+
+                                if root.has-session : VerticalLayout {
+                                    alignment: center;
+                                    ctx-btn := Rectangle {
+                                        property <bool> ctx-highlighted: root.context-popover-open || ctx-ta.has-hover;
+                                        width: 28px;
+                                        height: 28px;
+                                        border-radius: 14px;
+                                        background: ctx-highlighted ? Theme.ring-halo : transparent;
+                                        accessible-role: button;
+                                        accessible-label: "Context window and usage";
+
+                                        RingProgress {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            size: 16px;
+                                            stroke-width: 1.9px;
+                                            value: root.context-percent;
+                                            ring-color: root.context-tone == "error"
+                                                ? Theme.error
+                                                : (root.context-tone == "warning"
+                                                    ? Theme.warning
+                                                    : (ctx-btn.ctx-highlighted ? Theme.text-primary : Theme.chart-2));
+                                            track-color: ctx-btn.ctx-highlighted ? Theme.ring-track-hover : Theme.ring-track-idle;
+                                        }
+
+                                        ctx-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if (self.has-hover) {
+                                                    TooltipHub.enter("Context window & usage", ctx-btn.absolute-position.x, ctx-btn.absolute-position.y, ctx-btn.width, ctx-btn.height);
+                                                } else {
+                                                    TooltipHub.leave("Context window & usage");
+                                                }
+                                            }
+                                            clicked => {
+                                                TooltipHub.hide();
+                                                root.toggle-context-popover();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.is-streaming : VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        label: "Stop";
+                                        has-icon: true;
+                                        icon: @image-url("../../assets/icons/square.svg");
+                                        danger: true;
+                                        btn-height: 28px;
+                                        pad-h: 10px;
+                                        icon-size: 11px;
+                                        font-size: 12px;
+                                        clicked => { root.abort-run(); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    send-btn := Rectangle {
+                                        property <bool> can-send: root.text != "" || root.attachments.length > 0;
+                                        width: 30px;
+                                        height: 30px;
+                                        border-radius: 15px;
+                                        background: can-send
+                                            ? (send-ta.has-hover ? Theme.accent-hover : Theme.accent-solid)
+                                            : Theme.send-disabled-bg;
+
+                                        Image {
+                                            width: 15px;
+                                            height: 15px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            source: @image-url("../../assets/icons/arrow-up.svg");
+                                            colorize: send-btn.can-send ? Theme.accent-fg : Theme.send-disabled-fg;
+                                            image-fit: contain;
+                                        }
+
+                                        send-ta := TouchArea {
+                                            property <string> send-tip: root.is-streaming ? "Send steering instruction (Enter)" : "Send message (Enter)";
+                                            enabled: send-btn.can-send;
+                                            mouse-cursor: send-btn.can-send ? pointer : default;
+                                            changed has-hover => {
+                                                if (self.has-hover) {
+                                                    TooltipHub.enter(self.send-tip, send-btn.absolute-position.x, send-btn.absolute-position.y, send-btn.width, send-btn.height);
+                                                } else {
+                                                    TooltipHub.leave(self.send-tip);
+                                                }
+                                            }
+                                            clicked => {
+                                                TooltipHub.hide();
+                                                root.send-prompt(root.is-streaming ? "steer" : "default");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Extension Widgets (below editor)
+        for w in widgets-below : Rectangle {
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-surface;
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 9px;
+                Text {
+                    text: w.text;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+}

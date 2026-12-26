@@ -1,0 +1,48 @@
+# 界面架构、渲染后端与 Slint 约定
+
+本文记录 `pi-desktop` 的 Slint 编译配置、渲染后端选择、字体补丁协作、窗口与路由结构、对话排版及浮层弹窗规范。
+模块分工与硬红线见 [AGENTS.md](../AGENTS.md)。以下 UI 路径均相对 [ui/](../ui/)。
+
+## 1. 编译、渲染后端与离屏预览
+
+- [build.rs](../build.rs) 以 Fluent 风格与 Slint 1.19 语法编译 [app.slint](../ui/app.slint)。
+- [Cargo.toml](../Cargo.toml) 默认启用 `skia` 特性（`default = ["skia"]`），同时保留软件渲染器用于离屏预览。
+- 在 Linux 且未设置 `SLINT_BACKEND` 时，[main.rs](../src/main.rs) 在创建窗口前显式选择 `skia-opengl`：保留 Skia 亚像素文本渲染与 Wayland 分数缩放清晰度，同时避免默认 `wgpu`/Vulkan 表面在退出时的驱动销毁卡顿。如需切换对比，可通过 `SLINT_BACKEND` 覆盖（例如 `winit-skia-vulkan`、`winit-skia-software`）。
+- 离屏预览通过 `--render-preview <输出目录>` 使用 `MinimalSoftwareWindow` 渲染主要页面、弹出层、模态弹窗、Tooltip、对齐检查与长单行折行回归帧，产物写入临时目录（建议 `/tmp/pi-desktop-preview/`）。
+- 离线构建 Release 时，若 `skia-bindings` 缺少目标目录缓存，可通过 `SKIA_BINARIES_URL="file://<预编译包路径>"` 复用本地已缓存压缩包。
+
+## 2. 字体与本地补丁协作
+
+- [theme.slint](../ui/theme.slint) 定义 `Theme.font-mono: "monospace"`，避免因硬编码未安装的具名等宽字体导致回退到无衬线字体。
+- [patches/i-slint-core](../patches/README.md) 在 `sharedparley/shaping.rs` 中将 `"monospace"` / `"sans-serif"` / `"serif"` 映射为对应 `GenericFamily`，并在 `draw.rs` 中合并连续 `Style::Code` `GlyphRun`，确保代码块、工具调用输入输出与行内代码均以系统原生等宽字体清晰呈现且 CJK 正常回退。
+
+## 3. 窗口、路由与视觉体系
+
+- 主窗口启用 `no-frame: true` 与 `resize-border-width: 6px`，使用中性单色 Antigravity 风格 `Theme` 令牌（`system` / `light` / `dark`），并同步 `Palette.color-scheme` 以保证内置控件在深色模式下配色一致。
+- [titlebar.slint](../ui/components/titlebar.slint) 左侧与侧边栏无缝衔接，展示单色 Pi 图标、侧栏折叠按钮与搜索切换按钮；中部展示项目切换胶囊/面包屑与标题；右侧仅保留最小化、最大化/还原、关闭三个窗口管理按钮。
+- `active-page` 四页路由：`0` 对话页（默认）、`1` 统计页（`AnalyticsView`）、`2` 全局设置页（`SettingsView`）、`3` 独立项目设置页（`ProjectSettingsView`，由侧栏项目项齿轮按钮进入）。
+- 标题栏与输入框顶部信息条内的定高芯片与文本均通过 `VerticalLayout { alignment: center; }` 垂直居中对齐。
+
+## 4. 对话流排版与渐进加载
+
+- **轮次结构**：[ui_bridge.rs](../src/ui_bridge.rs) 将一轮对话整合为交替的 `work`（相邻正文输出之间的思考与连续工具调用）、`message`（正文 Markdown）与 `error` 段，仅在整轮末尾展示一次操作栏与统计（模型、总 Token、相对时间）。
+- **缩进与回退**：`Worked for …` 展开后，思考摘要与合并工具行相对正文缩进一级（`16px`），展开合并工具后的单条 `ToolCallRow` 再缩进一级（相对正文 `32px`）；正文始终位于主列。思考内容按“思考总结 → 截断思考全文（可手动展开）→ 思考中占位”三级回退。
+- **滚动与折行约束**：[message_list.slint](../ui/components/message_list.slint) 的 `ScrollView` 必须同时显式绑定：
+  - `content-width: scroll.visible-width;`
+  - `content-height: Math.max(scroll.visible-height, msg-col.preferred-height);`
+  并用显式定位与裁剪的容器将 `msg-col` 宽度锁定为与下方 `Composer` 一致。`CodeCard`、`ToolCallRow` 展开区、`MarkdownBlockView`、`WorkSegmentView` 及消息文本统一设置 `min-width: 0px`，避免超长无空格 JSON 或路径撑宽列宽引发右移，同时确保垂直滚动始终生效。
+- **尾窗口渐进加载**：[state.rs](../src/state.rs) 定义 `INITIAL_VISIBLE_TURNS` 与 `LOAD_OLDER_BATCH_TURNS`。打开或切换会话时仅解析并渲染末尾可见轮次，通过 `16ms` 定时器在布局稳定后滚动到底部；接近顶部滚动或点击 `Load earlier messages` 按钮时向上加载更早批次，并通过 `content-height` 增量补偿保持视口不跳动。
+
+## 5. 控件、浮层与弹窗规范
+
+- **防闪烁悬停行**：[sidebar.slint](../ui/components/sidebar.slint) 中包含操作按钮的项目行与会话行统一由单个父 `TouchArea` 包裹整行及子 `IconButton`，避免鼠标移入右侧按钮时触发行悬停状态反复切换。
+- **全局悬浮提示**：[theme.slint](../ui/theme.slint) 中的 `TooltipHub`（由 [app.slint](../ui/app.slint) 重新导出）配合延迟 `Timer` 驱动顶层 [TooltipOverlay](../ui/components/common.slint)。提示框本身不挂载 `TouchArea`，确保不遮挡点击、不被 `ScrollView` 裁剪。
+- **动态锚定浮层**（[popovers.slint](../ui/components/popovers.slint)）：
+  - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；底部仅保留 `Manage Models`。
+  - `SettingsModelPopover`：复用对话模型选择器的搜索、刷新与 `Provider -> Model` 折叠手风琴样式，用于全局与项目设置的 `Default Model` 选择。
+  - `ContextUsagePopover`：锚定上下文环形进度按钮，展示窗口占用分段条、缓存命中、当前会话/今日费用与扩展状态。
+  - `ProjectPickerPopover` / `WorkspaceSortPopover`：分别用于未发送草稿的项目切换与侧栏工作区排序。
+- **模态弹窗与设置自动保存**：
+  - [modals.slint](../ui/components/modals.slint) 中的 `ExtensionDialogModal` 与 `TextInputModal` 使用 `height: body.preferred-height` 与 `alignment: start` 防止出现空白拉伸。
+  - `Providers & Models` 的添加/配置模型表单采用居中的 `ModelConfigModal`（固定头尾、中间可滚动），保存成功后自动关闭。
+  - 设置页开关、下拉选项与 `FlatInput::committed`（按 Enter 或有修改失焦时触发）静默自动保存，无需重复放置 `Save & Apply` 按钮；多字段创建与原始 JSON（`mcp.json`）表单保留显式保存按钮。

@@ -1,0 +1,266 @@
+export struct SessionListItem {
+    key: string,
+    path: string,
+    cwd: string,
+    title: string,
+    time-label: string,
+    is-active: bool,
+    is-streaming: bool,
+    has-dialog: bool,
+    is-ephemeral: bool,
+}
+
+export struct ProjectGroupItem {
+    cwd: string,
+    name: string,
+    branch: string,
+    expanded: bool,
+    session-count: int,
+    sessions: [SessionListItem],
+}
+
+export struct ProjectPickerOption {
+    cwd: string,
+    name: string,
+    branch: string,
+    is-selected: bool,
+}
+
+export struct MarkdownListRow {
+    depth: int,
+    marker: string,
+    task-state: int, // 0=none, 1=unchecked, 2=checked
+    styled: styled-text,
+}
+
+export struct TableRowItem {
+    cells: [string],
+    is-header: bool,
+}
+
+export struct MarkdownBlockItem {
+    kind: string, // "paragraph" | "heading" | "code" | "quote" | "list" | "table" | "rule"
+    level: int,
+    styled: styled-text,
+    plain: string,
+    lang: string,
+    code: string,
+    table-text: string,
+    table-rows: [TableRowItem],
+    list-items: [MarkdownListRow],
+}
+
+export struct ToolCallViewItem {
+    id: string,
+    name: string,
+    args-summary: string,
+    args-json: string,
+    output: string,
+    duration-label: string,
+    is-running: bool,
+    is-error: bool,
+    expanded: bool,
+}
+
+export struct WorkEntryItem {
+    id: string,
+    kind: string, // "thinking" | "tools"
+    thinking-preview: string,
+    thinking-full: string,
+    thinking-can-expand: bool,
+    thinking-expanded: bool,
+    tools-summary: string,
+    tools-expanded: bool,
+    tool-calls: [ToolCallViewItem],
+}
+
+export struct TurnSegmentItem {
+    id: string,
+    kind: string, // "work" | "message" | "error"
+    work-summary: string,
+    work-expanded: bool,
+    work-is-live: bool,
+    work-entries: [WorkEntryItem],
+    blocks: [MarkdownBlockItem],
+    error-message: string,
+}
+
+export struct ChatTurnItem {
+    id: string,
+    kind: string, // "turn" | "standalone"
+    user-text: string,
+    user-image-count: int,
+    user-entry-id: string,
+    segments: [TurnSegmentItem],
+    turn-copy-text: string,
+    turn-meta: string,
+    is-streaming: bool,
+    standalone-role: string,
+    standalone-title: string,
+    standalone-meta: string,
+    standalone-text: string,
+    standalone-is-error: bool,
+}
+
+export struct AttachmentChipItem {
+    id: string,
+    name: string,
+}
+
+export struct CommandSuggestionItem {
+    name: string,
+    description: string,
+    source: string,
+}
+
+export struct ModelOptionItem {
+    row-kind: string, // "provider" | "model"
+    provider: string,
+    provider-label: string,
+    provider-expanded: bool,
+    provider-model-count: int,
+    id: string,
+    name: string,
+    effort-label: string,
+    context-label: string,
+    supports-reasoning: bool,
+    supports-images: bool,
+    is-selected: bool,
+}
+
+export struct ThinkingLevelOptionItem {
+    id: string,
+    label: string,
+    is-active: bool,
+}
+
+export struct ContextPopoverData {
+    has-context: bool,
+    percent-label: string,
+    tokens-summary: string,
+    system-share: float,
+    conv-share: float,
+    system-tokens-label: string,
+    conv-tokens-label: string,
+    free-tokens-label: string,
+    cache-hit-label: string,
+    cache-hit-ratio: float,
+    has-cache-hit: bool,
+    session-tokens-sub: string,
+    session-cost-label: string,
+    today-cost-label: string,
+    speed-tools-sub: string,
+}
+
+export struct StatusChipItem {
+    key: string,
+    text: string,
+    tone: string,
+}
+
+export struct StatusBarModuleItem {
+    key: string,
+    label: string,
+    description: string,
+    enabled: bool,
+}
+
+export struct WidgetCardItem {
+    key: string,
+    text: string,
+    placement: string,
+}
+
+export struct DailyMetricBar {
+    day-short: string,
+    label: string,
+    value-label: string,
+    ratio: float,
+}
+
+export struct BreakdownRowItem {
+    title: string,
+    subtitle: string,
+    metric-primary: string,
+    metric-secondary: string,
+    ratio: float,
+}
+
+export struct StatusKvItem {
+    key: string,
+    value: string,
+    tone: string,
+    has-percent: bool,
+    percent: float,
+}
+
+export struct SettingToggleItem {
+    key: string,
+    label: string,
+    description: string,
+    enabled: bool,
+}
+
+export struct StringEntryItem {
+    value: string,
+}
+
+export struct CatalogProviderItem {
+    id: string,
+    name: string,
+    is-custom: bool,
+    auth-status: string,
+    enabled-count: int,
+    total-count: int,
+    is-selected: bool,
+}
+
+export struct CatalogModelItem {
+    provider: string,
+    id: string,
+    name: string,
+    context-label: string,
+    max-tokens-label: string,
+    reasoning: bool,
+    supports-images: bool,
+    is-custom: bool,
+    is-available: bool,
+    is-enabled: bool,
+    has-override: bool,
+    default-effort: string,
+    is-editing: bool,
+}
+
+export struct EffortMapRow {
+    level: string,
+    label: string,
+    mode: string, // "default" | "hidden" | "custom"
+    custom-value: string,
+}
+
+export struct ExtensionDialogState {
+    visible: bool,
+    session-key: string,
+    id: string,
+    method: string,
+    title: string,
+    message: string,
+    placeholder: string,
+    prefill: string,
+    options: [string],
+    selected-idx: int,
+}
+
+export struct TreeNodeItem {
+    entry-id: string,
+    label: string,
+    role: string,
+    depth: int,
+    is-leaf: bool,
+}
+
+export struct ToastItem {
+    id: string,
+    message: string,
+    kind: string,
+}

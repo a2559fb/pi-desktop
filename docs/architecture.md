@@ -1,0 +1,100 @@
+# 架构、桥接协议与数据约定
+
+本文记录 `pi-desktop` 的进程拓扑、伴生桥接协议、配置作用域、动态模型同步、独立对话生命周期与环境变量约定。
+模块分工与硬红线见 [AGENTS.md](../AGENTS.md)，错误与安全边界见 [errors.md](errors.md)。
+
+## 1. 进程拓扑与会话池
+
+[SessionPool](../src/session_pool.rs) 维护两类真实 `pi --mode rpc` 子进程：
+
+- **控制进程（`__control__`）**：以 `--no-session` 启动，负责会话列表索引、用量统计聚合、全局/项目配置读写、会话删除与项目信任更新，并在无可用空闲会话 worker 时回退提供模型目录查询。
+- **会话进程（Session Worker）**：按需启动并按会话键（`ephemeral:<uuid>` 或规范化 `.jsonl` 路径）保活，使切换项目与对话时后台流式输出不中断。超过 `maxIdleWorkers` 时按 LRU 策略淘汰空闲且无待处理扩展弹窗的进程。
+- **键重映射与退出**：新建草稿收到首条回复并落盘后，`rekey_worker` 将 `ephemeral:` 键原子迁移至实际 `.jsonl` 会话路径。退出时 `shutdown_all()` 并发关闭所有会话 worker 与控制进程；[RpcWorker::shutdown](../src/rpc_client.rs) 关闭 stdin 后最多等待 `300ms`，超时则强制终止。
+
+## 2. 伴生桥接扩展（`pi-desktop-bridge`）
+
+[index.ts](../extensions/pi-desktop-bridge/src/index.ts) 在未设置 `PI_DESKTOP_BRIDGE=1` 时立即返回，确保不影响用户日常 CLI 使用。激活后通过 `setStatus` 状态键承载内部结构化通道（见 [protocol.ts](../extensions/pi-desktop-bridge/src/protocol.ts)）：
+
+- `__pi_desktop__.resp`：`/desktop:<cmd> <reqId> [json]` 请求的响应封包（`{ reqId, ok, data | error }`）。
+- `__pi_desktop__.telemetry`：实时遥测快照（分支、吞吐、缓存命中率、活跃工具、系统提示词估算、上下文占用与 `modelsSignature`）。
+- `__pi_desktop__.event`：预留桥接事件键。
+
+内部命令在前端补全菜单中经 `filter_user_commands` 隐藏（过滤 `desktop:` 前缀）。当前注册的桥接命令：
+
+| 命令 | 职责 |
+| --- | --- |
+| `desktop:ping` | 健康检查与初始遥测快照 |
+| `desktop:sessions` | 扫描并汇总全部项目与独立对话会话及分支 |
+| `desktop:delete-session` | 删除指定会话文件（优先系统回收站） |
+| `desktop:navigate-tree` | 会话树跳转与摘要导航 |
+| `desktop:analytics` | 按时间范围与可选工作区聚合本地会话用量 |
+| `desktop:config-get` | 读取全局、项目、模型、MCP、桌面配置与项目信任状态 |
+| `desktop:config-set` | 原子合并写入目标配置并保留未知字段 |
+| `desktop:reload` | 重载当前会话运行时并返回新遥测 |
+| `desktop:set-tools` | 更新当前会话活跃工具集合 |
+| `desktop:set-trust` | 更新指定目录的项目信任决策 |
+| `desktop:models-catalog` | 汇总注册表模型、自定义配置、启用状态与脱敏凭据状态 |
+| `desktop:models-mutate` | 执行 Provider/Model 增删改、元数据覆盖与启用切换 |
+
+RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）分割 JSONL 帧，保留文本中的 `U+2028`/`U+2029` 字符，防止破坏合法 JSON。
+
+## 3. 桌面端拦截的内置斜杠命令
+
+以下斜杠命令由 [ui_bridge.rs](../src/ui_bridge.rs) 在发送前拦截并转为对应 RPC 或桌面动作，不作为普通提示词送入模型：
+
+- `/new`：在当前工作区新建对话
+- `/compact`：压缩当前会话上下文
+- `/tree`：打开会话树与分叉弹窗
+- `/clone`：克隆当前分支为新会话
+- `/export`：导出当前会话 HTML
+- `/reload`：调用 `desktop:reload` 并重新执行 `handshake`
+- `/name <标题>`：调用 `set_session_name` 重命名当前会话
+
+## 4. 持久化与配置作用域
+
+[config.ts](../extensions/pi-desktop-bridge/src/config.ts) 统一通过原子写入与递归合并保留未知键：
+
+| 配置目标 | 路径 | 职责 |
+| --- | --- | --- |
+| `globalSettings` | `~/.pi/agent/settings.json` | 默认模型、思考强度、工具、重试、压缩、扩展与 `enabledModels` / `modelThinkingLevels` |
+| `models` | `~/.pi/agent/models.json` | 自定义 Provider/Model 与内置模型覆盖（`modelOverrides`） |
+| `globalMcp` | `~/.pi/agent/mcp.json` | 全局 MCP 服务器定义 |
+| `desktop` | `~/.pi/agent/pi-desktop.json` | 主题、字号缩放、空闲进程上限、固定项目、自定义 `pi` 路径与 `statusBar` |
+| `projectSettings` | `<cwd>/.pi/settings.json` | 项目级模型、交互、压缩、重试、传输与扩展覆盖 |
+| `projectMcp` | `<cwd>/.pi/mcp.json` | 项目级 MCP 服务器定义 |
+
+项目信任状态由 `ProjectTrustStore` 管理。桌面端不读写 `footer.json`，状态条完全由内置遥测与 Pi RPC 统计驱动。
+
+## 5. 独立对话与项目工作流
+
+- 未选择项目时新建的对话保存在 `~/.pi/agent/pi-desktop-conversations/` 下，侧栏将其归入独立的 `Conversations` 区域，与 `Projects` 区分。
+- 新建草稿在发送首条消息前不出现在侧栏列表中；放弃未发送草稿时清理对应会话与进程。
+- 发送首条消息前，用户可经标题栏或输入框顶部胶囊在独立对话与已有项目间切换，或手动选择文件夹新增项目。
+- 目录选择（[platform.rs](../src/platform.rs)）返回三态 `FolderPickResult`（`Selected` / `Cancelled` / `Unavailable`）：用户取消时不重复拉起对话框，也不回退弹窗；仅当系统文件选择器不可用时回退文本输入弹窗。
+
+## 6. 动态模型目录与扩展白名单同步
+
+部分扩展会在加载时先注册静态全量模型，随后异步更新 `modelRegistry`（例如应用账号白名单）。为保持实时一致且不针对特定扩展硬编码，采用以下机制：
+
+1. **实时来源分层**：Pi `modelRegistry` 的可用模型集合作为动态来源，`settings.json` 的 `enabledModels` 作为用户侧叠加过滤层。
+2. **`modelsSignature` 摘要检测**：桥接层（[telemetry.ts](../extensions/pi-desktop-bridge/src/telemetry.ts)）与前端（[ui_bridge.rs](../src/ui_bridge.rs)）使用相同算法计算排序后 `provider/id` 列表的 FNV-1a 摘要（`<count>:<hex>`）；`handshake`、重载及每次模型更新时预置签名，`session_start` 后延迟触发一次非阻塞复检发射。签名变化即在后台拉取最新 `get_available_models`（若位于设置页则同步刷新目录）。
+3. **打开选择器即时复验**：`OpenModelPicker` 与 `OpenSettingsModelPicker` 采用 stale-while-revalidate，先使用缓存立即弹出，同时后台刷新并就地更新打开中的列表。
+4. **优先活跃会话查询目录**：`SessionPool::fetch_models_catalog_for` 优先向活跃且空闲的会话 worker 请求 `desktop:models-catalog`，仅在不可用时回退 `__control__`。
+
+## 7. 遥测、统计缓存与状态条
+
+- [TelemetryTracker](../extensions/pi-desktop-bridge/src/telemetry.ts) 追踪流式吞吐（tok/s）、缓存命中率、工具总数、Git 分支、系统提示词估算与上下文占用，按节流周期推送至前端。
+- 用量统计页在后台按 `(range, cwd)` 缓存聚合结果（`Today` / `7D` / `30D` / `All`），切换范围时立即展示加载态或命中缓存，避免阻塞 UI。
+- [status_bar.rs](../src/status_bar.rs) 根据 `StatusBarConfig` 将遥测与 RPC 统计组织为输入框顶部信息条左右芯片组与上下文弹出面板数据；各开关与样式变更即时持久化至 `pi-desktop.json`。
+
+## 8. 环境变量
+
+| 变量 | 用途 |
+| --- | --- |
+| `PI_BIN` | 覆盖默认 `pi` 可执行文件路径 |
+| `PI_DESKTOP_BRIDGE` | 设为 `1` 时激活 `pi-desktop-bridge` 扩展 |
+| `PI_DESKTOP_BRIDGE_PATH` | 显式指定桥接扩展入口文件 `index.ts` 路径 |
+| `PI_CODING_AGENT_DIR` | Pi 配置目录（测试隔离必设） |
+| `PI_CODING_AGENT_SESSION_DIR` | 覆盖默认会话目录扫描路径 |
+| `SLINT_BACKEND` | 覆盖 Slint 渲染后端（如 `winit-skia-vulkan`、`winit-skia-software`） |
+| `XDG_CURRENT_DESKTOP` | Linux 下识别桌面环境以优先选择 `kdialog` 或 `zenity` |

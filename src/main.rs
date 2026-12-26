@@ -1,0 +1,1132 @@
+use std::path::Path;
+use std::rc::Rc;
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+mod ui_bridge;
+
+slint::include_modules!();
+
+fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--render-preview")
+        && let Some(out_dir) = args.get(pos + 1)
+    {
+        return render_preview_images(Path::new(out_dir));
+    }
+
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .init();
+
+    // Prefer Skia's OpenGL/EGL surface on Linux to avoid slow Vulkan/wgpu driver teardown on exit
+    // while keeping identical Skia subpixel text rendering & fractional-DPI crispness.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        let _ = slint::BackendSelector::new()
+            .renderer_name("skia-opengl".into())
+            .select();
+    }
+
+    let ui = MainWindow::new()?;
+    let cmd_tx = ui_bridge::start_controller(&ui);
+
+    // Wire custom frameless window controls
+    {
+        let w = ui.as_weak();
+        ui.on_window_minimize(move || {
+            if let Some(u) = w.upgrade() {
+                u.window().set_minimized(true);
+            }
+        });
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_window_toggle_maximize(move || {
+            if let Some(u) = w.upgrade() {
+                let next = !u.get_window_maximized();
+                u.window().set_maximized(next);
+                u.set_window_maximized(next);
+            }
+        });
+    }
+    {
+        let w = ui.as_weak();
+        let tx = cmd_tx.clone();
+        ui.on_window_close(move || {
+            let _ = tx.send(ui_bridge::UiCommand::Shutdown);
+            if let Some(u) = w.upgrade() {
+                let _ = u.window().hide();
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        ui.window().on_close_requested(move || {
+            let _ = tx.send(ui_bridge::UiCommand::Shutdown);
+            let _ = slint::quit_event_loop();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    ui.run()
+}
+
+struct SoftwarePreviewPlatform {
+    window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+}
+
+impl slint::platform::Platform for SoftwarePreviewPlatform {
+    fn create_window_adapter(
+        &self,
+    ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+}
+
+fn render_frame_ppm(
+    window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+    width: usize,
+    height: usize,
+    out_path: &Path,
+) -> std::io::Result<()> {
+    let mut buffer = vec![slint::Rgb8Pixel { r: 255, g: 255, b: 255 }; width * height];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width);
+    });
+    let mut ppm = Vec::with_capacity(32 + buffer.len() * 3);
+    ppm.extend_from_slice(format!("P6\n{width} {height}\n255\n").as_bytes());
+    for px in buffer {
+        ppm.push(px.r);
+        ppm.push(px.g);
+        ppm.push(px.b);
+    }
+    std::fs::write(out_path, ppm)
+}
+
+fn populate_preview_data(ui: &MainWindow) {
+    let sessions_a = vec![
+        SessionListItem {
+            key: "s1".into(),
+            path: "/tmp/s1.jsonl".into(),
+            cwd: "/home/dev/taskgraph".into(),
+            title: "Refactor M14 schema runner".into(),
+            time_label: "now".into(),
+            is_active: true,
+            is_streaming: false,
+            has_dialog: false,
+            is_ephemeral: false,
+        },
+        SessionListItem {
+            key: "s2".into(),
+            path: "/tmp/s2.jsonl".into(),
+            cwd: "/home/dev/taskgraph".into(),
+            title: "Fix retry timeout handling".into(),
+            time_label: "2h".into(),
+            is_active: false,
+            is_streaming: true,
+            has_dialog: false,
+            is_ephemeral: false,
+        },
+    ];
+    let sessions_b = vec![
+        SessionListItem {
+            key: "s3".into(),
+            path: "/tmp/s3.jsonl".into(),
+            cwd: "/home/dev/pi-desktop".into(),
+            title: "Design custom frameless titlebar".into(),
+            time_label: "14m".into(),
+            is_active: false,
+            is_streaming: false,
+            has_dialog: false,
+            is_ephemeral: false,
+        },
+        SessionListItem {
+            key: "s4".into(),
+            path: "/tmp/s4.jsonl".into(),
+            cwd: "/home/dev/pi-desktop".into(),
+            title: "Switch status bar to bridge telemetry".into(),
+            time_label: "1d".into(),
+            is_active: false,
+            is_streaming: false,
+            has_dialog: false,
+            is_ephemeral: false,
+        },
+    ];
+    let projects = vec![
+        ProjectGroupItem {
+            cwd: "/home/dev/taskgraph".into(),
+            name: "taskgraph".into(),
+            branch: "master".into(),
+            expanded: true,
+            session_count: 2,
+            sessions: ModelRc::from(Rc::new(VecModel::from(sessions_a))),
+        },
+        ProjectGroupItem {
+            cwd: "/home/dev/pi-desktop".into(),
+            name: "pi-desktop".into(),
+            branch: "main".into(),
+            expanded: true,
+            session_count: 2,
+            sessions: ModelRc::from(Rc::new(VecModel::from(sessions_b))),
+        },
+    ];
+    let standalone_conversations = vec![
+        SessionListItem {
+            key: "c1".into(),
+            path: "/tmp/c1.jsonl".into(),
+            cwd: "/tmp/pi-desktop-conversations".into(),
+            title: "Explain Rust pin semantics".into(),
+            time_label: "12m".into(),
+            is_active: false,
+            is_streaming: false,
+            has_dialog: false,
+            is_ephemeral: false,
+        },
+        SessionListItem {
+            key: "c2".into(),
+            path: "/tmp/c2.jsonl".into(),
+            cwd: "/tmp/pi-desktop-conversations".into(),
+            title: "Draft release changelog notes".into(),
+            time_label: "3h".into(),
+            is_active: false,
+            is_streaming: false,
+            has_dialog: false,
+            is_ephemeral: false,
+        },
+    ];
+    ui.set_standalone_conversations(ModelRc::from(Rc::new(VecModel::from(standalone_conversations))));
+    ui.set_projects(ModelRc::from(Rc::new(VecModel::from(projects))));
+    ui.set_active_workers(2);
+    ui.set_has_session(true);
+    ui.set_session_title("Refactor M14 schema runner".into());
+    ui.set_project_name("taskgraph".into());
+    ui.set_project_branch("master".into());
+    ui.set_active_model_label("Kimi K3.1 Pro".into());
+    ui.set_active_thinking_label("high".into());
+    ui.set_active_thinking_display("High".into());
+    ui.set_model_supports_reasoning(true);
+    ui.set_active_tools_count(7);
+
+    let list_rows = vec![
+        MarkdownListRow {
+            depth: 0,
+            marker: "".into(),
+            task_state: 2,
+            styled: slint::StyledText::from_markdown("Format check: **passed**").unwrap(),
+        },
+        MarkdownListRow {
+            depth: 0,
+            marker: "".into(),
+            task_state: 2,
+            styled: slint::StyledText::from_markdown("Clippy zero warnings: **passed**").unwrap(),
+        },
+        MarkdownListRow {
+            depth: 1,
+            marker: "•".into(),
+            task_state: 0,
+            styled: slint::StyledText::from_markdown("Verified `pi-desktop-bridge` schema v2 invariants").unwrap(),
+        },
+        MarkdownListRow {
+            depth: 0,
+            marker: "".into(),
+            task_state: 1,
+            styled: slint::StyledText::from_markdown("Optional benchmark run pending").unwrap(),
+        },
+    ];
+    let table_rows = vec![
+        TableRowItem {
+            cells: ModelRc::from(Rc::new(VecModel::from(vec![
+                "Check".into(),
+                "Status".into(),
+                "Detail".into(),
+            ]))),
+            is_header: true,
+        },
+        TableRowItem {
+            cells: ModelRc::from(Rc::new(VecModel::from(vec![
+                "bridge".into(),
+                "PASS".into(),
+                "5/5 tests".into(),
+            ]))),
+            is_header: false,
+        },
+        TableRowItem {
+            cells: ModelRc::from(Rc::new(VecModel::from(vec![
+                "rust".into(),
+                "PASS".into(),
+                "0 warnings".into(),
+            ]))),
+            is_header: false,
+        },
+    ];
+    let proc1_blocks = vec![MarkdownBlockItem {
+        kind: "paragraph".into(),
+        level: 0,
+        styled: slint::StyledText::from_markdown(
+            "I'll inspect the existing test layout, add schema validation coverage, and run the quality gate.",
+        )
+        .unwrap(),
+        plain: "I'll inspect the existing test layout.".into(),
+        lang: "".into(),
+        code: "".into(),
+        table_text: "".into(),
+        table_rows: ModelRc::default(),
+        list_items: ModelRc::default(),
+    }];
+    let proc2_blocks = vec![MarkdownBlockItem {
+        kind: "paragraph".into(),
+        level: 0,
+        styled: slint::StyledText::from_markdown(
+            "Found the layout mismatch. Running tests and applying the inline code pill fix now.",
+        )
+        .unwrap(),
+        plain: "Found the layout mismatch.".into(),
+        lang: "".into(),
+        code: "".into(),
+        table_text: "".into(),
+        table_rows: ModelRc::default(),
+        list_items: ModelRc::default(),
+    }];
+    let final_blocks = vec![
+        MarkdownBlockItem {
+            kind: "heading".into(),
+            level: 2,
+            styled: slint::StyledText::from_markdown("**验证结果 · `33dc7c1`**").unwrap(),
+            plain: "验证结果 · 33dc7c1".into(),
+            lang: "".into(),
+            code: "".into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::default(),
+        },
+        MarkdownBlockItem {
+            kind: "paragraph".into(),
+            level: 0,
+            styled: slint::StyledText::from_markdown(
+                "已提交并推送至 `main`（提交 `33dc7c1`），使用 `--events` 验证 `Vec<T>` 与 `foo_bar_baz`。",
+            )
+            .unwrap(),
+            plain: "已提交并推送至 main（提交 33dc7c1）".into(),
+            lang: "".into(),
+            code: "".into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::default(),
+        },
+        MarkdownBlockItem {
+            kind: "table".into(),
+            level: 0,
+            styled: slint::StyledText::default(),
+            plain: "".into(),
+            lang: "".into(),
+            code: "".into(),
+            table_text: "".into(),
+            table_rows: ModelRc::from(Rc::new(VecModel::from(table_rows))),
+            list_items: ModelRc::default(),
+        },
+        MarkdownBlockItem {
+            kind: "list".into(),
+            level: 0,
+            styled: slint::StyledText::default(),
+            plain: "".into(),
+            lang: "".into(),
+            code: "".into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::from(Rc::new(VecModel::from(list_rows))),
+        },
+    ];
+    let tools = vec![
+        ToolCallViewItem {
+            id: "t1".into(),
+            name: "bash".into(),
+            args_summary: "./tests/acceptance/run_quality_gate.sh".into(),
+            args_json: "{\n  \"command\": \"./tests/acceptance/run_quality_gate.sh --all\",\n  \"timeout_ms\": 120000\n}".into(),
+            output: "PASS crates/tg-cli/tests/run_events.rs (5/5)\n0 warnings | 0x33dc7c1 | iiilll111 OOO000".into(),
+            duration_label: "1.4s".into(),
+            is_running: false,
+            is_error: false,
+            expanded: true,
+        },
+        ToolCallViewItem {
+            id: "t2".into(),
+            name: "read".into(),
+            args_summary: "crates/tg-cli/tests/run_events.rs".into(),
+            args_json: "{}".into(),
+            output: "".into(),
+            duration_label: "18ms".into(),
+            is_running: false,
+            is_error: false,
+            expanded: false,
+        },
+        ToolCallViewItem {
+            id: "t3".into(),
+            name: "bash".into(),
+            args_summary: "cargo clippy --all-targets".into(),
+            args_json: "{}".into(),
+            output: "0 warnings".into(),
+            duration_label: "2.1s".into(),
+            is_running: false,
+            is_error: false,
+            expanded: false,
+        },
+    ];
+    let expanded_work_entries = vec![
+        WorkEntryItem {
+            id: "th-1".into(),
+            kind: "thinking".into(),
+            thinking_preview: "Checking integration test layout and schema v2 invariants…".into(),
+            thinking_full: "Checking existing integration test layout and verifying schema v2 invariants before running the quality gate.".into(),
+            thinking_can_expand: true,
+            thinking_expanded: false,
+            tools_summary: "".into(),
+            tools_expanded: false,
+            tool_calls: ModelRc::default(),
+        },
+        WorkEntryItem {
+            id: "tools-2".into(),
+            kind: "tools".into(),
+            thinking_preview: "".into(),
+            thinking_full: "".into(),
+            thinking_can_expand: false,
+            thinking_expanded: false,
+            tools_summary: "Ran 2 commands, read 1 file".into(),
+            tools_expanded: true,
+            tool_calls: ModelRc::from(Rc::new(VecModel::from(tools))),
+        },
+    ];
+    let segments = vec![
+        TurnSegmentItem {
+            id: "msg-1".into(),
+            kind: "message".into(),
+            work_summary: "".into(),
+            work_expanded: false,
+            work_is_live: false,
+            work_entries: ModelRc::default(),
+            blocks: ModelRc::from(Rc::new(VecModel::from(proc1_blocks))),
+            error_message: "".into(),
+        },
+        TurnSegmentItem {
+            id: "work-1".into(),
+            kind: "work".into(),
+            work_summary: "Worked for 24s".into(),
+            work_expanded: false,
+            work_is_live: false,
+            work_entries: ModelRc::default(),
+            blocks: ModelRc::default(),
+            error_message: "".into(),
+        },
+        TurnSegmentItem {
+            id: "msg-2".into(),
+            kind: "message".into(),
+            work_summary: "".into(),
+            work_expanded: false,
+            work_is_live: false,
+            work_entries: ModelRc::default(),
+            blocks: ModelRc::from(Rc::new(VecModel::from(proc2_blocks))),
+            error_message: "".into(),
+        },
+        TurnSegmentItem {
+            id: "work-2".into(),
+            kind: "work".into(),
+            work_summary: "Worked for 1m 12s".into(),
+            work_expanded: true,
+            work_is_live: false,
+            work_entries: ModelRc::from(Rc::new(VecModel::from(expanded_work_entries))),
+            blocks: ModelRc::default(),
+            error_message: "".into(),
+        },
+        TurnSegmentItem {
+            id: "msg-final".into(),
+            kind: "message".into(),
+            work_summary: "".into(),
+            work_expanded: false,
+            work_is_live: false,
+            work_entries: ModelRc::default(),
+            blocks: ModelRc::from(Rc::new(VecModel::from(final_blocks))),
+            error_message: "".into(),
+        },
+    ];
+    let turns = vec![ChatTurnItem {
+        id: "turn-1".into(),
+        kind: "turn".into(),
+        user_text: "Please implement the M14 schema validation tests and run the quality gate.".into(),
+        user_image_count: 0,
+        user_entry_id: "u1".into(),
+        segments: ModelRc::from(Rc::new(VecModel::from(segments))),
+        turn_copy_text: "已提交并推送至 main（提交 33dc7c1）".into(),
+        turn_meta: "Kimi-K3.1-Pro · 184k tok · 5m ago".into(),
+        is_streaming: false,
+        standalone_role: "".into(),
+        standalone_title: "".into(),
+        standalone_meta: "".into(),
+        standalone_text: "".into(),
+        standalone_is_error: false,
+    }];
+    ui.set_turns(ModelRc::from(Rc::new(VecModel::from(turns))));
+
+    ui.set_status_left_chips(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusChipItem { key: "project".into(), text: "taskgraph".into(), tone: "default".into() },
+        StatusChipItem { key: "branch".into(), text: "master".into(), tone: "accent".into() },
+        StatusChipItem { key: "tools".into(), text: "7 tools (12 calls)".into(), tone: "muted".into() },
+    ]))));
+    ui.set_status_right_chips(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusChipItem { key: "tps".into(), text: "64.2 tok/s".into(), tone: "muted".into() },
+        StatusChipItem { key: "cacheHit".into(), text: "CH 97%".into(), tone: "success".into() },
+        StatusChipItem { key: "costToday".into(), text: "Today $0.42".into(), tone: "default".into() },
+    ]))));
+    ui.set_status_has_context(true);
+    ui.set_status_context_percent(0.68);
+    ui.set_status_context_tone("muted".into());
+    ui.set_context_popover(ContextPopoverData {
+        has_context: true,
+        percent_label: "68% used".into(),
+        tokens_summary: "348.2K of 512K tokens".into(),
+        system_share: 0.09,
+        conv_share: 0.59,
+        system_tokens_label: "22.1K".into(),
+        conv_tokens_label: "326.1K".into(),
+        free_tokens_label: "163.8K".into(),
+        has_cache_hit: true,
+        cache_hit_label: "96%".into(),
+        cache_hit_ratio: 0.96,
+        session_tokens_sub: "In 12.4K · Out 3.2K · CacheR 312K".into(),
+        session_cost_label: "$0.185".into(),
+        today_cost_label: "Today $0.42".into(),
+        speed_tools_sub: "64.2 tok/s · 12 tool calls".into(),
+    });
+    ui.set_live_statuses(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusKvItem { key: "quota · 5h".into(), value: "67% left".into(), tone: "success".into(), has_percent: true, percent: 0.67 },
+        StatusKvItem { key: "quota · weekly".into(), value: "64% left".into(), tone: "success".into(), has_percent: true, percent: 0.64 },
+    ]))));
+    ui.set_model_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ModelOptionItem {
+            row_kind: "provider".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 4,
+            id: "".into(),
+            name: "".into(),
+            effort_label: "".into(),
+            context_label: "".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "qwen3.8-bf16-256k".into(),
+            name: "qwen3.8-bf16-256k".into(),
+            effort_label: "".into(),
+            context_label: "256k".into(),
+            supports_reasoning: true,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "deepseek-v4.1-flash".into(),
+            name: "deepseek-v4.1-flash".into(),
+            effort_label: "".into(),
+            context_label: "1.0M".into(),
+            supports_reasoning: true,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "qwen3-coder".into(),
+            name: "Qwen3 Coder".into(),
+            effort_label: "".into(),
+            context_label: "128k".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "kimi-k3.1-pro".into(),
+            name: "Kimi K3.1 Pro".into(),
+            effort_label: "High".into(),
+            context_label: "512k".into(),
+            supports_reasoning: true,
+            supports_images: true,
+            is_selected: true,
+        },
+        ModelOptionItem {
+            row_kind: "provider".into(),
+            provider: "anthropic".into(),
+            provider_label: "Anthropic".into(),
+            provider_expanded: false,
+            provider_model_count: 3,
+            id: "".into(),
+            name: "".into(),
+            effort_label: "".into(),
+            context_label: "".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "provider".into(),
+            provider: "openai".into(),
+            provider_label: "OpenAI".into(),
+            provider_expanded: false,
+            provider_model_count: 4,
+            id: "".into(),
+            name: "".into(),
+            effort_label: "".into(),
+            context_label: "".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+    ]))));
+    ui.set_focused_model_provider("proxy".into());
+    ui.set_focused_model_id("kimi-k3.1-pro".into());
+    ui.set_focused_supports_reasoning(true);
+    ui.set_focused_model_row_index(4);
+    ui.set_effort_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ThinkingLevelOptionItem { id: "off".into(), label: "Off".into(), is_active: false },
+        ThinkingLevelOptionItem { id: "low".into(), label: "Low".into(), is_active: false },
+        ThinkingLevelOptionItem { id: "medium".into(), label: "Medium".into(), is_active: false },
+        ThinkingLevelOptionItem { id: "high".into(), label: "High".into(), is_active: true },
+        ThinkingLevelOptionItem { id: "max".into(), label: "Max".into(), is_active: false },
+    ]))));
+
+    // Sample analytics data
+    ui.set_kpi_cost_value("$4.82".into());
+    ui.set_kpi_cost_sub("Today $0.42 · 6 sessions".into());
+    ui.set_kpi_tokens_value("12.4M".into());
+    ui.set_kpi_tokens_sub("In 1.8M · Out 0.6M · CacheR 9.4M".into());
+    ui.set_kpi_cache_value("83.9%".into());
+    ui.set_kpi_cache_sub("Est. saved $2.15".into());
+    ui.set_kpi_activity_value("28".into());
+    ui.set_kpi_activity_sub("192 msgs · 314 tool calls".into());
+    ui.set_share_input(0.15);
+    ui.set_share_cache_read(0.75);
+    ui.set_share_cache_write(0.05);
+    ui.set_share_output(0.05);
+    ui.set_token_legend("In 1.8M · CacheR 9.4M · CacheW 0.6M · Out 0.6M".into());
+    ui.set_daily_bars(ModelRc::from(Rc::new(VecModel::from(vec![
+        DailyMetricBar { day_short: "12-20".into(), label: "2026-12-20".into(), value_label: "1.1M".into(), ratio: 0.48 },
+        DailyMetricBar { day_short: "12-21".into(), label: "2026-12-21".into(), value_label: "2.3M".into(), ratio: 1.0 },
+        DailyMetricBar { day_short: "12-22".into(), label: "2026-12-22".into(), value_label: "1.6M".into(), ratio: 0.70 },
+        DailyMetricBar { day_short: "12-23".into(), label: "2026-12-23".into(), value_label: "0.9M".into(), ratio: 0.39 },
+        DailyMetricBar { day_short: "12-24".into(), label: "2026-12-24".into(), value_label: "1.8M".into(), ratio: 0.78 },
+        DailyMetricBar { day_short: "12-25".into(), label: "2026-12-25".into(), value_label: "2.0M".into(), ratio: 0.87 },
+        DailyMetricBar { day_short: "12-26".into(), label: "2026-12-26".into(), value_label: "1.4M".into(), ratio: 0.61 },
+    ]))));
+    ui.set_by_model(ModelRc::from(Rc::new(VecModel::from(vec![
+        BreakdownRowItem { title: "ustc/deepseek-flash".into(), subtitle: "110 msgs · CH 89%".into(), metric_primary: "$2.41".into(), metric_secondary: "7.2M tok".into(), ratio: 1.0 },
+        BreakdownRowItem { title: "Proxy/Kimi-K3.1-Pro".into(), subtitle: "64 msgs · CH 97%".into(), metric_primary: "$1.82".into(), metric_secondary: "4.1M tok".into(), ratio: 0.57 },
+    ]))));
+    ui.set_by_project(ModelRc::from(Rc::new(VecModel::from(vec![
+        BreakdownRowItem { title: "taskgraph".into(), subtitle: "12 sessions · 184 tools".into(), metric_primary: "$2.95".into(), metric_secondary: "8.1M tok".into(), ratio: 1.0 },
+        BreakdownRowItem { title: "pi-desktop".into(), subtitle: "6 sessions · 74 tools".into(), metric_primary: "$1.14".into(), metric_secondary: "2.9M tok".into(), ratio: 0.36 },
+    ]))));
+    ui.set_top_tools(ModelRc::from(Rc::new(VecModel::from(vec![
+        BreakdownRowItem { title: "read".into(), subtitle: "".into(), metric_primary: "128".into(), metric_secondary: "".into(), ratio: 1.0 },
+        BreakdownRowItem { title: "bash".into(), subtitle: "".into(), metric_primary: "94".into(), metric_secondary: "".into(), ratio: 0.73 },
+        BreakdownRowItem { title: "edit".into(), subtitle: "".into(), metric_primary: "62".into(), metric_secondary: "".into(), ratio: 0.48 },
+    ]))));
+
+    // Sample settings cascading dropdowns + status bar modules
+    ui.set_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        "(automatic)".into(),
+        "proxy".into(),
+        "anthropic".into(),
+        "openai".into(),
+    ]))));
+    ui.set_settings_model_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        "(automatic)".into(),
+        "kimi-k3.1-pro".into(),
+        "deepseek-v4.1-flash".into(),
+        "qwen3-coder".into(),
+    ]))));
+    ui.set_settings_default_provider("proxy".into());
+    ui.set_settings_default_model("kimi-k3.1-pro".into());
+    ui.set_settings_default_thinking("high".into());
+    ui.set_settings_steering_mode("one-at-a-time".into());
+    ui.set_settings_follow_up_mode("one-at-a-time".into());
+    ui.set_settings_cache_warming("idle".into());
+    ui.set_settings_default_project_trust("ask".into());
+
+    // Sample Visual Providers & Models Manager data (14+ providers to verify bounded scroll & zero card stretch)
+    let mk_prov = |id: &str, name: &str, custom: bool, auth: &str, en: i32, tot: i32, sel: bool| {
+        CatalogProviderItem {
+            id: id.into(),
+            name: name.into(),
+            is_custom: custom,
+            auth_status: auth.into(),
+            enabled_count: en,
+            total_count: tot,
+            is_selected: sel,
+        }
+    };
+    ui.set_catalog_providers(ModelRc::from(Rc::new(VecModel::from(vec![
+        mk_prov("ustc", "中国科大词元计划", false, "configured", 10, 10, true),
+        mk_prov("openai-codex", "OpenAI Codex", false, "configured", 11, 11, false),
+        mk_prov("proxy", "Proxy", true, "configured", 1, 1, false),
+        mk_prov("bedrock", "Amazon Bedrock", false, "none", 209, 209, false),
+        mk_prov("ant-ling", "Ant Ling", false, "none", 5, 5, false),
+        mk_prov("anthropic", "Anthropic", false, "none", 18, 18, false),
+        mk_prov("azure", "Azure", false, "none", 40, 40, false),
+        mk_prov("baseten", "Baseten", false, "none", 16, 16, false),
+        mk_prov("cerebras", "Cerebras", false, "none", 3, 3, false),
+        mk_prov("cf-ai-gw", "Cloudflare AI Gateway", false, "none", 52, 52, false),
+        mk_prov("cf-workers", "Cloudflare Workers AI", false, "none", 14, 14, false),
+        mk_prov("deepseek", "DeepSeek", false, "none", 2, 2, false),
+        mk_prov("fireworks", "Fireworks", false, "none", 75, 75, false),
+        mk_prov("copilot", "GitHub Copilot", false, "none", 32, 32, false),
+        mk_prov("google", "Google", false, "none", 24, 24, false),
+    ]))));
+    ui.set_catalog_models(ModelRc::from(Rc::new(VecModel::from(vec![
+        CatalogModelItem {
+            provider: "proxy".into(),
+            id: "kimi-k3.1-pro".into(),
+            name: "Kimi K3.1 Pro".into(),
+            context_label: "512K".into(),
+            max_tokens_label: "64K".into(),
+            reasoning: true,
+            supports_images: true,
+            is_custom: true,
+            is_available: true,
+            is_enabled: true,
+            has_override: false,
+            default_effort: "high".into(),
+            is_editing: true,
+        },
+        CatalogModelItem {
+            provider: "proxy".into(),
+            id: "deepseek-v4.1-flash".into(),
+            name: "DeepSeek V4.1 Flash".into(),
+            context_label: "1.0M".into(),
+            max_tokens_label: "32K".into(),
+            reasoning: true,
+            supports_images: false,
+            is_custom: true,
+            is_available: true,
+            is_enabled: true,
+            has_override: false,
+            default_effort: "medium".into(),
+            is_editing: false,
+        },
+        CatalogModelItem {
+            provider: "proxy".into(),
+            id: "qwen3-coder".into(),
+            name: "Qwen3 Coder".into(),
+            context_label: "128K".into(),
+            max_tokens_label: "16K".into(),
+            reasoning: false,
+            supports_images: false,
+            is_custom: true,
+            is_available: true,
+            is_enabled: false,
+            has_override: false,
+            default_effort: "inherit".into(),
+            is_editing: false,
+        },
+    ]))));
+    ui.set_provider_is_new(false);
+    ui.set_provider_is_custom(true);
+    ui.set_provider_has_json_config(true);
+    ui.set_edit_provider_id("proxy".into());
+    ui.set_edit_provider_name("Proxy".into());
+    ui.set_edit_provider_api("openai-completions".into());
+    ui.set_edit_provider_base_url("https://api.example.com/v1".into());
+    ui.set_edit_provider_api_key("$PROXY_API_KEY".into());
+    ui.set_edit_provider_auth_header(true);
+    ui.set_edit_provider_auth_status("configured".into());
+
+    ui.set_model_editor_open(false);
+    ui.set_has_older_turns(true);
+    ui.set_older_turns_count(14);
+    ui.set_loading_older_turns(false);
+    ui.set_settings_default_model_display("Kimi K3.1 Pro".into());
+    ui.set_settings_default_provider_display("Proxy".into());
+    ui.set_project_settings_model_display("Inherit global default".into());
+    ui.set_project_settings_provider_display("".into());
+    ui.set_settings_model_picker_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ModelOptionItem {
+            row_kind: "provider".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 2,
+            id: "".into(),
+            name: "".into(),
+            effort_label: "".into(),
+            context_label: "".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "kimi-k3.1-pro".into(),
+            name: "Kimi K3.1 Pro".into(),
+            effort_label: "".into(),
+            context_label: "512k".into(),
+            supports_reasoning: true,
+            supports_images: true,
+            is_selected: true,
+        },
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "proxy".into(),
+            provider_label: "Proxy".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "deepseek-v4.1-flash".into(),
+            name: "DeepSeek V4.1 Flash".into(),
+            effort_label: "".into(),
+            context_label: "128k".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+        ModelOptionItem {
+            row_kind: "provider".into(),
+            provider: "openai".into(),
+            provider_label: "OpenAI".into(),
+            provider_expanded: false,
+            provider_model_count: 4,
+            id: "".into(),
+            name: "".into(),
+            effort_label: "".into(),
+            context_label: "".into(),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        },
+    ]))));
+    ui.set_settings_model_auto_selected(false);
+    ui.set_edit_model_is_new(false);
+    ui.set_edit_model_is_custom(true);
+    ui.set_edit_model_has_override(false);
+    ui.set_edit_model_id("kimi-k3.1-pro".into());
+    ui.set_edit_model_name("Kimi K3.1 Pro".into());
+    ui.set_edit_model_api("inherit".into());
+    ui.set_edit_model_reasoning(true);
+    ui.set_edit_model_images(true);
+    ui.set_edit_model_context("512000".into());
+    ui.set_edit_model_max_tokens("65536".into());
+    ui.set_edit_model_default_effort("high".into());
+    ui.set_edit_model_cost_in("1.50".into());
+    ui.set_edit_model_cost_out("6.00".into());
+    ui.set_edit_model_cost_cache_r("0.15".into());
+    ui.set_edit_model_cost_cache_w("0.30".into());
+    ui.set_edit_model_effort_map(ModelRc::from(Rc::new(VecModel::from(vec![
+        EffortMapRow { level: "off".into(), label: "Off".into(), mode: "default".into(), custom_value: "".into() },
+        EffortMapRow { level: "minimal".into(), label: "Minimal".into(), mode: "hidden".into(), custom_value: "".into() },
+        EffortMapRow { level: "low".into(), label: "Low".into(), mode: "default".into(), custom_value: "".into() },
+        EffortMapRow { level: "medium".into(), label: "Medium".into(), mode: "default".into(), custom_value: "".into() },
+        EffortMapRow { level: "high".into(), label: "High".into(), mode: "default".into(), custom_value: "".into() },
+        EffortMapRow { level: "xhigh".into(), label: "Extra High".into(), mode: "custom".into(), custom_value: "extra_high".into() },
+        EffortMapRow { level: "max".into(), label: "Max".into(), mode: "default".into(), custom_value: "".into() },
+    ]))));
+
+    ui.set_settings_status_modules(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusBarModuleItem { key: "showProject".into(), label: "Project name".into(), description: "Current workspace folder name".into(), enabled: true },
+        StatusBarModuleItem { key: "showBranch".into(), label: "Git branch".into(), description: "Active branch from .git/HEAD".into(), enabled: true },
+        StatusBarModuleItem { key: "showContext".into(), label: "Context usage".into(), description: "Context window occupancy and progress bar".into(), enabled: true },
+        StatusBarModuleItem { key: "showCacheHit".into(), label: "Cache hit rate".into(), description: "Prompt cache hit ratio of latest turn".into(), enabled: true },
+        StatusBarModuleItem { key: "showTps".into(), label: "Speed (tok/s)".into(), description: "Live output generation throughput".into(), enabled: true },
+    ]))));
+
+    // Sample project settings
+    ui.set_project_settings_cwd("/home/dev/taskgraph".into());
+    ui.set_project_settings_name("taskgraph".into());
+    ui.set_project_settings_trust("trusted".into());
+    ui.set_project_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        "inherit".into(),
+        "proxy".into(),
+        "anthropic".into(),
+        "openai".into(),
+    ]))));
+    ui.set_project_settings_model_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        "inherit".into(),
+        "kimi-k3.1-pro".into(),
+        "deepseek-v4.1-flash".into(),
+    ]))));
+    ui.set_project_settings_provider("inherit".into());
+    ui.set_project_settings_model("inherit".into());
+    ui.set_project_settings_thinking("inherit".into());
+    ui.set_project_settings_steering("inherit".into());
+    ui.set_project_settings_follow_up("inherit".into());
+    ui.set_project_settings_transport("inherit".into());
+    ui.set_project_settings_builtin_exts(ModelRc::from(Rc::new(VecModel::from(vec![
+        SettingToggleItem { key: "builtin:mcp".into(), label: "builtin:mcp".into(), description: "Built-in Model Context Protocol support".into(), enabled: true },
+        SettingToggleItem { key: "builtin:codemode".into(), label: "builtin:codemode".into(), description: "Built-in scripted codemode tool".into(), enabled: true },
+    ]))));
+}
+
+fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
+    std::fs::create_dir_all(out_dir).expect("create preview dir");
+    let width = 1280u32;
+    let height = 800u32;
+    let window = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+        slint::platform::software_renderer::RepaintBufferType::NewBuffer,
+    );
+    window.set_size(slint::PhysicalSize::new(width, height));
+    slint::platform::set_platform(Box::new(SoftwarePreviewPlatform {
+        window: window.clone(),
+    }))
+    .expect("set software platform");
+
+    let ui = MainWindow::new()?;
+    populate_preview_data(&ui);
+
+    // 1. Light Conversations
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(0);
+    ui.set_context_popover_open(false);
+    ui.set_model_popover_open(false);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("light.ppm"))
+        .expect("write light.ppm");
+
+    // 2. Dark Conversations
+    ui.set_theme_mode(SharedString::from("dark"));
+    ui.set_active_page(0);
+    ui.set_context_popover_open(false);
+    ui.set_model_popover_open(false);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("dark.ppm"))
+        .expect("write dark.ppm");
+
+    // 3. Light Context Window & Usage Popover
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(0);
+    ui.set_context_popover_open(true);
+    ui.set_model_popover_open(false);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_context.ppm"))
+        .expect("write popover_context.ppm");
+
+    // 4a. Light Model Popover (initial unfocused state: no row shaded, no auto-opened effort panel)
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(0);
+    ui.set_context_popover_open(false);
+    ui.set_focused_model_provider("".into());
+    ui.set_focused_model_id("".into());
+    ui.set_focused_supports_reasoning(false);
+    ui.set_focused_model_row_index(-1);
+    ui.set_model_popover_open(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_model.ppm"))
+        .expect("write popover_model.ppm");
+
+    // 4b. Light Model Popover (hovered state: row-aligned Thinking effort sub-panel)
+    ui.set_focused_model_provider("proxy".into());
+    ui.set_focused_model_id("kimi-k3.1-pro".into());
+    ui.set_focused_supports_reasoning(true);
+    ui.set_focused_model_row_index(4);
+    ui.set_model_popover_open(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_model_hover.ppm"))
+        .expect("write popover_model_hover.ppm");
+
+    // 5. Light Analytics
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_context_popover_open(false);
+    ui.set_model_popover_open(false);
+    ui.set_active_page(1);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("analytics.ppm"))
+        .expect("write analytics.ppm");
+
+    // 6. Light Settings -> Providers & Models visual manager tab (modal closed)
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(2);
+    ui.set_settings_tab(3);
+    ui.set_model_editor_open(false);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("providers_visual.ppm"))
+        .expect("write providers_visual.ppm");
+
+    // 6b. Light ModelConfigModal centered over Providers & Models
+    ui.set_model_editor_open(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("modal_model_config.ppm"))
+        .expect("write modal_model_config.ppm");
+    ui.set_model_editor_open(false);
+
+    // 7. Light Settings -> General tab (unified Chat-style Default Model picker, no Save buttons)
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(2);
+    ui.set_settings_tab(0);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("settings_general.ppm"))
+        .expect("write settings_general.ppm");
+
+    // 7b. Light Settings -> General with Default Model Popover opened
+    ui.set_settings_model_popover_target("global".into());
+    ui.set_settings_model_popover_x(720.0);
+    ui.set_settings_model_popover_top_y(312.0);
+    ui.set_settings_model_popover_bottom_y(282.0);
+    ui.set_settings_model_popover_open(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("settings_default_model_popover.ppm"))
+        .expect("write settings_default_model_popover.ppm");
+    ui.set_settings_model_popover_open(false);
+
+    // 7c. Dark Settings -> General tab
+    ui.set_theme_mode(SharedString::from("dark"));
+    ui.set_active_page(2);
+    ui.set_settings_tab(0);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("settings_dark.ppm"))
+        .expect("write settings_dark.ppm");
+
+    // 8. Light Dedicated Project Settings
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(3);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("project_settings.ppm"))
+        .expect("write project_settings.ppm");
+
+    // 9. Light Pre-send Project Picker Popover + TitleBar/Composer alignment check
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(0);
+    ui.set_can_switch_project(true);
+    ui.set_active_is_standalone(false);
+    ui.set_session_title("New Conversation".into());
+    ui.set_project_name("taskgraph".into());
+    ui.set_project_branch("master".into());
+    ui.set_status_left_chips(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusChipItem { key: "project".into(), text: "taskgraph".into(), tone: "default".into() },
+        StatusChipItem { key: "branch".into(), text: "master".into(), tone: "muted".into() },
+        StatusChipItem { key: "tools".into(), text: "27 tools".into(), tone: "muted".into() },
+    ]))));
+    ui.set_status_right_chips(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusChipItem { key: "cost_today".into(), text: "Today $25.18".into(), tone: "muted".into() },
+    ]))));
+    ui.set_project_picker_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ProjectPickerOption { cwd: "/home/dev/taskgraph".into(), name: "taskgraph".into(), branch: "master".into(), is_selected: true },
+        ProjectPickerOption { cwd: "/home/dev/pi-desktop".into(), name: "pi-desktop".into(), branch: "main".into(), is_selected: false },
+        ProjectPickerOption { cwd: "/home/dev/adaptive-pi".into(), name: "adaptive-pi".into(), branch: "dev".into(), is_selected: false },
+    ]))));
+    ui.set_project_popover_open(false);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("align_check.ppm"))
+        .expect("write align_check.ppm");
+    ui.set_project_popover_open(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("popover_project.ppm"))
+        .expect("write popover_project.ppm");
+    ui.set_project_popover_open(false);
+
+    // 10. Sample TooltipOverlay visible over Light Conversations
+    ui.global::<TooltipHub>().set_text("Select model & reasoning effort".into());
+    ui.global::<TooltipHub>().set_anchor_x(380.0);
+    ui.global::<TooltipHub>().set_anchor_y(752.0);
+    ui.global::<TooltipHub>().set_anchor_w(130.0);
+    ui.global::<TooltipHub>().set_anchor_h(28.0);
+    ui.global::<TooltipHub>().set_active(true);
+    ui.global::<TooltipHub>().set_shown(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("tooltip_check.ppm"))
+        .expect("write tooltip_check.ppm");
+    ui.global::<TooltipHub>().set_shown(false);
+    ui.global::<TooltipHub>().set_active(false);
+
+    // 10. Light TextInputModal (verifying compact height with zero blank void)
+    ui.set_input_modal_title("Open Project Folder".into());
+    ui.set_input_modal_placeholder("/path/to/project".into());
+    ui.set_input_modal_value("/home/dev".into());
+    ui.set_input_modal_open(true);
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("modal_input.ppm"))
+        .expect("write modal_input.ppm");
+    ui.set_input_modal_open(false);
+
+    // 11. Regression test: long unbroken single-line JSON CodeCards must wrap cleanly without shifting layout right
+    let overflow_blocks = vec![
+        MarkdownBlockItem {
+            kind: "code".into(),
+            level: 0,
+            styled: slint::StyledText::default(),
+            plain: "".into(),
+            lang: "json".into(),
+            code: r#"{"cached":0,"cancelled":0,"duration_ms":8,"event":"run_finished","failed":0,"run_id":"run-20261226-abcdef1234567890","skipped":0,"succeeded":1,"ts_ms":1798275430289,"workspace":"/home/tzx/Documents/GitHub/taskgraph"}"#.into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::default(),
+        },
+        MarkdownBlockItem {
+            kind: "code".into(),
+            level: 0,
+            styled: slint::StyledText::default(),
+            plain: "".into(),
+            lang: "json".into(),
+            code: r#"{"cached":false,"duration_ms":7,"event":"task_finished","exit_code":0,"run_id":"run-20261226-abcdef1234567890","status":"succeeded","task_id":"one_very_long_unbroken_identifier_token_for_wrap_verification_0123456789","ts_ms":1798275430290}"#.into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::default(),
+        },
+        MarkdownBlockItem {
+            kind: "paragraph".into(),
+            level: 0,
+            styled: slint::StyledText::from_markdown("你提供的输出可能来自旧二进制。为避免 schema 再次不一致，已增加回归测试：").unwrap(),
+            plain: "你提供的输出可能来自旧二进制。".into(),
+            lang: "".into(),
+            code: "".into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::default(),
+        },
+        MarkdownBlockItem {
+            kind: "code".into(),
+            level: 0,
+            styled: slint::StyledText::default(),
+            plain: "".into(),
+            lang: "sh".into(),
+            code: "cargo build --offline -p taskgraph\ncargo install --path crates/tg-cli --locked --offline --force".into(),
+            table_text: "".into(),
+            table_rows: ModelRc::default(),
+            list_items: ModelRc::default(),
+        },
+    ];
+    let overflow_turn = vec![ChatTurnItem {
+        id: "turn-overflow".into(),
+        kind: "turn".into(),
+        user_text: "".into(),
+        user_image_count: 0,
+        user_entry_id: "".into(),
+        segments: ModelRc::from(Rc::new(VecModel::from(vec![TurnSegmentItem {
+            id: "seg-overflow".into(),
+            kind: "message".into(),
+            work_summary: "".into(),
+            work_expanded: false,
+            work_is_live: false,
+            work_entries: ModelRc::default(),
+            blocks: ModelRc::from(Rc::new(VecModel::from(overflow_blocks))),
+            error_message: "".into(),
+        }]))),
+        turn_copy_text: "ok".into(),
+        turn_meta: "Kimi-K3.1-Pro · 1.9M tok · 13m ago".into(),
+        is_streaming: false,
+        standalone_role: "".into(),
+        standalone_title: "".into(),
+        standalone_meta: "".into(),
+        standalone_text: "".into(),
+        standalone_is_error: false,
+    }];
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(0);
+    ui.set_has_older_turns(false);
+    ui.set_turns(ModelRc::from(Rc::new(VecModel::from(overflow_turn))));
+    render_frame_ppm(&window, width as usize, height as usize, &out_dir.join("overflow_check.ppm"))
+        .expect("write overflow_check.ppm");
+
+    Ok(())
+}

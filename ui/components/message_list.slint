@@ -1,0 +1,1062 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import {
+    ChatTurnItem,
+    MarkdownBlockItem,
+    ToolCallViewItem,
+    TurnSegmentItem,
+    WorkEntryItem,
+} from "../types.slint";
+import { ActionButton, IconButton, StatusDot, TagBadge } from "common.slint";
+
+component CodeCard inherits Rectangle {
+    in property <string> lang;
+    in property <string> code;
+    callback copy-code(string);
+
+    background: Theme.bg-code;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    vertical-stretch: 0;
+    min-width: 0px;
+    clip: true;
+
+    VerticalLayout {
+        Rectangle {
+            height: 30px;
+            vertical-stretch: 0;
+            background: Theme.bg-code-header;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                alignment: space-between;
+                Text {
+                    text: root.lang != "" ? root.lang : "code";
+                    font-size: 11.5px;
+                    font-family: Theme.font-mono;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        label: "Copy";
+                        has-icon: true;
+                        icon: @image-url("../../assets/icons/copy.svg");
+                        subtle: true;
+                        btn-height: 22px;
+                        pad-h: 7px;
+                        icon-size: 12px;
+                        font-size: 11px;
+                        clicked => { root.copy-code(root.code); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: code-txt.preferred-height;
+                background: transparent;
+                clip: true;
+
+                code-txt := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    text: root.code;
+                    font-family: Theme.font-mono;
+                    font-size: 12.5px * Theme.font-scale;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component ToolCallRow inherits Rectangle {
+    in property <ToolCallViewItem> tc;
+    callback toggle-expand(string);
+    callback copy-text(string);
+
+    background: tc.expanded ? Theme.bg-tool : transparent;
+    border-radius: Theme.radius-sm;
+    vertical-stretch: 0;
+    min-width: 0px;
+    clip: true;
+
+    VerticalLayout {
+        Rectangle {
+            height: 27px;
+            vertical-stretch: 0;
+            border-radius: 6px;
+            background: hdr-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+            hdr-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-expand(tc.id); }
+            }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 7px;
+
+                VerticalLayout {
+                    alignment: center;
+                    if tc.is-running : StatusDot { size: 5px; dot-color: Theme.text-secondary; }
+                    if !tc.is-running && !tc.is-error : Image {
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("../../assets/icons/check.svg");
+                        colorize: Theme.text-muted;
+                        image-fit: contain;
+                    }
+                    if !tc.is-running && tc.is-error : Image {
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("../../assets/icons/alert-circle.svg");
+                        colorize: Theme.error;
+                        image-fit: contain;
+                    }
+                }
+
+                Text {
+                    text: tc.name;
+                    font-family: Theme.font-mono;
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: tc.is-error ? Theme.error : Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: tc.args-summary;
+                    font-family: Theme.font-mono;
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                if tc.duration-label != "" : Text {
+                    text: tc.duration-label;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 12px;
+                        height: 12px;
+                        source: tc.expanded
+                            ? @image-url("../../assets/icons/chevron-down.svg")
+                            : @image-url("../../assets/icons/chevron-right.svg");
+                        colorize: Theme.text-muted;
+                        image-fit: contain;
+                    }
+                }
+            }
+        }
+
+        if tc.expanded : VerticalLayout {
+            spacing: 8px;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            padding-bottom: 10px;
+
+            if tc.args-json != "" : Rectangle {
+                background: Theme.bg-code;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: space-between;
+                        Text { text: "Arguments"; font-size: 10.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: "Copy arguments"; clicked => { root.copy-text(tc.args-json); } }
+                    }
+                    Rectangle {
+                        min-width: 0px;
+                        height: args-txt.preferred-height;
+                        background: transparent;
+                        clip: true;
+                        args-txt := Text {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            text: tc.args-json;
+                            font-family: Theme.font-mono;
+                            font-size: 11.5px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            if tc.output != "" : Rectangle {
+                background: Theme.bg-code;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: tc.is-error ? Theme.error : Theme.border-subtle;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: space-between;
+                        Text { text: tc.is-error ? "Error output" : "Output"; font-size: 10.5px; font-weight: 600; color: tc.is-error ? Theme.error : Theme.text-muted; vertical-alignment: center; }
+                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: "Copy output"; clicked => { root.copy-text(tc.output); } }
+                    }
+                    Rectangle {
+                        min-width: 0px;
+                        height: out-txt.preferred-height;
+                        background: transparent;
+                        clip: true;
+                        out-txt := Text {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            text: tc.output;
+                            font-family: Theme.font-mono;
+                            font-size: 11.5px;
+                            color: tc.is-error ? Theme.error : Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MarkdownBlockView inherits VerticalLayout {
+    in property <MarkdownBlockItem> blk;
+    callback copy-code(string);
+    callback link-clicked(string);
+
+    spacing: 0px;
+    vertical-stretch: 0;
+    min-width: 0px;
+
+    if blk.kind == "heading" : HorizontalLayout {
+        padding-top: blk.level == 1 ? 14px : (blk.level == 2 ? 12px : 10px);
+        padding-bottom: 4px;
+        StyledText {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: blk.styled;
+            default-color: Theme.text-primary;
+            default-font-size: blk.level == 1 ? Theme.text-xl : (blk.level == 2 ? Theme.text-lg : (blk.level == 3 ? Theme.text-md : Theme.text-base));
+            link-color: Theme.accent;
+            selectable: true;
+            link-clicked(url) => { root.link-clicked(url); }
+        }
+    }
+
+    if blk.kind == "paragraph" : HorizontalLayout {
+        padding-top: 2px;
+        padding-bottom: 2px;
+        StyledText {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: blk.styled;
+            default-color: Theme.text-primary;
+            default-font-size: Theme.text-base;
+            link-color: Theme.accent;
+            selectable: true;
+            link-clicked(url) => { root.link-clicked(url); }
+        }
+    }
+
+    if blk.kind == "list" && blk.list-items.length > 0 : VerticalLayout {
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 6px;
+        for row in blk.list-items : HorizontalLayout {
+            padding-left: row.depth * 18px;
+            spacing: 7px;
+            alignment: start;
+
+            if row.task-state > 0 : VerticalLayout {
+                alignment: start;
+                padding-top: 3px;
+                Rectangle {
+                    width: 13px;
+                    height: 13px;
+                    border-radius: 3px;
+                    background: row.task-state == 2 ? Theme.accent-solid : transparent;
+                    border-width: row.task-state == 2 ? 0px : 1px;
+                    border-color: Theme.border-strong;
+
+                    if row.task-state == 2 : Image {
+                        x: 2px;
+                        y: 2px;
+                        width: 9px;
+                        height: 9px;
+                        source: @image-url("../../assets/icons/check.svg");
+                        colorize: Theme.accent-fg;
+                        image-fit: contain;
+                    }
+                }
+            }
+            if row.task-state == 0 : Text {
+                text: row.marker;
+                width: row.marker == "•" ? 10px : 18px;
+                font-size: Theme.text-base;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+            }
+            StyledText {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: row.styled;
+                default-color: Theme.text-primary;
+                default-font-size: Theme.text-base;
+                link-color: Theme.accent;
+                selectable: true;
+                link-clicked(url) => { root.link-clicked(url); }
+            }
+        }
+    }
+
+    if blk.kind == "list" && blk.list-items.length == 0 : StyledText {
+        min-width: 0px;
+        text: blk.styled;
+        default-color: Theme.text-primary;
+        default-font-size: Theme.text-base;
+        link-color: Theme.accent;
+        selectable: true;
+        link-clicked(url) => { root.link-clicked(url); }
+    }
+
+    if blk.kind == "quote" : Rectangle {
+        background: Theme.bg-thinking;
+        border-radius: 6px;
+        min-width: 0px;
+        HorizontalLayout {
+            Rectangle { width: 3px; background: Theme.border-strong; }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                StyledText {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: blk.styled;
+                    default-color: Theme.text-secondary;
+                    default-font-size: Theme.text-base;
+                    link-color: Theme.accent;
+                    selectable: true;
+                    link-clicked(url) => { root.link-clicked(url); }
+                }
+            }
+        }
+    }
+
+    if blk.kind == "code" : HorizontalLayout {
+        padding-top: 3px;
+        padding-bottom: 3px;
+        CodeCard {
+            horizontal-stretch: 1;
+            lang: blk.lang;
+            code: blk.code;
+            copy-code(c) => { root.copy-code(c); }
+        }
+    }
+
+    if blk.kind == "table" && blk.table-rows.length > 0 : Rectangle {
+        background: Theme.bg-canvas;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        clip: true;
+
+        VerticalLayout {
+            spacing: 0px;
+            for r[ridx] in blk.table-rows : Rectangle {
+                background: r.is-header ? Theme.bg-surface : transparent;
+                vertical-stretch: 0;
+
+                if ridx > 0 : Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 12px;
+                    for cell in r.cells : Rectangle {
+                        width: Math.max(0px, (parent.width - 24px - 12px * Math.max(0, r.cells.length - 1)) / Math.max(1, r.cells.length));
+                        height: cell-txt.preferred-height;
+                        horizontal-stretch: 0;
+                        clip: true;
+                        cell-txt := Text {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            text: cell;
+                            font-size: Theme.text-sm;
+                            font-weight: r.is-header ? 600 : 400;
+                            color: r.is-header ? Theme.text-primary : Theme.text-secondary;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if blk.kind == "table" && blk.table-rows.length == 0 : Rectangle {
+        background: Theme.bg-code;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        min-width: 0px;
+        clip: true;
+        HorizontalLayout {
+            padding: 12px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: tbl-txt.preferred-height;
+                background: transparent;
+                clip: true;
+                tbl-txt := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    text: blk.table-text;
+                    font-family: Theme.font-mono;
+                    font-size: 12px * Theme.font-scale;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    if blk.kind == "rule" : VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+    }
+}
+
+component WorkSegmentView inherits VerticalLayout {
+    in property <TurnSegmentItem> seg;
+    callback toggle-work-segment(string);
+    callback toggle-thinking(string);
+    callback toggle-step-tools(string);
+    callback toggle-tool(string, string);
+    callback copy-text(string);
+
+    spacing: 4px;
+    vertical-stretch: 0;
+    min-width: 0px;
+
+    // Indent 0: "Worked for 24s ›" / "Working… ⌄" header
+    Rectangle {
+        height: 26px;
+        vertical-stretch: 0;
+        border-radius: 6px;
+        background: work-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+        work-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-work-segment(seg.id); }
+        }
+
+        HorizontalLayout {
+            padding-left: 2px;
+            padding-right: 8px;
+            spacing: 5px;
+            alignment: start;
+
+            if seg.work-is-live : VerticalLayout {
+                alignment: center;
+                StatusDot { size: 5px; dot-color: Theme.text-secondary; }
+            }
+
+            Text {
+                text: seg.work-summary;
+                font-size: 12.5px;
+                font-weight: 500;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: seg.work-expanded
+                        ? @image-url("../../assets/icons/chevron-down.svg")
+                        : @image-url("../../assets/icons/chevron-right.svg");
+                    colorize: Theme.text-muted;
+                    image-fit: contain;
+                }
+            }
+        }
+    }
+
+    // Indent 1 (16px relative to main body): thinking & merged tool-group rows inside "Worked"
+    if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
+        padding-left: 16px;
+        spacing: 5px;
+        vertical-stretch: 0;
+
+        for entry in seg.work-entries : VerticalLayout {
+            spacing: 3px;
+            vertical-stretch: 0;
+
+            if entry.kind == "thinking" : VerticalLayout {
+                spacing: 4px;
+                vertical-stretch: 0;
+
+                Rectangle {
+                    height: 24px;
+                    vertical-stretch: 0;
+                    border-radius: 6px;
+                    background: (entry.thinking-can-expand && th-ta.has-hover) ? Theme.bg-surface-hover : transparent;
+
+                    th-ta := TouchArea {
+                        enabled: entry.thinking-can-expand;
+                        mouse-cursor: entry.thinking-can-expand ? pointer : default;
+                        clicked => {
+                            if (entry.thinking-can-expand) {
+                                root.toggle-thinking(entry.id);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 6px;
+                        spacing: 5px;
+                        alignment: start;
+
+                        if entry.thinking-can-expand : VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 11px;
+                                height: 11px;
+                                source: entry.thinking-expanded
+                                    ? @image-url("../../assets/icons/chevron-down.svg")
+                                    : @image-url("../../assets/icons/chevron-right.svg");
+                                colorize: Theme.text-muted;
+                                image-fit: contain;
+                            }
+                        }
+
+                        Text {
+                            text: entry.thinking-preview;
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                if entry.thinking-expanded && entry.thinking-full != "" : Rectangle {
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-thinking;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        Text {
+                            min-width: 0px;
+                            text: entry.thinking-full;
+                            font-size: 12.5px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+
+            if entry.kind == "tools" : VerticalLayout {
+                spacing: 2px;
+                vertical-stretch: 0;
+
+                Rectangle {
+                    height: 25px;
+                    vertical-stretch: 0;
+                    border-radius: 6px;
+                    background: tg-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+                    tg-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-step-tools(entry.id); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 8px;
+                        spacing: 5px;
+                        alignment: start;
+
+                        Text {
+                            text: entry.tools-summary;
+                            font-size: 12.5px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 12px;
+                                height: 12px;
+                                source: entry.tools-expanded
+                                    ? @image-url("../../assets/icons/chevron-down.svg")
+                                    : @image-url("../../assets/icons/chevron-right.svg");
+                                colorize: Theme.text-muted;
+                                image-fit: contain;
+                            }
+                        }
+                    }
+                }
+
+                // Indent 2 (16px inside indent 1 = 32px relative to main body): individual tool calls
+                if entry.tools-expanded : VerticalLayout {
+                    padding-left: 16px;
+                    spacing: 2px;
+                    for tc in entry.tool-calls : ToolCallRow {
+                        tc: tc;
+                        toggle-expand(tid) => { root.toggle-tool(entry.id, tid); }
+                        copy-text(t) => { root.copy-text(t); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MessageList inherits Rectangle {
+    in property <[ChatTurnItem]> turns;
+    in property <string> project-name: "";
+    in property <string> active-model-label: "";
+    in property <string> active-thinking-label: "";
+    in property <bool> is-streaming: false;
+    in property <bool> is-compacting: false;
+    in property <string> retry-note: "";
+    in property <bool> has-session: false;
+    in property <int> scroll-token: 0;
+    in property <bool> has-older-turns: false;
+    in property <int> older-turns-count: 0;
+    in property <bool> loading-older-turns: false;
+
+    callback copy-text(string);
+    callback link-clicked(string);
+    callback toggle-thinking(string);
+    callback toggle-work-segment(string);
+    callback toggle-step-tools(string);
+    callback toggle-tool(string, string);
+    callback open-tree-modal;
+    callback quick-prompt(string);
+    callback load-older-turns;
+
+    property <bool> at-bottom: true;
+    private property <int> pending-scroll-bottom: 0;
+    private property <bool> pending-preserve-scroll: false;
+    private property <length> saved-content-height: 0px;
+    private property <length> saved-content-y: 0px;
+    private property <int> preserve-ticks: 0;
+
+    changed scroll-token => {
+        root.pending-preserve-scroll = false;
+        root.at-bottom = true;
+        root.pending-scroll-bottom = 6;
+        root.scroll-to-bottom();
+    }
+
+    public function scroll-to-bottom() {
+        if (scroll.content-height > scroll.visible-height) {
+            scroll.content-y = -(scroll.content-height - scroll.visible-height);
+        } else {
+            scroll.content-y = 0px;
+        }
+        root.at-bottom = true;
+    }
+
+    scroll-timer := Timer {
+        interval: 16ms;
+        running: root.pending-scroll-bottom > 0 || root.pending-preserve-scroll;
+        triggered => {
+            if (root.pending-scroll-bottom > 0) {
+                root.scroll-to-bottom();
+                root.pending-scroll-bottom -= 1;
+                if (root.pending-scroll-bottom == 0 && scroll.content-height <= scroll.visible-height && root.has-older-turns && !root.loading-older-turns) {
+                    root.pending-scroll-bottom = 6;
+                    root.load-older-turns();
+                }
+            } else if (root.pending-preserve-scroll) {
+                if (scroll.content-height > root.saved-content-height) {
+                    scroll.content-y = root.saved-content-y - (scroll.content-height - root.saved-content-height);
+                    root.pending-preserve-scroll = false;
+                    root.preserve-ticks = 0;
+                } else {
+                    root.preserve-ticks += 1;
+                    if (root.preserve-ticks > 24) {
+                        root.pending-preserve-scroll = false;
+                        root.preserve-ticks = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    vertical-stretch: 1;
+    background: Theme.bg-canvas;
+
+    scroll := ScrollView {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        content-width: scroll.visible-width;
+        content-height: Math.max(scroll.visible-height, msg-col.preferred-height);
+        horizontal-scrollbar-policy: always-off;
+
+        scrolled => {
+            root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 80px;
+            if (scroll.content-y > -160px && scroll.content-height > scroll.visible-height && root.has-older-turns && !root.loading-older-turns && !root.pending-preserve-scroll && root.pending-scroll-bottom == 0) {
+                root.saved-content-height = scroll.content-height;
+                root.saved-content-y = scroll.content-y;
+                root.preserve-ticks = 0;
+                root.pending-preserve-scroll = true;
+                root.load-older-turns();
+            }
+        }
+
+        // Pin horizontal frame to match Composer's inner column pixel-for-pixel
+        // so long unbroken tokens inside child layouts can never shift content right.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: scroll.visible-width;
+            height: msg-col.preferred-height;
+            background: transparent;
+            clip: true;
+
+            msg-col := VerticalLayout {
+                x: Math.max(28px, (parent.width - 780px) / 2);
+                y: 0px;
+                width: Math.min(780px, Math.max(0px, parent.width - 56px));
+                padding-top: 24px;
+                padding-bottom: 28px;
+                spacing: 26px;
+                alignment: start;
+
+            // Empty State Welcome Hero
+            if turns.length == 0 : VerticalLayout {
+                padding-top: 96px;
+                spacing: 20px;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        width: 40px;
+                        height: 40px;
+                        source: @image-url("../../assets/icons/pi-logo.svg");
+                        colorize: Theme.text-primary;
+                        image-fit: contain;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: project-name != "" ? "What can I build in " + project-name + "?" : "What can I help you build?";
+                        font-size: 24px * Theme.font-scale;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: active-model-label != ""
+                            ? active-model-label + (active-thinking-label != "" ? " · thinking " + active-thinking-label : "")
+                            : "Open a workspace or send a message below";
+                        font-size: Theme.text-sm;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    ActionButton { label: "Explore codebase"; btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt("Give me a concise architectural overview of this project."); } }
+                    ActionButton { label: "Review git diff"; btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt("Inspect git status and git diff, then summarize the changes and any risks."); } }
+                    ActionButton { label: "Run tests"; btn-height: 32px; pad-h: 14px; clicked => { root.quick-prompt("Find and run the project's test suite and report results."); } }
+                }
+            }
+
+            // Progressive history load pill at top of conversation
+            if turns.length > 0 && root.has-older-turns : HorizontalLayout {
+                alignment: center;
+                ActionButton {
+                    label: root.loading-older-turns
+                        ? "Loading earlier messages…"
+                        : "Load earlier messages (" + root.older-turns-count + " more)";
+                    disabled: root.loading-older-turns;
+                    btn-height: 26px;
+                    pad-h: 12px;
+                    font-size: 11.5px;
+                    clicked => {
+                        root.saved-content-height = scroll.content-height;
+                        root.saved-content-y = scroll.content-y;
+                        root.preserve-ticks = 0;
+                        root.pending-preserve-scroll = true;
+                        root.load-older-turns();
+                    }
+                }
+            }
+
+            // Turn-grouped Conversation Stream
+            for turn in turns : VerticalLayout {
+                spacing: 12px;
+                vertical-stretch: 0;
+                min-width: 0px;
+
+                // Standalone entry (bash / compaction / branch / custom)
+                if turn.kind == "standalone" : Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: turn.standalone-role == "bash" ? Theme.bg-code : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: turn.standalone-is-error ? Theme.error : Theme.border-subtle;
+                    vertical-stretch: 0;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            height: 22px;
+                            alignment: space-between;
+                            TagBadge {
+                                label: turn.standalone-title != "" ? turn.standalone-title : turn.standalone-role;
+                                tone: turn.standalone-is-error ? "error" : "muted";
+                                has-icon: turn.standalone-role == "bash";
+                                icon: @image-url("../../assets/icons/terminal.svg");
+                            }
+                            if turn.standalone-meta != "" : Text {
+                                text: turn.standalone-meta;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            min-width: 0px;
+                            text: turn.standalone-text;
+                            font-family: turn.standalone-role == "bash" ? Theme.font-mono : "";
+                            font-size: turn.standalone-role == "bash" ? 12px * Theme.font-scale : Theme.text-sm;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Full Integrated Turn: User Bubble + Process Disclosure + Steps + Turn Action Bar
+                if turn.kind == "turn" : VerticalLayout {
+                    spacing: 10px;
+                    vertical-stretch: 0;
+
+                    if turn.user-text != "" || turn.user-image-count > 0 : HorizontalLayout {
+                        alignment: end;
+                        Rectangle {
+                            max-width: 620px;
+                            border-radius: 18px;
+                            background: Theme.bg-user-bubble;
+
+                            VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 6px;
+
+                                if turn.user-text != "" : Text {
+                                    min-width: 0px;
+                                    text: turn.user-text;
+                                    font-size: Theme.text-base;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
+
+                                if turn.user-image-count > 0 : HorizontalLayout {
+                                    alignment: start;
+                                    TagBadge {
+                                        label: turn.user-image-count == 1 ? "1 image" : turn.user-image-count + " images";
+                                        tone: "accent";
+                                        has-icon: true;
+                                        icon: @image-url("../../assets/icons/paperclip.svg");
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Interleaved segments: "work" (between prose outputs) / "message" (main body) / "error"
+                    if turn.segments.length > 0 : VerticalLayout {
+                        spacing: 12px;
+                        vertical-stretch: 0;
+
+                        for seg in turn.segments : VerticalLayout {
+                            vertical-stretch: 0;
+
+                            if seg.kind == "work" : WorkSegmentView {
+                                seg: seg;
+                                toggle-work-segment(wid) => { root.toggle-work-segment(wid); }
+                                toggle-thinking(sid) => { root.toggle-thinking(sid); }
+                                toggle-step-tools(sid) => { root.toggle-step-tools(sid); }
+                                toggle-tool(sid, tid) => { root.toggle-tool(sid, tid); }
+                                copy-text(t) => { root.copy-text(t); }
+                            }
+
+                            if seg.kind == "message" && seg.blocks.length > 0 : VerticalLayout {
+                                spacing: 11px;
+                                vertical-stretch: 0;
+                                for blk in seg.blocks : MarkdownBlockView {
+                                    blk: blk;
+                                    copy-code(c) => { root.copy-text(c); }
+                                    link-clicked(u) => { root.link-clicked(u); }
+                                }
+                            }
+
+                            if seg.kind == "error" && seg.error-message != "" : Rectangle {
+                                border-radius: Theme.radius-sm;
+                                background: Theme.error-soft;
+                                border-width: 1px;
+                                border-color: Theme.error;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image { width: 14px; height: 14px; source: @image-url("../../assets/icons/alert-circle.svg"); colorize: Theme.error; image-fit: contain; }
+                                    }
+                                    Text { text: seg.error-message; font-size: Theme.text-sm; color: Theme.error; wrap: word-wrap; horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Turn-level Action Bar & Final Summary Stats (model · toks · relative time)
+                    if !turn.is-streaming && turn.segments.length > 0 : HorizontalLayout {
+                        height: 24px;
+                        vertical-stretch: 0;
+                        spacing: 6px;
+                        alignment: start;
+
+                        if turn.turn-copy-text != "" : VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 22px;
+                                icon-size: 13px;
+                                icon: @image-url("../../assets/icons/copy.svg");
+                                tooltip: "Copy turn";
+                                clicked => { root.copy-text(turn.turn-copy-text); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 22px;
+                                icon-size: 13px;
+                                icon: @image-url("../../assets/icons/git-fork.svg");
+                                tooltip: "Fork or navigate tree";
+                                clicked => { root.open-tree-modal(); }
+                            }
+                        }
+                        if turn.turn-meta != "" : Text {
+                            text: turn.turn-meta;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // Live Compaction / Retry Indicator
+            if is-compacting || retry-note != "" : Rectangle {
+                height: 34px;
+                vertical-stretch: 0;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-surface;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: start;
+                    VerticalLayout { alignment: center; StatusDot { size: 6px; dot-color: Theme.text-secondary; } }
+                    Text { text: is-compacting ? "Compacting conversation context…" : retry-note; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                }
+            }
+            }
+        }
+    }
+
+    // Floating Jump-to-Bottom Pill
+    if !root.at-bottom && turns.length > 0 : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 42px;
+        width: 132px;
+        height: 28px;
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000028;
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 5px;
+            VerticalLayout {
+                alignment: center;
+                Image { width: 12px; height: 12px; source: @image-url("../../assets/icons/arrow-down.svg"); colorize: Theme.text-primary; image-fit: contain; }
+            }
+            Text { text: "Jump to bottom"; font-size: 11.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.scroll-to-bottom(); }
+        }
+    }
+}

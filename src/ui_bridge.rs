@@ -1,0 +1,7011 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use tokio::sync::{Mutex, mpsc};
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+use pi_desktop::status_bar::{
+    STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, extract_percent_from_text,
+    format_compact_tokens, parse_ansi_text, render_status_bar,
+};
+use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
+use pi_desktop::platform::{
+    FolderPickResult, copy_to_clipboard, load_image_attachment, open_external_url,
+    pick_folder_dialog, pick_image_files_dialog, resolve_bridge_extension, resolve_pi_binary,
+};
+use pi_desktop::protocol::{BridgeModelsCatalog, ExtensionUiRequest, ModelInfo};
+use pi_desktop::session_pool::{PoolEvent, SessionPool};
+use pi_desktop::state::{
+    ActivePage, AppState, ChatMessageState, EffortMapEntry, PendingAttachment, SessionViewState,
+    ToolCallState, WidgetState, format_duration_human, format_duration_short,
+    format_thinking_preview, format_turn_time, summarize_tool_calls,
+};
+use crate::{
+    AttachmentChipItem, BreakdownRowItem, CatalogModelItem, CatalogProviderItem, ChatTurnItem,
+    CommandSuggestionItem, ContextPopoverData, DailyMetricBar, EffortMapRow, ExtensionDialogState,
+    MainWindow, MarkdownBlockItem, MarkdownListRow, ModelOptionItem, ProjectGroupItem,
+    ProjectPickerOption, SessionListItem, SettingToggleItem, StatusBarModuleItem, StatusChipItem,
+    StatusKvItem, StringEntryItem, TableRowItem, ThinkingLevelOptionItem, ToastItem,
+    ToolCallViewItem, TreeNodeItem, TurnSegmentItem, WidgetCardItem, WorkEntryItem,
+};
+
+#[derive(Debug, Clone)]
+enum InputModalMode {
+    OpenProject,
+    SwitchDraftProject,
+    RenameSession { session_key: String },
+}
+
+pub enum UiCommand {
+    SelectPage(i32),
+    SearchSessions(String),
+    SelectWorkspaceSort(String),
+    OpenProject,
+    OpenProjectPicker,
+    SwitchDraftProject(String),
+    AddProjectForDraft,
+    OpenProjectSettings(String),
+    NewChatGlobal,
+    NewChatInProject(String),
+    ToggleProject(String),
+    SelectSession(String),
+    RequestRenameSession(String, String),
+    DeleteSession(String),
+
+    ComposerTextChanged(String),
+    SendPrompt(String),
+    AbortRun,
+    ClearQueue,
+    OpenModelPicker,
+    RefreshModels,
+    ModelSearchChanged(String),
+    ToggleModelProvider(String),
+    FocusModelOption(String, String, bool, i32),
+    ClearModelFocus,
+    SelectModelWithEffort(String, String, String),
+    AttachImage,
+    RemoveAttachment(String),
+    ApplyCommand(String),
+    ToggleThinking(String),
+    ToggleWorkSegment(String),
+    ToggleStepTools(String),
+    ToggleTool(String, String),
+    CopyText(String),
+    LinkClicked(String),
+    LoadOlderTurns,
+    CompactSession,
+    ExportHtml,
+    OpenTreeModal,
+    TreeNavigate(String),
+    TreeFork(String),
+    TreeClone,
+    QuickPrompt(String),
+
+    AnalyticsRangeChanged(String),
+    AnalyticsRefresh { force: bool },
+
+    SettingsTabChanged(i32),
+    SettingsThemeSelected(String),
+    SettingsDefaultProviderChanged(String),
+    OpenSettingsModelPicker(String),
+    SettingsModelSearchChanged(String),
+    ToggleSettingsModelProvider(String),
+    SelectSettingsDefaultModel(String, String, String),
+    SettingsSaveGeneral {
+        provider: String,
+        model: String,
+        thinking: String,
+        hide_thinking: bool,
+        steering_mode: String,
+        follow_up_mode: String,
+        cache_warming: String,
+        default_trust: String,
+        max_idle_workers: String,
+        pi_path: String,
+    },
+    SettingsSaveToolsContext {
+        compaction_enabled: bool,
+        compaction_reserve: String,
+        compaction_keep: String,
+        retry_enabled: bool,
+        retry_max: String,
+        transport: String,
+        http_proxy: String,
+    },
+    SettingsToggleTool(String, bool),
+    SettingsToggleBuiltinExt(String, bool),
+    SettingsAddPackage(String),
+    SettingsRemovePackage(String),
+    SettingsAddExtPath(String),
+    SettingsRemoveExtPath(String),
+    RefreshCatalog,
+    SelectCatalogProvider(String),
+    StartAddProvider,
+    SaveProvider {
+        id: String,
+        name: String,
+        api: String,
+        base_url: String,
+        api_key: String,
+        auth_header: bool,
+    },
+    DeleteProvider(String),
+    FilterProviderModels(String),
+    ToggleCatalogModel(String, String, bool),
+    SetProviderModelsEnabled(String, bool),
+    StartAddModel,
+    OpenModelEditor(String, String),
+    CloseModelEditor,
+    UpdateEffortMapMode(String, String),
+    UpdateEffortMapValue(String, String),
+    SaveModelConfig {
+        provider: String,
+        is_new: bool,
+        is_custom: bool,
+        id: String,
+        name: String,
+        api: String,
+        reasoning: bool,
+        images: bool,
+        context: String,
+        max_tokens: String,
+        default_effort: String,
+        cost_in: String,
+        cost_out: String,
+        cost_cache_r: String,
+        cost_cache_w: String,
+    },
+    ResetModelOverride(String, String),
+    DeleteCustomModel(String, String),
+    SettingsToggleStatusModule(String, bool),
+    SettingsStatusContextStyle(String),
+    SettingsSaveStatusConfig {
+        warn_at: String,
+        crit_at: String,
+    },
+    SettingsReloadRuntime,
+
+    ProjectSettingsSaveTrust(String),
+    ProjectSettingsProviderChanged(String),
+    ProjectSettingsSaveGeneral {
+        provider: String,
+        model: String,
+        thinking: String,
+        hide_thinking: bool,
+        steering_mode: String,
+        follow_up_mode: String,
+    },
+    ProjectSettingsSaveContext {
+        compaction_enabled: bool,
+        compaction_reserve: String,
+        compaction_keep: String,
+        retry_enabled: bool,
+        retry_max: String,
+        transport: String,
+    },
+    ProjectSettingsToggleBuiltinExt(String, bool),
+    ProjectSettingsAddPackage(String),
+    ProjectSettingsRemovePackage(String),
+    ProjectSettingsAddExtPath(String),
+    ProjectSettingsRemoveExtPath(String),
+    ProjectSettingsSaveMcpJson(String),
+
+    ExtDialogValue(String),
+    ExtDialogConfirm(bool),
+    ExtDialogCancel,
+    InputModalSubmit(String),
+    InputModalClose,
+    DismissToast(String),
+    Shutdown,
+}
+
+struct ToastRecord {
+    id: String,
+    message: String,
+    kind: String,
+    created: Instant,
+}
+
+const KNOWN_BUILTIN_TOOLS: &[(&str, &str)] = &[
+    ("read", "Read file contents"),
+    ("bash", "Execute bash commands"),
+    ("powershell", "Execute PowerShell commands on Windows"),
+    ("edit", "Edit files with find/replace"),
+    ("write", "Write or overwrite files"),
+    ("grep", "Search file contents"),
+    ("find", "Find files by glob pattern"),
+    ("ls", "List directory contents"),
+    ("codemode", "Scripted multi-tool execution"),
+    ("tool_search", "Search and dynamically load tools"),
+];
+
+const EFFORT_LEVELS: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("minimal", "Minimal"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "Extra High"),
+    ("max", "Max"),
+];
+
+const BUILTIN_EXTENSIONS: &[(&str, &str)] = &[
+    ("builtin:mcp", "Built-in Model Context Protocol support"),
+    ("builtin:codemode", "Built-in scripted codemode tool"),
+    ("builtin:tool-search", "Built-in dynamic tool search"),
+    ("builtin:llama.cpp", "Built-in local llama.cpp integration"),
+];
+
+pub fn start_controller(ui: &MainWindow) -> mpsc::UnboundedSender<UiCommand> {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (pool_tx, pool_rx) = mpsc::unbounded_channel();
+
+    let ui_weak = ui.as_weak();
+    let cmd_tx_clone = cmd_tx.clone();
+
+    wire_ui_callbacks(ui, cmd_tx.clone());
+
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(4)
+            .build()
+            .expect("Failed to create tokio runtime");
+
+        rt.block_on(async move {
+            let pi_binary = resolve_pi_binary(None);
+            let bridge_path = resolve_bridge_extension();
+            let control_cwd = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+
+            info!(
+                "Starting pi-desktop backend: pi={}, bridge={:?}",
+                pi_binary.display(),
+                bridge_path
+            );
+
+            let pool = Arc::new(SessionPool::new(
+                pi_binary,
+                bridge_path,
+                control_cwd,
+                6,
+                Vec::new(),
+                pool_tx,
+            ));
+
+            let state = Arc::new(Mutex::new(AppState::default()));
+            let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::new(Mutex::new(Vec::new()));
+            let input_mode: Arc<Mutex<Option<InputModalMode>>> = Arc::new(Mutex::new(None));
+
+            run_event_loop(
+                ui_weak,
+                pool,
+                state,
+                toasts,
+                input_mode,
+                cmd_tx_clone,
+                cmd_rx,
+                pool_rx,
+            )
+            .await;
+        });
+    });
+
+    cmd_tx
+}
+
+fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
+    let send = |tx: &mpsc::UnboundedSender<UiCommand>, cmd: UiCommand| {
+        let _ = tx.send(cmd);
+    };
+
+    macro_rules! bind {
+        ($cb:ident, $($arg:ident),* => $cmd:expr) => {{
+            let t = tx.clone();
+            ui.$cb(move |$($arg),*| {
+                send(&t, $cmd);
+            });
+        }};
+    }
+
+    bind!(on_select_page, p => UiCommand::SelectPage(p));
+    bind!(on_search_sessions, q => UiCommand::SearchSessions(q.to_string()));
+    bind!(on_select_workspace_sort, s => UiCommand::SelectWorkspaceSort(s.to_string()));
+    bind!(on_open_project, => UiCommand::OpenProject);
+    bind!(on_open_project_picker, => UiCommand::OpenProjectPicker);
+    bind!(on_switch_draft_project, cwd => UiCommand::SwitchDraftProject(cwd.to_string()));
+    bind!(on_add_project_for_draft, => UiCommand::AddProjectForDraft);
+    bind!(on_open_project_settings, cwd => UiCommand::OpenProjectSettings(cwd.to_string()));
+    bind!(on_new_chat_global, => UiCommand::NewChatGlobal);
+    bind!(on_new_chat_in_project, cwd => UiCommand::NewChatInProject(cwd.to_string()));
+    bind!(on_toggle_project, cwd => UiCommand::ToggleProject(cwd.to_string()));
+    bind!(on_select_session, k => UiCommand::SelectSession(k.to_string()));
+    bind!(on_request_rename_session, k, t_old => UiCommand::RequestRenameSession(k.to_string(), t_old.to_string()));
+    bind!(on_delete_session, p => UiCommand::DeleteSession(p.to_string()));
+
+    bind!(on_composer_text_changed, s => UiCommand::ComposerTextChanged(s.to_string()));
+    bind!(on_send_prompt, b => UiCommand::SendPrompt(b.to_string()));
+    bind!(on_abort_run, => UiCommand::AbortRun);
+    bind!(on_clear_queue, => UiCommand::ClearQueue);
+    bind!(on_open_model_picker, => UiCommand::OpenModelPicker);
+    bind!(on_refresh_models, => UiCommand::RefreshModels);
+    bind!(on_model_search_changed, q => UiCommand::ModelSearchChanged(q.to_string()));
+    bind!(on_toggle_model_provider, p => UiCommand::ToggleModelProvider(p.to_string()));
+    bind!(on_focus_model_option, p, id, r, idx => UiCommand::FocusModelOption(p.to_string(), id.to_string(), r, idx));
+    bind!(on_clear_model_focus, => UiCommand::ClearModelFocus);
+    bind!(on_select_model_with_effort, p, id, lvl => UiCommand::SelectModelWithEffort(p.to_string(), id.to_string(), lvl.to_string()));
+    bind!(on_attach_image, => UiCommand::AttachImage);
+    bind!(on_remove_attachment, id => UiCommand::RemoveAttachment(id.to_string()));
+    bind!(on_apply_command, name => UiCommand::ApplyCommand(name.to_string()));
+    bind!(on_toggle_thinking, id => UiCommand::ToggleThinking(id.to_string()));
+    bind!(on_toggle_work_segment, wid => UiCommand::ToggleWorkSegment(wid.to_string()));
+    bind!(on_toggle_step_tools, sid => UiCommand::ToggleStepTools(sid.to_string()));
+    bind!(on_toggle_tool, mid, tid => UiCommand::ToggleTool(mid.to_string(), tid.to_string()));
+    bind!(on_copy_text, s => UiCommand::CopyText(s.to_string()));
+    bind!(on_link_clicked, u => UiCommand::LinkClicked(u.to_string()));
+    bind!(on_load_older_turns, => UiCommand::LoadOlderTurns);
+    bind!(on_compact_session, => UiCommand::CompactSession);
+    bind!(on_export_session_html, => UiCommand::ExportHtml);
+    bind!(on_open_tree_modal, => UiCommand::OpenTreeModal);
+    bind!(on_tree_navigate, id => UiCommand::TreeNavigate(id.to_string()));
+    bind!(on_tree_fork, id => UiCommand::TreeFork(id.to_string()));
+    bind!(on_tree_clone, => UiCommand::TreeClone);
+    bind!(on_quick_prompt, p => UiCommand::QuickPrompt(p.to_string()));
+
+    bind!(on_analytics_range_changed, r => UiCommand::AnalyticsRangeChanged(r.to_string()));
+    bind!(on_analytics_refresh, => UiCommand::AnalyticsRefresh { force: true });
+
+    bind!(on_settings_tab_changed, t_idx => UiCommand::SettingsTabChanged(t_idx));
+    bind!(on_settings_theme_selected, m => UiCommand::SettingsThemeSelected(m.to_string()));
+    bind!(on_settings_default_provider_changed, p => UiCommand::SettingsDefaultProviderChanged(p.to_string()));
+    bind!(on_open_settings_model_picker, target => UiCommand::OpenSettingsModelPicker(target.to_string()));
+    bind!(on_settings_model_search_changed, q => UiCommand::SettingsModelSearchChanged(q.to_string()));
+    bind!(on_toggle_settings_model_provider, p => UiCommand::ToggleSettingsModelProvider(p.to_string()));
+    bind!(on_select_settings_default_model, target, p, id => UiCommand::SelectSettingsDefaultModel(target.to_string(), p.to_string(), id.to_string()));
+    bind!(on_settings_toggle_tool, k, e => UiCommand::SettingsToggleTool(k.to_string(), e));
+    bind!(on_settings_toggle_builtin_ext, k, e => UiCommand::SettingsToggleBuiltinExt(k.to_string(), e));
+    bind!(on_settings_add_package, p => UiCommand::SettingsAddPackage(p.to_string()));
+    bind!(on_settings_remove_package, p => UiCommand::SettingsRemovePackage(p.to_string()));
+    bind!(on_settings_add_ext_path, p => UiCommand::SettingsAddExtPath(p.to_string()));
+    bind!(on_settings_remove_ext_path, p => UiCommand::SettingsRemoveExtPath(p.to_string()));
+    bind!(on_refresh_catalog, => UiCommand::RefreshCatalog);
+    bind!(on_select_catalog_provider, id => UiCommand::SelectCatalogProvider(id.to_string()));
+    bind!(on_start_add_provider, => UiCommand::StartAddProvider);
+    bind!(on_delete_provider, id => UiCommand::DeleteProvider(id.to_string()));
+    bind!(on_filter_provider_models, q => UiCommand::FilterProviderModels(q.to_string()));
+    bind!(on_toggle_catalog_model, p, id, e => UiCommand::ToggleCatalogModel(p.to_string(), id.to_string(), e));
+    bind!(on_set_provider_models_enabled, p, e => UiCommand::SetProviderModelsEnabled(p.to_string(), e));
+    bind!(on_start_add_model, => UiCommand::StartAddModel);
+    bind!(on_open_model_editor, p, id => UiCommand::OpenModelEditor(p.to_string(), id.to_string()));
+    bind!(on_close_model_editor, => UiCommand::CloseModelEditor);
+    bind!(on_update_effort_map_mode, l, m => UiCommand::UpdateEffortMapMode(l.to_string(), m.to_string()));
+    bind!(on_update_effort_map_value, l, v => UiCommand::UpdateEffortMapValue(l.to_string(), v.to_string()));
+    bind!(on_reset_model_override, p, id => UiCommand::ResetModelOverride(p.to_string(), id.to_string()));
+    bind!(on_delete_custom_model, p, id => UiCommand::DeleteCustomModel(p.to_string(), id.to_string()));
+    bind!(on_settings_toggle_status_module, k, e => UiCommand::SettingsToggleStatusModule(k.to_string(), e));
+    bind!(on_settings_status_context_style_changed, s => UiCommand::SettingsStatusContextStyle(s.to_string()));
+    bind!(on_settings_reload_runtime, => UiCommand::SettingsReloadRuntime);
+
+    bind!(on_project_settings_save_trust, d => UiCommand::ProjectSettingsSaveTrust(d.to_string()));
+    bind!(on_project_settings_provider_changed, p => UiCommand::ProjectSettingsProviderChanged(p.to_string()));
+    bind!(on_project_settings_toggle_builtin_ext, k, e => UiCommand::ProjectSettingsToggleBuiltinExt(k.to_string(), e));
+    bind!(on_project_settings_add_package, p => UiCommand::ProjectSettingsAddPackage(p.to_string()));
+    bind!(on_project_settings_remove_package, p => UiCommand::ProjectSettingsRemovePackage(p.to_string()));
+    bind!(on_project_settings_add_ext_path, p => UiCommand::ProjectSettingsAddExtPath(p.to_string()));
+    bind!(on_project_settings_remove_ext_path, p => UiCommand::ProjectSettingsRemoveExtPath(p.to_string()));
+    bind!(on_project_settings_save_mcp_json, j => UiCommand::ProjectSettingsSaveMcpJson(j.to_string()));
+
+    bind!(on_ext_dialog_value, v => UiCommand::ExtDialogValue(v.to_string()));
+    bind!(on_ext_dialog_confirm, c => UiCommand::ExtDialogConfirm(c));
+    bind!(on_ext_dialog_cancel, => UiCommand::ExtDialogCancel);
+    bind!(on_input_modal_submit, v => UiCommand::InputModalSubmit(v.to_string()));
+    bind!(on_input_modal_close, => UiCommand::InputModalClose);
+    bind!(on_dismiss_toast, id => UiCommand::DismissToast(id.to_string()));
+
+    // Multi-field settings save callbacks read directly from UI properties
+    {
+        let t = tx.clone();
+        let w = ui.as_weak();
+        ui.on_settings_save_general(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::SettingsSaveGeneral {
+                    provider: u.get_settings_default_provider().to_string(),
+                    model: u.get_settings_default_model().to_string(),
+                    thinking: u.get_settings_default_thinking().to_string(),
+                    hide_thinking: u.get_settings_hide_thinking(),
+                    steering_mode: u.get_settings_steering_mode().to_string(),
+                    follow_up_mode: u.get_settings_follow_up_mode().to_string(),
+                    cache_warming: u.get_settings_cache_warming().to_string(),
+                    default_trust: u.get_settings_default_project_trust().to_string(),
+                    max_idle_workers: u.get_settings_max_idle_workers().to_string(),
+                    pi_path: u.get_settings_pi_path().to_string(),
+                });
+            }
+        });
+    }
+    {
+        let t = tx.clone();
+        let w = ui.as_weak();
+        ui.on_settings_save_tools_context(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::SettingsSaveToolsContext {
+                    compaction_enabled: u.get_settings_compaction_enabled(),
+                    compaction_reserve: u.get_settings_compaction_reserve().to_string(),
+                    compaction_keep: u.get_settings_compaction_keep().to_string(),
+                    retry_enabled: u.get_settings_retry_enabled(),
+                    retry_max: u.get_settings_retry_max().to_string(),
+                    transport: u.get_settings_transport_mode().to_string(),
+                    http_proxy: u.get_settings_http_proxy().to_string(),
+                });
+            }
+        });
+    }
+    {
+        let t = tx.clone();
+        let w = ui.as_weak();
+        ui.on_settings_save_status_config(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::SettingsSaveStatusConfig {
+                    warn_at: u.get_settings_ctx_warn_at().to_string(),
+                    crit_at: u.get_settings_ctx_crit_at().to_string(),
+                });
+            }
+        });
+    }
+    {
+        let t = tx.clone();
+        let w = ui.as_weak();
+        ui.on_project_settings_save_general(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::ProjectSettingsSaveGeneral {
+                    provider: u.get_project_settings_provider().to_string(),
+                    model: u.get_project_settings_model().to_string(),
+                    thinking: u.get_project_settings_thinking().to_string(),
+                    hide_thinking: u.get_project_settings_hide_thinking(),
+                    steering_mode: u.get_project_settings_steering().to_string(),
+                    follow_up_mode: u.get_project_settings_follow_up().to_string(),
+                });
+            }
+        });
+    }
+    {
+        let t = tx.clone();
+        let w = ui.as_weak();
+        ui.on_save_provider(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::SaveProvider {
+                    id: u.get_edit_provider_id().to_string(),
+                    name: u.get_edit_provider_name().to_string(),
+                    api: u.get_edit_provider_api().to_string(),
+                    base_url: u.get_edit_provider_base_url().to_string(),
+                    api_key: u.get_edit_provider_api_key().to_string(),
+                    auth_header: u.get_edit_provider_auth_header(),
+                });
+            }
+        });
+    }
+    {
+        let t = tx.clone();
+        let w = ui.as_weak();
+        ui.on_save_model_config(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::SaveModelConfig {
+                    provider: u.get_edit_provider_id().to_string(),
+                    is_new: u.get_edit_model_is_new(),
+                    is_custom: u.get_edit_model_is_custom(),
+                    id: u.get_edit_model_id().to_string(),
+                    name: u.get_edit_model_name().to_string(),
+                    api: u.get_edit_model_api().to_string(),
+                    reasoning: u.get_edit_model_reasoning(),
+                    images: u.get_edit_model_images(),
+                    context: u.get_edit_model_context().to_string(),
+                    max_tokens: u.get_edit_model_max_tokens().to_string(),
+                    default_effort: u.get_edit_model_default_effort().to_string(),
+                    cost_in: u.get_edit_model_cost_in().to_string(),
+                    cost_out: u.get_edit_model_cost_out().to_string(),
+                    cost_cache_r: u.get_edit_model_cost_cache_r().to_string(),
+                    cost_cache_w: u.get_edit_model_cost_cache_w().to_string(),
+                });
+            }
+        });
+    }
+    {
+        let t = tx;
+        let w = ui.as_weak();
+        ui.on_project_settings_save_context(move || {
+            if let Some(u) = w.upgrade() {
+                let _ = t.send(UiCommand::ProjectSettingsSaveContext {
+                    compaction_enabled: u.get_project_settings_compaction_enabled(),
+                    compaction_reserve: u.get_project_settings_compaction_reserve().to_string(),
+                    compaction_keep: u.get_project_settings_compaction_keep().to_string(),
+                    retry_enabled: u.get_project_settings_retry_enabled(),
+                    retry_max: u.get_project_settings_retry_max().to_string(),
+                    transport: u.get_project_settings_transport().to_string(),
+                });
+            }
+        });
+    }
+}
+
+async fn push_toast(
+    ui: &Weak<MainWindow>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    message: impl Into<String>,
+    kind: &str,
+) {
+    let msg = message.into();
+    if msg.trim().is_empty() {
+        return;
+    }
+    let id = Uuid::new_v4().to_string();
+    {
+        let mut guard = toasts.lock().await;
+        guard.push(ToastRecord {
+            id,
+            message: msg,
+            kind: kind.to_string(),
+            created: Instant::now(),
+        });
+        if guard.len() > 5 {
+            guard.remove(0);
+        }
+    }
+    sync_toasts(ui, toasts).await;
+}
+
+async fn sync_toasts(ui: &Weak<MainWindow>, toasts: &Arc<Mutex<Vec<ToastRecord>>>) {
+    let items: Vec<ToastItem> = toasts
+        .lock()
+        .await
+        .iter()
+        .map(|t| ToastItem {
+            id: SharedString::from(t.id.clone()),
+            message: SharedString::from(t.message.clone()),
+            kind: SharedString::from(t.kind.clone()),
+        })
+        .collect();
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_toasts(ModelRc::from(Rc::new(VecModel::from(items))));
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_event_loop(
+    ui: Weak<MainWindow>,
+    pool: Arc<SessionPool>,
+    state: Arc<Mutex<AppState>>,
+    toasts: Arc<Mutex<Vec<ToastRecord>>>,
+    input_mode: Arc<Mutex<Option<InputModalMode>>>,
+    cmd_tx: mpsc::UnboundedSender<UiCommand>,
+    mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
+    mut pool_rx: mpsc::UnboundedReceiver<PoolEvent>,
+) {
+    // Initial bootstrap in background so the window renders immediately
+    {
+        let ui_b = ui.clone();
+        let pool_b = pool.clone();
+        let state_b = state.clone();
+        let toasts_b = toasts.clone();
+        let cmd_tx_b = cmd_tx.clone();
+        tokio::spawn(async move {
+            match pool_b.fetch_config(None).await {
+                Ok(cfg) => {
+                    let mut st = state_b.lock().await;
+                    let pi_path = cfg
+                        .desktop
+                        .get("piPath")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(String::from);
+                    let max_idle = cfg
+                        .desktop
+                        .get("maxIdleWorkers")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(6) as usize;
+                    st.config = cfg;
+                    st.sync_desktop_config();
+                    drop(st);
+                    if let Some(p) = pi_path {
+                        pool_b.set_pi_binary(PathBuf::from(p)).await;
+                    }
+                    pool_b.set_max_idle_workers(max_idle).await;
+                    sync_all(&ui_b, &state_b).await;
+                    sync_settings(&ui_b, &state_b).await;
+                }
+                Err(e) => {
+                    warn!("Initial config-get failed: {e}");
+                    push_toast(&ui_b, &toasts_b, format!("Bridge startup warning: {e}"), "warning").await;
+                }
+            }
+
+            if let Ok(sess_data) = pool_b.fetch_sessions().await {
+                let first_key = {
+                    let mut st = state_b.lock().await;
+                    st.sessions_list = sess_data.sessions;
+                    st.branches = sess_data.branches;
+                    st.sessions_list.first().map(|s| s.path.clone())
+                };
+                sync_sidebar(&ui_b, &state_b).await;
+                if let Some(key) = first_key {
+                    let _ = cmd_tx_b.send(UiCommand::SelectSession(key));
+                }
+            }
+
+            let active_key_b = state_b.lock().await.active_session_key.clone();
+            if let Ok(catalog) = pool_b
+                .fetch_models_catalog_for(active_key_b.as_deref())
+                .await
+            {
+                {
+                    let mut st = state_b.lock().await;
+                    if st.selected_catalog_provider.is_empty()
+                        && let Some(first) = catalog.providers.first()
+                    {
+                        st.selected_catalog_provider = first.id.clone();
+                    }
+                    st.models_catalog = catalog;
+                }
+                sync_models_catalog(&ui_b, &state_b).await;
+                sync_settings(&ui_b, &state_b).await;
+            }
+
+            if let Ok(analytics) = pool_b.fetch_analytics("30d", None, false).await {
+                {
+                    let mut st = state_b.lock().await;
+                    st.analytics_cache.insert(
+                        ("30d".to_string(), String::new()),
+                        (Instant::now(), analytics.clone()),
+                    );
+                    st.analytics = analytics;
+                }
+                sync_analytics(&ui_b, &state_b).await;
+                sync_footer(&ui_b, &state_b).await;
+            }
+        });
+    }
+
+    let mut dirty_chat = false;
+    let mut dirty_footer = false;
+    let mut dirty_sidebar = false;
+    let mut flush_interval = tokio::time::interval(Duration::from_millis(32));
+    let mut toast_interval = tokio::time::interval(Duration::from_secs(2));
+
+    loop {
+        tokio::select! {
+            Some(ev) = pool_rx.recv() => {
+                match ev {
+                    PoolEvent::SessionEvent { session_key, event } => {
+                        let etype = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if etype == "agent_start" {
+                            pool.mark_busy(&session_key, true).await;
+                            dirty_sidebar = true;
+                        } else if etype == "agent_settled" {
+                            pool.mark_busy(&session_key, false).await;
+                            dirty_sidebar = true;
+                            // Refresh stats, re-key ephemeral session if persisted, and reload list
+                            let pool_c = pool.clone();
+                            let state_c = state.clone();
+                            let ui_c = ui.clone();
+                            let sk = session_key.clone();
+                            tokio::spawn(async move {
+                                let effective_key = if sk.starts_with("ephemeral:") {
+                                    maybe_rekey_ephemeral(&pool_c, &state_c, &sk).await
+                                } else {
+                                    sk
+                                };
+                                if let Some(w) = pool_c.get_worker(&effective_key).await
+                                    && let Ok(resp) = w.call(json!({ "type": "get_session_stats" })).await
+                                    && resp.success
+                                    && let Some(d) = resp.data
+                                    && let Ok(stats) = serde_json::from_value(d)
+                                {
+                                    let mut st = state_c.lock().await;
+                                    if let Some(sv) = st.sessions.get_mut(&effective_key) {
+                                        sv.stats = stats;
+                                    }
+                                    drop(st);
+                                    sync_footer(&ui_c, &state_c).await;
+                                }
+                                if let Ok(sess_data) = pool_c.fetch_sessions().await {
+                                    let mut st = state_c.lock().await;
+                                    st.sessions_list = sess_data.sessions;
+                                    st.branches = sess_data.branches;
+                                    drop(st);
+                                    sync_sidebar(&ui_c, &state_c).await;
+                                }
+                            });
+                        }
+
+                        let mut st = state.lock().await;
+                        let is_active = st.active_session_key.as_deref() == Some(&session_key);
+                        if let Some(sv) = st.sessions.get_mut(&session_key) {
+                            let changed = sv.apply_event(&event);
+                            if changed && is_active {
+                                dirty_chat = true;
+                                dirty_footer = true;
+                            }
+                            if etype == "session_info_changed" {
+                                dirty_sidebar = true;
+                            }
+                        }
+                    }
+                    PoolEvent::Telemetry { session_key, telemetry } => {
+                        let models_sig_changed = {
+                            let mut st = state.lock().await;
+                            let is_active = st.active_session_key.as_deref() == Some(&session_key);
+                            let branch_update = if !telemetry.cwd.is_empty() {
+                                telemetry
+                                    .git_branch
+                                    .as_ref()
+                                    .map(|b| (telemetry.cwd.clone(), b.clone()))
+                            } else {
+                                None
+                            };
+                            if let Some((cwd, b)) = branch_update {
+                                st.branches.insert(cwd, b);
+                            }
+                            let mut sig_changed = false;
+                            if let Some(sv) = st.sessions.get_mut(&session_key) {
+                                let new_sig = telemetry.models_signature.clone();
+                                if !new_sig.is_empty() && sv.last_models_signature != new_sig {
+                                    sig_changed = !sv.last_models_signature.is_empty();
+                                    sv.last_models_signature = new_sig;
+                                }
+                                sv.telemetry = telemetry;
+                                if is_active {
+                                    dirty_footer = true;
+                                }
+                            }
+                            sig_changed
+                        };
+                        if models_sig_changed {
+                            refresh_worker_models_in_bg(&ui, &pool, &state, session_key).await;
+                        }
+                    }
+                    PoolEvent::ExtensionUi { session_key, request } => {
+                        handle_extension_ui(&ui, &pool, &state, &toasts, session_key, request).await;
+                        dirty_footer = true;
+                        dirty_sidebar = true;
+                    }
+                    PoolEvent::WorkerExited { session_key, stderr_tail } => {
+                        pool.mark_busy(&session_key, false).await;
+                        pool.mark_dialog(&session_key, false).await;
+                        let count = pool.active_count().await;
+                        {
+                            let mut st = state.lock().await;
+                            st.active_worker_count = count;
+                            if let Some(sv) = st.sessions.get_mut(&session_key) {
+                                sv.is_streaming = false;
+                                sv.is_compacting = false;
+                            }
+                        }
+                        dirty_sidebar = true;
+                        if session_key != "__control__" && !stderr_tail.trim().is_empty() {
+                            warn!("Worker {session_key} exited: {}", stderr_tail.trim());
+                        }
+                    }
+                }
+            }
+            Some(cmd) = cmd_rx.recv() => {
+                if matches!(cmd, UiCommand::Shutdown) {
+                    break;
+                }
+                handle_ui_command(
+                    cmd,
+                    &ui,
+                    &pool,
+                    &state,
+                    &toasts,
+                    &input_mode,
+                    &cmd_tx,
+                ).await;
+            }
+            _ = flush_interval.tick() => {
+                if dirty_chat {
+                    dirty_chat = false;
+                    sync_active_chat(&ui, &state, true).await;
+                }
+                if dirty_footer {
+                    dirty_footer = false;
+                    sync_footer(&ui, &state).await;
+                }
+                if dirty_sidebar {
+                    dirty_sidebar = false;
+                    sync_sidebar(&ui, &state).await;
+                }
+            }
+            _ = toast_interval.tick() => {
+                let changed = {
+                    let mut guard = toasts.lock().await;
+                    let before = guard.len();
+                    guard.retain(|t| t.created.elapsed() < Duration::from_secs(5));
+                    guard.len() != before
+                };
+                if changed {
+                    sync_toasts(&ui, &toasts).await;
+                }
+            }
+            else => break,
+        }
+    }
+
+    pool.shutdown_all().await;
+}
+
+async fn handle_extension_ui(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    session_key: String,
+    req: ExtensionUiRequest,
+) {
+    match req.method.as_str() {
+        "notify" => {
+            let kind = req.notify_type.as_deref().unwrap_or("info");
+            let msg = req.message.unwrap_or_default();
+            push_toast(ui, toasts, msg, kind).await;
+        }
+        "setStatus" => {
+            if let Some(key) = req.status_key {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.sessions.get_mut(&session_key) {
+                    match req.status_text {
+                        Some(text) if !text.is_empty() => {
+                            sv.statuses.insert(key, text);
+                        }
+                        _ => {
+                            sv.statuses.remove(&key);
+                        }
+                    }
+                }
+            }
+        }
+        "setWidget" => {
+            if let Some(key) = req.widget_key {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.sessions.get_mut(&session_key) {
+                    match req.widget_lines {
+                        Some(lines) if !lines.is_empty() => {
+                            sv.widgets.insert(
+                                key.clone(),
+                                WidgetState {
+                                    key,
+                                    lines,
+                                    placement: req
+                                        .widget_placement
+                                        .unwrap_or_else(|| "aboveEditor".to_string()),
+                                },
+                            );
+                        }
+                        _ => {
+                            sv.widgets.remove(&key);
+                        }
+                    }
+                }
+                drop(st);
+                sync_widgets(ui, state).await;
+            }
+        }
+        "setTitle" => {
+            if let Some(title) = req.title {
+                let _ = slint::invoke_from_event_loop({
+                    let ui = ui.clone();
+                    move || {
+                        if let Some(u) = ui.upgrade() {
+                            u.set_window_title(SharedString::from(title));
+                        }
+                    }
+                });
+            }
+        }
+        "set_editor_text" => {
+            if let Some(text) = req.text {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.sessions.get_mut(&session_key) {
+                    sv.draft_text = text.clone();
+                }
+                let is_active = st.active_session_key.as_deref() == Some(&session_key);
+                drop(st);
+                if is_active {
+                    let _ = slint::invoke_from_event_loop({
+                        let ui = ui.clone();
+                        move || {
+                            if let Some(u) = ui.upgrade() {
+                                u.set_composer_text(SharedString::from(text));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        "select" | "confirm" | "input" | "editor" => {
+            pool.mark_dialog(&session_key, true).await;
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.sessions.get_mut(&session_key) {
+                    sv.pending_dialogs.push(req);
+                } else {
+                    st.control_dialogs.push(req);
+                }
+            }
+            sync_dialog(ui, state).await;
+        }
+        _ => {}
+    }
+}
+
+async fn handle_ui_command(
+    cmd: UiCommand,
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    input_mode: &Arc<Mutex<Option<InputModalMode>>>,
+    cmd_tx: &mpsc::UnboundedSender<UiCommand>,
+) {
+    match cmd {
+        UiCommand::SelectPage(page) => {
+            {
+                let mut st = state.lock().await;
+                st.active_page = match page {
+                    1 => ActivePage::Analytics,
+                    2 => ActivePage::Settings,
+                    3 => ActivePage::ProjectSettings,
+                    _ => ActivePage::Conversations,
+                };
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_active_page(page);
+                    }
+                }
+            });
+            if page == 1 {
+                let _ = cmd_tx.send(UiCommand::AnalyticsRefresh { force: false });
+            } else if page == 2 {
+                let need_catalog = state.lock().await.models_catalog.providers.is_empty();
+                sync_settings(ui, state).await;
+                sync_models_catalog(ui, state).await;
+                if need_catalog {
+                    let _ = cmd_tx.send(UiCommand::RefreshCatalog);
+                }
+            }
+        }
+        UiCommand::SearchSessions(q) => {
+            state.lock().await.sidebar_search = q;
+            sync_sidebar(ui, state).await;
+        }
+        UiCommand::SelectWorkspaceSort(sort) => {
+            let valid = if matches!(sort.as_str(), "recent" | "name" | "sessions") {
+                sort
+            } else {
+                "recent".to_string()
+            };
+            let cwd = {
+                let mut st = state.lock().await;
+                st.workspace_sort = valid.clone();
+                st.active_cwd()
+            };
+            sync_sidebar(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            tokio::spawn(async move {
+                if let Ok(cfg) = pool_c
+                    .save_config(
+                        "desktop",
+                        json!({ "workspaceSort": valid }),
+                        false,
+                        cwd.as_deref(),
+                    )
+                    .await
+                {
+                    state_c.lock().await.config = cfg;
+                }
+            });
+        }
+        UiCommand::OpenProject => {
+            let ui_c = ui.clone();
+            let input_c = input_mode.clone();
+            let state_c = state.clone();
+            let cmd_tx_c = cmd_tx.clone();
+            tokio::spawn(async move {
+                match pick_folder_dialog().await {
+                    FolderPickResult::Selected(path) => {
+                        let p_str = path.to_string_lossy().to_string();
+                        {
+                            let mut st = state_c.lock().await;
+                            if !st.is_conversations_cwd(&p_str) && !st.extra_projects.contains(&p_str) {
+                                st.extra_projects.push(p_str.clone());
+                            }
+                        }
+                        let _ = cmd_tx_c.send(UiCommand::NewChatInProject(p_str));
+                    }
+                    FolderPickResult::Cancelled => {}
+                    FolderPickResult::Unavailable => {
+                        *input_c.lock().await = Some(InputModalMode::OpenProject);
+                        let default_val = dirs::home_dir()
+                            .unwrap_or_else(|| PathBuf::from("."))
+                            .to_string_lossy()
+                            .to_string();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_c.upgrade() {
+                                u.set_input_modal_title(SharedString::from("Open Project Folder"));
+                                u.set_input_modal_placeholder(SharedString::from("/path/to/project"));
+                                u.set_input_modal_value(SharedString::from(default_val));
+                                u.set_input_modal_open(true);
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        UiCommand::OpenProjectPicker => {
+            let (is_standalone, options) = {
+                let st = state.lock().await;
+                let active_cwd = st.active_cwd().unwrap_or_default();
+                let is_standalone = active_cwd.is_empty() || st.is_conversations_cwd(&active_cwd);
+
+                let mut seen: BTreeMap<String, (i64, usize)> = BTreeMap::new();
+                for p in &st.extra_projects {
+                    if !st.is_conversations_cwd(p) {
+                        seen.entry(p.clone()).or_insert((0, 0));
+                    }
+                }
+                for s in &st.sessions_list {
+                    if s.cwd.is_empty() || st.is_conversations_cwd(&s.cwd) {
+                        continue;
+                    }
+                    let entry = seen.entry(s.cwd.clone()).or_insert((0, 0));
+                    if s.modified_ms > entry.0 {
+                        entry.0 = s.modified_ms;
+                    }
+                    entry.1 += 1;
+                }
+                let mut list: Vec<(String, i64, usize)> =
+                    seen.into_iter().map(|(c, (ms, cnt))| (c, ms, cnt)).collect();
+                match st.workspace_sort.as_str() {
+                    "name" => list.sort_by(|a, b| {
+                        folder_display_name(&a.0)
+                            .to_lowercase()
+                            .cmp(&folder_display_name(&b.0).to_lowercase())
+                    }),
+                    "sessions" => list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1))),
+                    _ => list.sort_by(|a, b| b.1.cmp(&a.1)),
+                }
+                let opts: Vec<ProjectPickerOption> = list
+                    .into_iter()
+                    .map(|(cwd, _, _)| ProjectPickerOption {
+                        is_selected: !is_standalone && cwd == active_cwd,
+                        name: SharedString::from(folder_display_name(&cwd)),
+                        branch: SharedString::from(st.branches.get(&cwd).cloned().unwrap_or_default()),
+                        cwd: SharedString::from(cwd),
+                    })
+                    .collect();
+                (is_standalone, opts)
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_active_is_standalone(is_standalone);
+                        u.set_project_picker_options(ModelRc::from(Rc::new(VecModel::from(options))));
+                        u.set_project_popover_open(true);
+                    }
+                }
+            });
+        }
+        UiCommand::SwitchDraftProject(target_cwd) => {
+            let switch_info = {
+                let mut st = state.lock().await;
+                let Some(old_key) = st.active_session_key.clone() else {
+                    return;
+                };
+                let Some(old_sv) = st.sessions.get(&old_key) else {
+                    return;
+                };
+                if !old_key.starts_with("ephemeral:")
+                    || old_sv.has_sent_message
+                    || !old_sv.messages.is_empty()
+                    || old_sv.is_streaming
+                {
+                    None
+                } else {
+                    let next_cwd = if target_cwd.trim().is_empty() {
+                        let d = st.conversations_dir();
+                        let _ = std::fs::create_dir_all(&d);
+                        d.to_string_lossy().to_string()
+                    } else {
+                        target_cwd.trim().to_string()
+                    };
+                    if old_sv.cwd == next_cwd {
+                        return;
+                    }
+                    let draft_text = old_sv.draft_text.clone();
+                    let attachments = old_sv.attachments.clone();
+                    st.sessions.remove(&old_key);
+                    let new_key = format!("ephemeral:{}", Uuid::new_v4());
+                    let mut new_sv = SessionViewState::new(new_key.clone(), next_cwd.clone(), None);
+                    new_sv.draft_text = draft_text;
+                    new_sv.attachments = attachments;
+                    st.sessions.insert(new_key.clone(), new_sv);
+                    st.active_session_key = Some(new_key.clone());
+                    st.active_page = ActivePage::Conversations;
+                    Some((old_key, new_key, next_cwd))
+                }
+            };
+            let Some((old_key, new_key, next_cwd)) = switch_info else {
+                return;
+            };
+            sync_all(ui, state).await;
+            sync_composer_from_active(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                pool_c.remove_worker(&old_key).await;
+                match pool_c
+                    .ensure_session_worker(&new_key, PathBuf::from(&next_cwd), None)
+                    .await
+                {
+                    Ok((worker, is_new)) => {
+                        if is_new && let Ok(hs) = pool_c.handshake(&worker).await {
+                            let count = pool_c.active_count().await;
+                            let mut st = state_c.lock().await;
+                            st.active_worker_count = count;
+                            if let Some(sv) = st.sessions.get_mut(&new_key) {
+                                sv.state = hs.state;
+                                sv.stats = hs.stats;
+                                sv.last_models_signature = compute_models_signature(&hs.models);
+                                sv.available_models = hs.models;
+                                sv.available_thinking_levels = hs.thinking_levels;
+                                sv.commands = hs.commands;
+                            }
+                            drop(st);
+                            sync_all(&ui_c, &state_c).await;
+                        }
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Failed to start pi: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::AddProjectForDraft => {
+            let ui_c = ui.clone();
+            let input_c = input_mode.clone();
+            let state_c = state.clone();
+            let cmd_tx_c = cmd_tx.clone();
+            tokio::spawn(async move {
+                match pick_folder_dialog().await {
+                    FolderPickResult::Selected(path) => {
+                        let p_str = path.to_string_lossy().to_string();
+                        {
+                            let mut st = state_c.lock().await;
+                            if !st.is_conversations_cwd(&p_str) && !st.extra_projects.contains(&p_str) {
+                                st.extra_projects.push(p_str.clone());
+                            }
+                        }
+                        let _ = cmd_tx_c.send(UiCommand::SwitchDraftProject(p_str));
+                    }
+                    FolderPickResult::Cancelled => {}
+                    FolderPickResult::Unavailable => {
+                        *input_c.lock().await = Some(InputModalMode::SwitchDraftProject);
+                        let default_val = dirs::home_dir()
+                            .unwrap_or_else(|| PathBuf::from("."))
+                            .to_string_lossy()
+                            .to_string();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_c.upgrade() {
+                                u.set_input_modal_title(SharedString::from("Add Project Folder"));
+                                u.set_input_modal_placeholder(SharedString::from("/path/to/project"));
+                                u.set_input_modal_value(SharedString::from(default_val));
+                                u.set_input_modal_open(true);
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        UiCommand::NewChatGlobal => {
+            cleanup_abandoned_draft(pool, state).await;
+            let key = format!("ephemeral:{}", Uuid::new_v4());
+            let conv_dir = {
+                let mut st = state.lock().await;
+                let dir = st.conversations_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let cwd = dir.to_string_lossy().to_string();
+                st.sessions.insert(
+                    key.clone(),
+                    SessionViewState::new(key.clone(), cwd.clone(), None),
+                );
+                st.active_session_key = Some(key.clone());
+                st.active_page = ActivePage::Conversations;
+                cwd
+            };
+            sync_all(ui, state).await;
+            sync_composer_from_active(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .ensure_session_worker(&key, PathBuf::from(&conv_dir), None)
+                    .await
+                {
+                    Ok((worker, is_new)) => {
+                        if is_new && let Ok(hs) = pool_c.handshake(&worker).await {
+                            let count = pool_c.active_count().await;
+                            let mut st = state_c.lock().await;
+                            st.active_worker_count = count;
+                            if let Some(sv) = st.sessions.get_mut(&key) {
+                                sv.state = hs.state;
+                                sv.stats = hs.stats;
+                                sv.last_models_signature = compute_models_signature(&hs.models);
+                                sv.available_models = hs.models;
+                                sv.available_thinking_levels = hs.thinking_levels;
+                                sv.commands = hs.commands;
+                            }
+                            drop(st);
+                            sync_all(&ui_c, &state_c).await;
+                        }
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Failed to start pi: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::NewChatInProject(cwd) => {
+            let cwd = cwd.trim().to_string();
+            if cwd.is_empty() {
+                return;
+            }
+            cleanup_abandoned_draft(pool, state).await;
+            let key = format!("ephemeral:{}", Uuid::new_v4());
+            {
+                let mut st = state.lock().await;
+                st.sessions.insert(
+                    key.clone(),
+                    SessionViewState::new(key.clone(), cwd.clone(), None),
+                );
+                st.active_session_key = Some(key.clone());
+                st.active_page = ActivePage::Conversations;
+            }
+            sync_all(ui, state).await;
+            sync_composer_from_active(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .ensure_session_worker(&key, PathBuf::from(&cwd), None)
+                    .await
+                {
+                    Ok((worker, is_new)) => {
+                        if is_new && let Ok(hs) = pool_c.handshake(&worker).await {
+                            let count = pool_c.active_count().await;
+                            let mut st = state_c.lock().await;
+                            st.active_worker_count = count;
+                            if let Some(sv) = st.sessions.get_mut(&key) {
+                                sv.state = hs.state;
+                                sv.stats = hs.stats;
+                                sv.last_models_signature = compute_models_signature(&hs.models);
+                                sv.available_models = hs.models;
+                                sv.available_thinking_levels = hs.thinking_levels;
+                                sv.commands = hs.commands;
+                            }
+                            drop(st);
+                            sync_all(&ui_c, &state_c).await;
+                        }
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Failed to start pi: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::ToggleProject(cwd) => {
+            {
+                let mut st = state.lock().await;
+                let cur = st.collapsed_projects.get(&cwd).copied().unwrap_or(false);
+                st.collapsed_projects.insert(cwd, !cur);
+            }
+            sync_sidebar(ui, state).await;
+        }
+        UiCommand::SelectSession(key) => {
+            cleanup_abandoned_draft(pool, state).await;
+            let (cwd, session_path) = {
+                let mut st = state.lock().await;
+                st.active_session_key = Some(key.clone());
+                st.active_page = ActivePage::Conversations;
+                if let Some(sv) = st.sessions.get_mut(&key) {
+                    sv.visible_turn_limit = pi_desktop::state::INITIAL_VISIBLE_TURNS;
+                    (sv.cwd.clone(), sv.session_path.clone())
+                } else if let Some(summary) =
+                    st.sessions_list.iter().find(|s| s.path == key || s.id == key)
+                {
+                    let cwd = summary.cwd.clone();
+                    let p = summary.path.clone();
+                    st.sessions.insert(
+                        key.clone(),
+                        SessionViewState::new(key.clone(), cwd.clone(), Some(p.clone())),
+                    );
+                    (cwd, Some(p))
+                } else {
+                    return;
+                }
+            };
+            sync_all(ui, state).await;
+            sync_composer_from_active(ui, state).await;
+            let ui_s0 = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = ui_s0.upgrade() {
+                    u.invoke_scroll_chat_to_bottom();
+                }
+            });
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                let sp = session_path.map(PathBuf::from);
+                match pool_c
+                    .ensure_session_worker(&key, PathBuf::from(&cwd), sp)
+                    .await
+                {
+                    Ok((worker, is_new)) => {
+                        let count = pool_c.active_count().await;
+                        state_c.lock().await.active_worker_count = count;
+                        if is_new && let Ok(hs) = pool_c.handshake(&worker).await {
+                            let mut st = state_c.lock().await;
+                            if let Some(sv) = st.sessions.get_mut(&key) {
+                                sv.state = hs.state;
+                                sv.stats = hs.stats;
+                                sv.last_models_signature = compute_models_signature(&hs.models);
+                                sv.available_models = hs.models;
+                                sv.available_thinking_levels = hs.thinking_levels;
+                                sv.commands = hs.commands;
+                                sv.load_messages_from_rpc(&hs.messages);
+                            }
+                            drop(st);
+                            sync_all(&ui_c, &state_c).await;
+                            let ui_s = ui_c.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(u) = ui_s.upgrade() {
+                                    u.invoke_scroll_chat_to_bottom();
+                                }
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to open session {key}: {e}");
+                        push_toast(&ui_c, &toasts_c, format!("Failed to open session: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::RequestRenameSession(key, current_title) => {
+            *input_mode.lock().await = Some(InputModalMode::RenameSession { session_key: key });
+            let ui_c = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = ui_c.upgrade() {
+                    u.set_input_modal_title(SharedString::from("Rename Session"));
+                    u.set_input_modal_placeholder(SharedString::from("Session title…"));
+                    u.set_input_modal_value(SharedString::from(current_title));
+                    u.set_input_modal_open(true);
+                }
+            });
+        }
+        UiCommand::DeleteSession(path) => {
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                pool_c.remove_worker(&path).await;
+                match pool_c.delete_session(&path).await {
+                    Ok(()) => {
+                        {
+                            let mut st = state_c.lock().await;
+                            st.sessions.remove(&path);
+                            st.sessions_list.retain(|s| s.path != path);
+                            if st.active_session_key.as_deref() == Some(&path) {
+                                st.active_session_key = st.sessions_list.first().map(|s| s.path.clone());
+                            }
+                        }
+                        sync_all(&ui_c, &state_c).await;
+                        push_toast(&ui_c, &toasts_c, "Session deleted", "info").await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Delete failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::ComposerTextChanged(text) => {
+            const DESKTOP_CMDS: &[(&str, &str)] = &[
+                ("new", "Start a new conversation"),
+                ("compact", "Compact conversation context"),
+                ("tree", "Open session tree & fork modal"),
+                ("clone", "Clone active branch into a new session"),
+                ("export", "Export session to HTML"),
+                ("reload", "Reload Pi runtime and extensions"),
+                ("name", "Rename current session (/name <title>)"),
+            ];
+            let (suggestions, show) = {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    sv.draft_text = text.clone();
+                    if let Some(rest) = text.strip_prefix('/')
+                        && !rest.contains(' ')
+                    {
+                        let q = rest.to_lowercase();
+                        let mut seen = HashSet::new();
+                        let mut list: Vec<CommandSuggestionItem> = sv
+                            .commands
+                            .iter()
+                            .filter(|c| c.name.to_lowercase().contains(&q))
+                            .map(|c| {
+                                seen.insert(c.name.clone());
+                                CommandSuggestionItem {
+                                    name: SharedString::from(c.name.clone()),
+                                    description: SharedString::from(
+                                        c.description.clone().unwrap_or_default(),
+                                    ),
+                                    source: SharedString::from(c.source.clone()),
+                                }
+                            })
+                            .collect();
+                        for (name, desc) in DESKTOP_CMDS {
+                            if !seen.contains(*name) && name.contains(&q) {
+                                list.push(CommandSuggestionItem {
+                                    name: SharedString::from(*name),
+                                    description: SharedString::from(*desc),
+                                    source: SharedString::from("desktop"),
+                                });
+                            }
+                        }
+                        list.truncate(12);
+                        let show = !list.is_empty();
+                        (list, show)
+                    } else {
+                        (Vec::new(), false)
+                    }
+                } else {
+                    (Vec::new(), false)
+                }
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_command_suggestions(ModelRc::from(Rc::new(VecModel::from(
+                            suggestions,
+                        ))));
+                        u.set_show_commands(show);
+                    }
+                }
+            });
+        }
+        UiCommand::ApplyCommand(name) => {
+            let new_text = format!("/{name} ");
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    sv.draft_text = new_text.clone();
+                }
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_composer_text(SharedString::from(new_text));
+                        u.set_show_commands(false);
+                    }
+                }
+            });
+        }
+        UiCommand::SendPrompt(behavior) => {
+            let (key, text, attachments, is_streaming) = {
+                let mut st = state.lock().await;
+                let Some(sv) = st.active_session_mut() else {
+                    return;
+                };
+                let t = sv.draft_text.trim().to_string();
+                let atts = std::mem::take(&mut sv.attachments);
+                if t.is_empty() && atts.is_empty() {
+                    return;
+                }
+                sv.draft_text.clear();
+                sv.has_sent_message = true;
+                if sv.visible_turn_limit > 0 {
+                    sv.visible_turn_limit = sv.visible_turn_limit.saturating_add(1);
+                }
+                (sv.session_key.clone(), t, atts, sv.is_streaming)
+            };
+            sync_sidebar(ui, state).await;
+            sync_active_chat(ui, state, false).await;
+            sync_footer(ui, state).await;
+
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_composer_text(SharedString::from(""));
+                        u.set_show_commands(false);
+                        u.set_attachments(ModelRc::from(Rc::new(VecModel::from(
+                            Vec::<AttachmentChipItem>::new(),
+                        ))));
+                    }
+                }
+            });
+
+            let Some(worker) = pool.get_worker(&key).await else {
+                push_toast(ui, toasts, "Session worker not ready yet", "warning").await;
+                return;
+            };
+
+            let pool_c = pool.clone();
+            let ui_c = ui.clone();
+            let state_c = state.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                // Intercept desktop-handled built-in slash commands (not executed by RPC prompt)
+                match text.as_str() {
+                    "/new" => {
+                        // Trigger new chat in current project cwd
+                        if let Some(cwd) = state_c.lock().await.sessions.get(&key).map(|s| s.cwd.clone()) {
+                            let new_key = format!("ephemeral:{}", Uuid::new_v4());
+                            {
+                                let mut st = state_c.lock().await;
+                                st.sessions.insert(
+                                    new_key.clone(),
+                                    SessionViewState::new(new_key.clone(), cwd.clone(), None),
+                                );
+                                st.active_session_key = Some(new_key.clone());
+                            }
+                            sync_all(&ui_c, &state_c).await;
+                            sync_composer_from_active(&ui_c, &state_c).await;
+                            if let Ok((w2, true)) = pool_c
+                                .ensure_session_worker(&new_key, PathBuf::from(&cwd), None)
+                                .await
+                                && let Ok(hs) = pool_c.handshake(&w2).await
+                            {
+                                let mut st = state_c.lock().await;
+                                if let Some(sv) = st.sessions.get_mut(&new_key) {
+                                    sv.state = hs.state;
+                                    sv.stats = hs.stats;
+                                    sv.last_models_signature = compute_models_signature(&hs.models);
+                                    sv.available_models = hs.models;
+                                    sv.available_thinking_levels = hs.thinking_levels;
+                                    sv.commands = hs.commands;
+                                }
+                                drop(st);
+                                sync_all(&ui_c, &state_c).await;
+                            }
+                        }
+                        return;
+                    }
+                    "/compact" => {
+                        match worker.call_timeout(json!({ "type": "compact" }), Duration::from_secs(120)).await {
+                            Ok(r) if r.success => {
+                                push_toast(&ui_c, &toasts_c, "Context compacted", "success").await;
+                                refresh_session_messages(&worker, &state_c, &ui_c, &key).await;
+                            }
+                            Ok(r) => {
+                                push_toast(&ui_c, &toasts_c, r.error.unwrap_or_else(|| "Compaction failed".to_string()), "error").await;
+                            }
+                            Err(e) => {
+                                push_toast(&ui_c, &toasts_c, format!("Compact error: {e}"), "error").await;
+                            }
+                        }
+                        return;
+                    }
+                    "/tree" => {
+                        if let Ok(resp) = worker.call(json!({ "type": "get_tree" })).await
+                            && resp.success
+                            && let Some(data) = resp.data
+                        {
+                            let leaf = data.get("leafId").and_then(|v| v.as_str()).unwrap_or("");
+                            let mut nodes = Vec::new();
+                            if let Some(arr) = data.get("tree").and_then(|v| v.as_array()) {
+                                flatten_tree_nodes(arr, 0, leaf, &mut nodes);
+                            }
+                            let ui_t = ui_c.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(u) = ui_t.upgrade() {
+                                    u.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(nodes))));
+                                    u.set_tree_modal_open(true);
+                                }
+                            });
+                        }
+                        return;
+                    }
+                    "/clone" => {
+                        if let Ok(r) = worker.call(json!({ "type": "clone" })).await && r.success {
+                            if let Ok(sess) = pool_c.fetch_sessions().await {
+                                let mut st = state_c.lock().await;
+                                st.sessions_list = sess.sessions;
+                                st.branches = sess.branches;
+                                drop(st);
+                                sync_sidebar(&ui_c, &state_c).await;
+                            }
+                            push_toast(&ui_c, &toasts_c, "Cloned session", "success").await;
+                        }
+                        return;
+                    }
+                    "/export" => {
+                        if let Ok(r) = worker.call(json!({ "type": "export_html" })).await && r.success {
+                            let path = r.data.as_ref().and_then(|d| d.get("path")).and_then(|v| v.as_str()).unwrap_or("exported");
+                            push_toast(&ui_c, &toasts_c, format!("Exported to {path}"), "success").await;
+                        }
+                        return;
+                    }
+                    "/reload" => {
+                        match worker.call_bridge::<Value>("reload", None, Duration::from_secs(20)).await {
+                            Ok(_) => {
+                                if let Ok(hs) = pool_c.handshake(&worker).await {
+                                    let mut st = state_c.lock().await;
+                                    if let Some(sv) = st.sessions.get_mut(&key) {
+                                        sv.last_models_signature = compute_models_signature(&hs.models);
+                                        sv.available_models = hs.models;
+                                        sv.available_thinking_levels = hs.thinking_levels;
+                                        sv.commands = hs.commands;
+                                    }
+                                }
+                                sync_all(&ui_c, &state_c).await;
+                                push_toast(&ui_c, &toasts_c, "Pi runtime reloaded", "success").await;
+                            }
+                            Err(e) => {
+                                push_toast(&ui_c, &toasts_c, format!("Reload failed: {e}"), "error").await;
+                            }
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                if let Some(new_name) = text.strip_prefix("/name ") {
+                    let trimmed = new_name.trim().to_string();
+                    if !trimmed.is_empty() {
+                        let _ = worker.call(json!({ "type": "set_session_name", "name": trimmed })).await;
+                        if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                            sv.state.session_name = Some(trimmed);
+                        }
+                        sync_active_chat(&ui_c, &state_c, false).await;
+                        sync_footer(&ui_c, &state_c).await;
+                        push_toast(&ui_c, &toasts_c, "Session renamed", "success").await;
+                    }
+                    return;
+                }
+
+                // Handle !cmd / !!cmd bash shortcuts
+                if let Some(shell_cmd) = text.strip_prefix("!!") {
+                    let cmd_str = shell_cmd.trim();
+                    if !cmd_str.is_empty() {
+                        let _ = worker
+                            .call(json!({ "type": "bash", "command": cmd_str, "excludeFromContext": true }))
+                            .await;
+                        refresh_session_messages(&worker, &state_c, &ui_c, &key).await;
+                        return;
+                    }
+                } else if let Some(shell_cmd) = text.strip_prefix('!')
+                    && !text.starts_with("!!")
+                {
+                    let cmd_str = shell_cmd.trim();
+                    if !cmd_str.is_empty() {
+                        let _ = worker
+                            .call(json!({ "type": "bash", "command": cmd_str }))
+                            .await;
+                        refresh_session_messages(&worker, &state_c, &ui_c, &key).await;
+                        return;
+                    }
+                }
+
+                let mut payload = if behavior == "followUp" && is_streaming {
+                    json!({ "type": "follow_up", "message": text })
+                } else if (behavior == "steer" || is_streaming) && !text.starts_with('/') {
+                    json!({ "type": "steer", "message": text })
+                } else if is_streaming {
+                    json!({ "type": "prompt", "message": text, "streamingBehavior": "steer" })
+                } else {
+                    json!({ "type": "prompt", "message": text })
+                };
+
+                if !attachments.is_empty() {
+                    let imgs: Vec<Value> = attachments
+                        .iter()
+                        .filter_map(|a| serde_json::to_value(&a.attachment).ok())
+                        .collect();
+                    payload["images"] = Value::Array(imgs);
+                }
+
+                match worker.call_timeout(payload, Duration::from_secs(30)).await {
+                    Ok(resp) if !resp.success => {
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            resp.error.unwrap_or_else(|| "Prompt rejected".to_string()),
+                            "error",
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Send failed: {e}"), "error").await;
+                    }
+                    Ok(_) => {
+                        // Re-key ephemeral session immediately if Pi already assigned a sessionFile
+                        if key.starts_with("ephemeral:") {
+                            let _ = maybe_rekey_ephemeral(&pool_c, &state_c, &key).await;
+                            if let Ok(sessions) = pool_c.fetch_sessions().await {
+                                let mut st = state_c.lock().await;
+                                st.sessions_list = sessions.sessions;
+                                st.branches = sessions.branches;
+                                drop(st);
+                                sync_sidebar(&ui_c, &state_c).await;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        UiCommand::QuickPrompt(p) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    sv.draft_text = p;
+                } else {
+                    return;
+                }
+            }
+            let _ = cmd_tx.send(UiCommand::SendPrompt("default".to_string()));
+        }
+        UiCommand::AbortRun => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                tokio::spawn(async move {
+                    let _ = w.call(json!({ "type": "abort" })).await;
+                    if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                        sv.is_streaming = false;
+                    }
+                    sync_active_chat(&ui_c, &state_c, false).await;
+                });
+            }
+        }
+        UiCommand::ClearQueue => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                tokio::spawn(async move {
+                    if let Ok(resp) = w.call(json!({ "type": "clear_queue" })).await
+                        && resp.success
+                        && let Some(d) = resp.data
+                    {
+                        let mut parts = Vec::new();
+                        for field in ["steering", "followUp"] {
+                            if let Some(arr) = d.get(field).and_then(|v| v.as_array()) {
+                                for s in arr.iter().filter_map(|v| v.as_str()) {
+                                    parts.push(s.to_string());
+                                }
+                            }
+                        }
+                        let restored = parts.join("\n");
+                        let mut st = state_c.lock().await;
+                        if let Some(sv) = st.sessions.get_mut(&key) {
+                            sv.steering_queue.clear();
+                            sv.follow_up_queue.clear();
+                            if !restored.is_empty() {
+                                sv.draft_text = restored.clone();
+                            }
+                        }
+                        drop(st);
+                        sync_active_chat(&ui_c, &state_c, false).await;
+                        if !restored.is_empty() {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(u) = ui_c.upgrade() {
+                                    u.set_composer_text(SharedString::from(restored));
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::OpenModelPicker => {
+            let (active_key, items) = {
+                let mut st = state.lock().await;
+                let active_key = st.active_session_key.clone();
+                let active_provider = st
+                    .active_session()
+                    .and_then(|sv| sv.state.model.as_ref().map(|m| m.provider.clone()))
+                    .unwrap_or_default();
+                st.model_picker_query.clear();
+                st.expanded_model_providers.clear();
+                if !active_provider.is_empty() {
+                    st.expanded_model_providers.insert(active_provider);
+                }
+                // Do not pre-highlight or auto-open the effort panel on initial open
+                st.model_popover_focused = None;
+                let (items, _) = build_model_options(&st, "");
+                (active_key, items)
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_picker_query(SharedString::from(""));
+                        u.set_model_options(ModelRc::from(Rc::new(VecModel::from(items))));
+                        u.set_focused_model_provider(SharedString::from(""));
+                        u.set_focused_model_id(SharedString::from(""));
+                        u.set_focused_supports_reasoning(false);
+                        u.set_focused_model_row_index(-1);
+                        u.set_effort_options(ModelRc::from(Rc::new(VecModel::from(
+                            Vec::<ThinkingLevelOptionItem>::new(),
+                        ))));
+                        u.set_model_popover_open(true);
+                    }
+                }
+            });
+            // Stale-while-revalidate: refresh live available models from worker so dynamic
+            // extension whitelists take effect without requiring a manual Refresh click.
+            if let Some(key) = active_key {
+                refresh_worker_models_in_bg(ui, pool, state, key).await;
+            }
+        }
+        UiCommand::RefreshModels => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                tokio::spawn(async move {
+                    if let Ok(resp) = w.call(json!({ "type": "get_available_models" })).await
+                        && resp.success
+                        && let Some(models_val) = resp.data.and_then(|d| d.get("models").cloned())
+                        && let Ok(models) = serde_json::from_value::<Vec<ModelInfo>>(models_val)
+                    {
+                        let (items, focused_idx) = {
+                            let mut st = state_c.lock().await;
+                            if let Some(sv) = st.sessions.get_mut(&key) {
+                                sv.last_models_signature = compute_models_signature(&models);
+                                sv.available_models = models;
+                            }
+                            let q = st.model_picker_query.clone();
+                            build_model_options(&st, &q)
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_c.upgrade() {
+                                u.set_model_options(ModelRc::from(Rc::new(VecModel::from(items))));
+                                u.set_focused_model_row_index(focused_idx);
+                            }
+                        });
+                    }
+                });
+            }
+        }
+        UiCommand::ModelSearchChanged(q) => {
+            let (items, focused_idx) = {
+                let mut st = state.lock().await;
+                st.model_picker_query = q.clone();
+                let (items, idx) = build_model_options(&st, &q);
+                if idx < 0 {
+                    st.model_popover_focused = None;
+                }
+                (items, idx)
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_options(ModelRc::from(Rc::new(VecModel::from(items))));
+                        u.set_focused_model_row_index(focused_idx);
+                        if focused_idx < 0 {
+                            u.set_focused_model_provider(SharedString::from(""));
+                            u.set_focused_model_id(SharedString::from(""));
+                            u.set_focused_supports_reasoning(false);
+                            u.set_effort_options(ModelRc::from(Rc::new(VecModel::from(
+                                Vec::<ThinkingLevelOptionItem>::new(),
+                            ))));
+                        }
+                    }
+                }
+            });
+        }
+        UiCommand::ToggleModelProvider(provider) => {
+            let (items, focused_idx) = {
+                let mut st = state.lock().await;
+                if !st.expanded_model_providers.remove(&provider) {
+                    st.expanded_model_providers.insert(provider);
+                }
+                let q = st.model_picker_query.clone();
+                let (items, idx) = build_model_options(&st, &q);
+                if idx < 0 {
+                    st.model_popover_focused = None;
+                }
+                (items, idx)
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_options(ModelRc::from(Rc::new(VecModel::from(items))));
+                        u.set_focused_model_row_index(focused_idx);
+                        if focused_idx < 0 {
+                            u.set_focused_model_provider(SharedString::from(""));
+                            u.set_focused_model_id(SharedString::from(""));
+                            u.set_focused_supports_reasoning(false);
+                            u.set_effort_options(ModelRc::from(Rc::new(VecModel::from(
+                                Vec::<ThinkingLevelOptionItem>::new(),
+                            ))));
+                        }
+                    }
+                }
+            });
+        }
+        UiCommand::ClearModelFocus => {
+            state.lock().await.model_popover_focused = None;
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_focused_model_provider(SharedString::from(""));
+                        u.set_focused_model_id(SharedString::from(""));
+                        u.set_focused_supports_reasoning(false);
+                        u.set_focused_model_row_index(-1);
+                        u.set_effort_options(ModelRc::from(Rc::new(VecModel::from(
+                            Vec::<ThinkingLevelOptionItem>::new(),
+                        ))));
+                    }
+                }
+            });
+        }
+        UiCommand::FocusModelOption(provider, model_id, supports_reasoning, row_idx) => {
+            let efforts = {
+                let mut st = state.lock().await;
+                st.model_popover_focused = Some((provider.clone(), model_id.clone()));
+                if supports_reasoning {
+                    build_effort_options(&st, &provider, &model_id)
+                } else {
+                    Vec::new()
+                }
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_focused_model_provider(SharedString::from(provider));
+                        u.set_focused_model_id(SharedString::from(model_id));
+                        u.set_focused_supports_reasoning(supports_reasoning);
+                        u.set_focused_model_row_index(row_idx);
+                        u.set_effort_options(ModelRc::from(Rc::new(VecModel::from(efforts))));
+                    }
+                }
+            });
+        }
+        UiCommand::SelectModelWithEffort(provider, model_id, level) => {
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_popover_open(false);
+                    }
+                }
+            });
+            let Some((key, same_model)) = ({
+                let st = state.lock().await;
+                st.active_session_key.clone().map(|k| {
+                    let same = st.sessions.get(&k).is_some_and(|sv| {
+                        sv.state
+                            .model
+                            .as_ref()
+                            .is_some_and(|m| m.provider == provider && m.id == model_id)
+                    });
+                    (k, same)
+                })
+            }) else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    if !same_model {
+                        match w
+                            .call(json!({ "type": "set_model", "provider": provider, "modelId": model_id }))
+                            .await
+                        {
+                            Ok(resp) if resp.success => {
+                                if let Some(d) = resp.data
+                                    && let Ok(model) = serde_json::from_value::<ModelInfo>(d)
+                                {
+                                    let mut st = state_c.lock().await;
+                                    if let Some(sv) = st.sessions.get_mut(&key) {
+                                        sv.state.model = Some(model);
+                                    }
+                                }
+                            }
+                            Ok(resp) => {
+                                push_toast(
+                                    &ui_c,
+                                    &toasts_c,
+                                    resp.error.unwrap_or_else(|| "Failed to switch model".to_string()),
+                                    "error",
+                                )
+                                .await;
+                                return;
+                            }
+                            Err(e) => {
+                                push_toast(&ui_c, &toasts_c, format!("Model switch error: {e}"), "error").await;
+                                return;
+                            }
+                        }
+                    }
+
+                    if !level.is_empty() {
+                        match w
+                            .call(json!({ "type": "set_thinking_level", "level": level }))
+                            .await
+                        {
+                            Ok(resp) if resp.success => {
+                                if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                                    sv.state.thinking_level = level.clone();
+                                    sv.telemetry.thinking_level = Some(level.clone());
+                                }
+                            }
+                            Ok(resp) => {
+                                warn!("set_thinking_level rejected: {:?}", resp.error);
+                            }
+                            Err(e) => {
+                                warn!("set_thinking_level failed: {e}");
+                            }
+                        }
+                    }
+
+                    if let Ok(tl) = w.call(json!({ "type": "get_available_thinking_levels" })).await
+                        && tl.success
+                        && let Some(lvls) = tl
+                            .data
+                            .and_then(|d| d.get("levels").cloned())
+                            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                    {
+                        if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                            sv.available_thinking_levels = lvls;
+                        }
+                    }
+                    sync_active_chat(&ui_c, &state_c, false).await;
+                    sync_footer(&ui_c, &state_c).await;
+                });
+            }
+        }
+        UiCommand::AttachImage => {
+            let ui_c = ui.clone();
+            let state_c = state.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                let paths = pick_image_files_dialog().await;
+                if paths.is_empty() {
+                    return;
+                }
+                let mut added = Vec::new();
+                for p in paths {
+                    match load_image_attachment(&p) {
+                        Ok((name, attachment)) => {
+                            added.push(PendingAttachment {
+                                id: Uuid::new_v4().to_string(),
+                                name,
+                                attachment,
+                            });
+                        }
+                        Err(e) => {
+                            push_toast(&ui_c, &toasts_c, format!("Image load failed: {e}"), "error").await;
+                        }
+                    }
+                }
+                if !added.is_empty() {
+                    let chips: Vec<AttachmentChipItem> = {
+                        let mut st = state_c.lock().await;
+                        if let Some(sv) = st.active_session_mut() {
+                            sv.attachments.extend(added);
+                            sv.attachments
+                                .iter()
+                                .map(|a| AttachmentChipItem {
+                                    id: SharedString::from(a.id.clone()),
+                                    name: SharedString::from(a.name.clone()),
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = ui_c.upgrade() {
+                            u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+                        }
+                    });
+                }
+            });
+        }
+        UiCommand::RemoveAttachment(id) => {
+            let chips: Vec<AttachmentChipItem> = {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    sv.attachments.retain(|a| a.id != id);
+                    sv.attachments
+                        .iter()
+                        .map(|a| AttachmentChipItem {
+                            id: SharedString::from(a.id.clone()),
+                            name: SharedString::from(a.name.clone()),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+                    }
+                }
+            });
+        }
+        UiCommand::ToggleThinking(msg_id) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut()
+                    && let Some(msg) = sv.messages.iter_mut().find(|m| m.id == msg_id)
+                {
+                    msg.thinking_expanded = !msg.thinking_expanded;
+                }
+            }
+            sync_active_chat(ui, state, false).await;
+        }
+        UiCommand::ToggleWorkSegment(work_id) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut()
+                    && !sv.expanded_work_segments.remove(&work_id)
+                {
+                    sv.expanded_work_segments.insert(work_id);
+                }
+            }
+            sync_active_chat(ui, state, false).await;
+        }
+        UiCommand::ToggleStepTools(step_id) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut()
+                    && !sv.expanded_step_tools.remove(&step_id)
+                {
+                    sv.expanded_step_tools.insert(step_id);
+                }
+            }
+            sync_active_chat(ui, state, false).await;
+        }
+        UiCommand::ToggleTool(_entry_id, tc_id) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    'outer: for msg in &mut sv.messages {
+                        for tc in &mut msg.tool_calls {
+                            if tc.id == tc_id {
+                                tc.expanded = !tc.expanded;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+            sync_active_chat(ui, state, false).await;
+        }
+        UiCommand::CopyText(text) => match copy_to_clipboard(&text) {
+            Ok(()) => push_toast(ui, toasts, "Copied to clipboard", "success").await,
+            Err(e) => push_toast(ui, toasts, format!("Copy failed: {e}"), "error").await,
+        },
+        UiCommand::LinkClicked(url) => {
+            open_external_url(&url);
+        }
+        UiCommand::LoadOlderTurns => {
+            let increased = {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    sv.visible_turn_limit = sv
+                        .visible_turn_limit
+                        .max(pi_desktop::state::INITIAL_VISIBLE_TURNS)
+                        .saturating_add(pi_desktop::state::LOAD_OLDER_BATCH_TURNS);
+                    true
+                } else {
+                    false
+                }
+            };
+            if increased {
+                let ui_c = ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_c.upgrade() {
+                        u.set_loading_older_turns(true);
+                    }
+                });
+                sync_active_chat(ui, state, false).await;
+            }
+        }
+        UiCommand::CompactSession => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    match w.call_timeout(json!({ "type": "compact" }), Duration::from_secs(120)).await {
+                        Ok(r) if r.success => {
+                            push_toast(&ui_c, &toasts_c, "Context compacted", "success").await;
+                            refresh_session_messages(&w, &state_c, &ui_c, &key).await;
+                        }
+                        Ok(r) => {
+                            push_toast(
+                                &ui_c,
+                                &toasts_c,
+                                r.error.unwrap_or_else(|| "Compaction failed".to_string()),
+                                "error",
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            push_toast(&ui_c, &toasts_c, format!("Compact error: {e}"), "error").await;
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::ExportHtml => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    match w.call(json!({ "type": "export_html" })).await {
+                        Ok(r) if r.success => {
+                            let path = r
+                                .data
+                                .as_ref()
+                                .and_then(|d| d.get("path"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("exported");
+                            push_toast(&ui_c, &toasts_c, format!("Exported to {path}"), "success").await;
+                        }
+                        Ok(r) => {
+                            push_toast(
+                                &ui_c,
+                                &toasts_c,
+                                r.error.unwrap_or_else(|| "Export failed".to_string()),
+                                "error",
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            push_toast(&ui_c, &toasts_c, format!("Export error: {e}"), "error").await;
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::OpenTreeModal => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                tokio::spawn(async move {
+                    if let Ok(resp) = w.call(json!({ "type": "get_tree" })).await
+                        && resp.success
+                        && let Some(data) = resp.data
+                    {
+                        let leaf = data
+                            .get("leafId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let mut nodes = Vec::new();
+                        if let Some(arr) = data.get("tree").and_then(|v| v.as_array()) {
+                            flatten_tree_nodes(arr, 0, leaf, &mut nodes);
+                        }
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_c.upgrade() {
+                                u.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(nodes))));
+                                u.set_tree_modal_open(true);
+                            }
+                        });
+                    }
+                });
+            }
+        }
+        UiCommand::TreeNavigate(target_id) => {
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_tree_modal_open(false);
+                    }
+                }
+            });
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    match w
+                        .call_bridge::<Value>(
+                            "navigate-tree",
+                            Some(json!({ "targetId": target_id, "summarize": false })),
+                            Duration::from_secs(30),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            refresh_session_messages(&w, &state_c, &ui_c, &key).await;
+                            push_toast(&ui_c, &toasts_c, "Navigated session tree", "success").await;
+                        }
+                        Err(e) => {
+                            push_toast(&ui_c, &toasts_c, format!("Navigate failed: {e}"), "error").await;
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::TreeFork(entry_id) => {
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_tree_modal_open(false);
+                    }
+                }
+            });
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                let pool_c = pool.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    if let Ok(r) = w
+                        .call(json!({ "type": "fork", "entryId": entry_id }))
+                        .await
+                        && r.success
+                    {
+                        refresh_session_messages(&w, &state_c, &ui_c, &key).await;
+                        if let Ok(sess) = pool_c.fetch_sessions().await {
+                            let mut st = state_c.lock().await;
+                            st.sessions_list = sess.sessions;
+                            st.branches = sess.branches;
+                            drop(st);
+                            sync_sidebar(&ui_c, &state_c).await;
+                        }
+                        push_toast(&ui_c, &toasts_c, "Forked session", "success").await;
+                    }
+                });
+            }
+        }
+        UiCommand::TreeClone => {
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_tree_modal_open(false);
+                    }
+                }
+            });
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                let pool_c = pool.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    if let Ok(r) = w.call(json!({ "type": "clone" })).await
+                        && r.success
+                    {
+                        if let Ok(sess) = pool_c.fetch_sessions().await {
+                            let mut st = state_c.lock().await;
+                            st.sessions_list = sess.sessions;
+                            st.branches = sess.branches;
+                            drop(st);
+                            sync_sidebar(&ui_c, &state_c).await;
+                        }
+                        push_toast(&ui_c, &toasts_c, "Cloned session", "success").await;
+                    }
+                });
+            }
+        }
+        UiCommand::OpenProjectSettings(cwd) => {
+            let cwd = cwd.trim().to_string();
+            if cwd.is_empty() {
+                return;
+            }
+            let proj_name = folder_display_name(&cwd);
+            {
+                let mut st = state.lock().await;
+                st.project_settings_cwd = cwd.clone();
+                st.active_page = ActivePage::ProjectSettings;
+            }
+            let cwd_ui = cwd.clone();
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_project_settings_cwd(SharedString::from(cwd_ui));
+                        u.set_project_settings_name(SharedString::from(proj_name));
+                        u.set_project_settings_loading(true);
+                        u.set_active_page(3);
+                    }
+                }
+            });
+            let need_catalog = state.lock().await.models_catalog.providers.is_empty();
+            if need_catalog {
+                let _ = cmd_tx.send(UiCommand::RefreshCatalog);
+            }
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c.fetch_config(Some(&cwd)).await {
+                    Ok(cfg) => {
+                        let is_still_same = {
+                            let mut st = state_c.lock().await;
+                            let same = st.project_settings_cwd == cwd;
+                            if same {
+                                st.project_config = cfg;
+                            }
+                            same
+                        };
+                        if is_still_same {
+                            sync_project_settings(&ui_c, &state_c).await;
+                        }
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Failed to load project settings: {e}"), "error").await;
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_c.upgrade() {
+                        u.set_project_settings_loading(false);
+                    }
+                });
+            });
+        }
+        UiCommand::AnalyticsRangeChanged(range) => {
+            let cached_hit = {
+                let mut st = state.lock().await;
+                st.analytics_range = range.clone();
+                let key = (range.clone(), st.analytics_cwd.clone());
+                if let Some((at, data)) = st.analytics_cache.get(&key)
+                    && at.elapsed() < Duration::from_secs(30)
+                {
+                    st.analytics = data.clone();
+                    st.analytics_loading = false;
+                    true
+                } else {
+                    st.analytics_loading = true;
+                    false
+                }
+            };
+            let range_ui = range.clone();
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_analytics_range(SharedString::from(range_ui));
+                        u.set_analytics_loading(!cached_hit);
+                    }
+                }
+            });
+            if cached_hit {
+                sync_analytics(ui, state).await;
+                sync_footer(ui, state).await;
+            } else {
+                let _ = cmd_tx.send(UiCommand::AnalyticsRefresh { force: false });
+            }
+        }
+        UiCommand::AnalyticsRefresh { force } => {
+            let (range, cwd, seq, cached_hit) = {
+                let mut st = state.lock().await;
+                let range = st.analytics_range.clone();
+                let cwd = st.analytics_cwd.clone();
+                let key = (range.clone(), cwd.clone());
+                if !force
+                    && let Some((at, data)) = st.analytics_cache.get(&key)
+                    && at.elapsed() < Duration::from_secs(30)
+                {
+                    st.analytics = data.clone();
+                    st.analytics_loading = false;
+                    (range, cwd, st.analytics_req_seq, true)
+                } else {
+                    st.analytics_req_seq += 1;
+                    st.analytics_loading = true;
+                    (range, cwd, st.analytics_req_seq, false)
+                }
+            };
+            if cached_hit {
+                let _ = slint::invoke_from_event_loop({
+                    let ui = ui.clone();
+                    move || {
+                        if let Some(u) = ui.upgrade() {
+                            u.set_analytics_loading(false);
+                        }
+                    }
+                });
+                sync_analytics(ui, state).await;
+                sync_footer(ui, state).await;
+                return;
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_analytics_loading(true);
+                    }
+                }
+            });
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                let cwd_opt = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
+                match pool_c.fetch_analytics(&range, cwd_opt, force).await {
+                    Ok(data) => {
+                        let is_latest = {
+                            let mut st = state_c.lock().await;
+                            st.analytics_cache
+                                .insert((range.clone(), cwd.clone()), (Instant::now(), data.clone()));
+                            if st.analytics_req_seq == seq {
+                                st.analytics = data;
+                                st.analytics_loading = false;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if is_latest {
+                            let _ = slint::invoke_from_event_loop({
+                                let ui = ui_c.clone();
+                                move || {
+                                    if let Some(u) = ui.upgrade() {
+                                        u.set_analytics_loading(false);
+                                    }
+                                }
+                            });
+                            sync_analytics(&ui_c, &state_c).await;
+                            sync_footer(&ui_c, &state_c).await;
+                        }
+                    }
+                    Err(e) => {
+                        let is_latest = {
+                            let mut st = state_c.lock().await;
+                            if st.analytics_req_seq == seq {
+                                st.analytics_loading = false;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if is_latest {
+                            let _ = slint::invoke_from_event_loop({
+                                let ui = ui_c.clone();
+                                move || {
+                                    if let Some(u) = ui.upgrade() {
+                                        u.set_analytics_loading(false);
+                                    }
+                                }
+                            });
+                            push_toast(&ui_c, &toasts_c, format!("Analytics refresh failed: {e}"), "warning").await;
+                        }
+                    }
+                }
+            });
+        }
+        UiCommand::SettingsTabChanged(t_idx) => {
+            let need_catalog = {
+                let mut st = state.lock().await;
+                st.settings_tab = t_idx;
+                (t_idx == 0 || t_idx == 3) && st.models_catalog.providers.is_empty()
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_settings_tab(t_idx);
+                    }
+                }
+            });
+            if t_idx == 3 {
+                sync_models_catalog(ui, state).await;
+            } else if t_idx == 4 {
+                sync_footer(ui, state).await;
+            }
+            if need_catalog {
+                let _ = cmd_tx.send(UiCommand::RefreshCatalog);
+            }
+        }
+        UiCommand::SettingsThemeSelected(mode) => {
+            state.lock().await.theme_mode = mode.clone();
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_theme_mode(SharedString::from(mode));
+                    }
+                }
+            });
+        }
+        UiCommand::SettingsDefaultProviderChanged(new_provider) => {
+            let opts = {
+                let st = state.lock().await;
+                model_dropdown_options(&st, &new_provider, "(automatic)", "")
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        let cur_model = u.get_settings_default_model();
+                        let still_valid = opts.iter().any(|o| o == &cur_model);
+                        u.set_settings_model_options(ModelRc::from(Rc::new(VecModel::from(opts))));
+                        if !still_valid {
+                            u.set_settings_default_model(SharedString::from("(automatic)"));
+                        }
+                    }
+                }
+            });
+        }
+        UiCommand::OpenSettingsModelPicker(target) => {
+            let (items, auto_selected, active_key) = {
+                let mut st = state.lock().await;
+                st.settings_model_picker_target = target.clone();
+                st.settings_model_picker_query.clear();
+                let (cur_prov, _) = current_default_model_pair(&st, &target);
+                st.expanded_settings_model_providers.clear();
+                if !cur_prov.is_empty() {
+                    st.expanded_settings_model_providers.insert(cur_prov.clone());
+                }
+                let items = build_settings_model_options(&st, &target, "");
+                let auto_sel = cur_prov.is_empty()
+                    && current_default_model_pair(&st, &target).1.is_empty();
+                (items, auto_sel, st.active_session_key.clone())
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_settings_model_picker_query(SharedString::from(""));
+                        u.set_settings_model_picker_options(ModelRc::from(Rc::new(VecModel::from(
+                            items,
+                        ))));
+                        u.set_settings_model_auto_selected(auto_selected);
+                        u.set_settings_model_popover_open(true);
+                    }
+                }
+            });
+            // Stale-while-revalidate catalog from active session worker
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let target_c = target.clone();
+            tokio::spawn(async move {
+                if let Ok(cat) = pool_c
+                    .fetch_models_catalog_for(active_key.as_deref())
+                    .await
+                {
+                    let (items, auto_sel) = {
+                        let mut st = state_c.lock().await;
+                        st.models_catalog = cat;
+                        let q = st.settings_model_picker_query.clone();
+                        let (cp, cm) = current_default_model_pair(&st, &target_c);
+                        (
+                            build_settings_model_options(&st, &target_c, &q),
+                            cp.is_empty() && cm.is_empty(),
+                        )
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = ui_c.upgrade()
+                            && u.get_settings_model_popover_open()
+                        {
+                            u.set_settings_model_picker_options(ModelRc::from(Rc::new(
+                                VecModel::from(items),
+                            )));
+                            u.set_settings_model_auto_selected(auto_sel);
+                        }
+                    });
+                }
+            });
+        }
+        UiCommand::SettingsModelSearchChanged(q) => {
+            let items = {
+                let mut st = state.lock().await;
+                st.settings_model_picker_query = q.clone();
+                let target = st.settings_model_picker_target.clone();
+                build_settings_model_options(&st, &target, &q)
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_settings_model_picker_options(ModelRc::from(Rc::new(VecModel::from(
+                            items,
+                        ))));
+                    }
+                }
+            });
+        }
+        UiCommand::ToggleSettingsModelProvider(provider) => {
+            let items = {
+                let mut st = state.lock().await;
+                if !st.expanded_settings_model_providers.remove(&provider) {
+                    st.expanded_settings_model_providers.insert(provider);
+                }
+                let q = st.settings_model_picker_query.clone();
+                let target = st.settings_model_picker_target.clone();
+                build_settings_model_options(&st, &target, &q)
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_settings_model_picker_options(ModelRc::from(Rc::new(VecModel::from(
+                            items,
+                        ))));
+                    }
+                }
+            });
+        }
+        UiCommand::SelectSettingsDefaultModel(target, provider, model_id) => {
+            let is_auto = provider.trim().is_empty() || model_id.trim().is_empty();
+            if target == "project" {
+                let cwd = state.lock().await.project_settings_cwd.clone();
+                if cwd.is_empty() {
+                    return;
+                }
+                let patch = json!({
+                    "defaultProvider": if is_auto { Value::Null } else { Value::String(provider.trim().to_string()) },
+                    "defaultModel": if is_auto { Value::Null } else { Value::String(model_id.trim().to_string()) },
+                });
+                let ui_c = ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_c.upgrade() {
+                        u.set_settings_model_popover_open(false);
+                    }
+                });
+                save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
+            } else {
+                let cwd = state.lock().await.active_cwd();
+                let patch = json!({
+                    "defaultProvider": if is_auto { Value::Null } else { Value::String(provider.trim().to_string()) },
+                    "defaultModel": if is_auto { Value::Null } else { Value::String(model_id.trim().to_string()) },
+                });
+                let ui_c = ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_c.upgrade() {
+                        u.set_settings_model_popover_open(false);
+                    }
+                });
+                let pool_c = pool.clone();
+                let state_c = state.clone();
+                let ui_s = ui.clone();
+                let toasts_c = toasts.clone();
+                tokio::spawn(async move {
+                    match pool_c
+                        .save_config("globalSettings", patch, false, cwd.as_deref())
+                        .await
+                    {
+                        Ok(cfg) => {
+                            let mut st = state_c.lock().await;
+                            st.config = cfg;
+                            st.sync_desktop_config();
+                            drop(st);
+                            sync_settings(&ui_s, &state_c).await;
+                        }
+                        Err(e) => {
+                            push_toast(&ui_s, &toasts_c, format!("Save failed: {e}"), "error").await;
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::SettingsSaveGeneral {
+            provider,
+            model,
+            thinking,
+            hide_thinking,
+            steering_mode,
+            follow_up_mode,
+            cache_warming,
+            default_trust,
+            max_idle_workers,
+            pi_path,
+        } => {
+            let (cwd, theme_mode) = {
+                let st = state.lock().await;
+                (st.active_cwd(), st.theme_mode.clone())
+            };
+            let max_idle_num: u64 = max_idle_workers.trim().parse().unwrap_or(6).max(1);
+            let mut settings_patch = json!({
+                "defaultThinkingLevel": thinking,
+                "hideThinkingBlock": hide_thinking,
+                "steeringMode": steering_mode,
+                "followUpMode": follow_up_mode,
+                "cacheWarming": cache_warming,
+                "defaultProjectTrust": default_trust,
+            });
+            let prov_trim = provider.trim();
+            settings_patch["defaultProvider"] = if prov_trim.is_empty() || prov_trim == "(automatic)" {
+                Value::Null
+            } else {
+                Value::String(prov_trim.to_string())
+            };
+            let model_trim = model.trim();
+            settings_patch["defaultModel"] = if model_trim.is_empty() || model_trim == "(automatic)" {
+                Value::Null
+            } else {
+                Value::String(model_trim.to_string())
+            };
+            let desktop_patch = json!({
+                "theme": theme_mode,
+                "maxIdleWorkers": max_idle_num,
+                "piPath": pi_path.trim(),
+            });
+
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                pool_c.set_max_idle_workers(max_idle_num as usize).await;
+                if !pi_path.trim().is_empty() {
+                    pool_c.set_pi_binary(PathBuf::from(pi_path.trim())).await;
+                }
+                if let Err(e) = pool_c
+                    .save_config("desktop", desktop_patch, false, cwd.as_deref())
+                    .await
+                {
+                    warn!("desktop config save failed: {e}");
+                }
+                match pool_c
+                    .save_config("globalSettings", settings_patch, false, cwd.as_deref())
+                    .await
+                {
+                    Ok(cfg) => {
+                        let mut st = state_c.lock().await;
+                        st.config = cfg;
+                        st.sync_desktop_config();
+                        drop(st);
+                        sync_settings(&ui_c, &state_c).await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::SettingsSaveToolsContext {
+            compaction_enabled,
+            compaction_reserve,
+            compaction_keep,
+            retry_enabled,
+            retry_max,
+            transport,
+            http_proxy,
+        } => {
+            let cwd = state.lock().await.active_cwd();
+            let mut patch = json!({
+                "compaction": {
+                    "enabled": compaction_enabled,
+                    "reserveTokens": compaction_reserve.trim().parse::<u64>().unwrap_or(16384),
+                    "keepRecentTokens": compaction_keep.trim().parse::<u64>().unwrap_or(20000),
+                },
+                "retry": {
+                    "enabled": retry_enabled,
+                    "maxRetries": retry_max.trim().parse::<u64>().unwrap_or(3),
+                },
+                "transport": transport,
+            });
+            let p = http_proxy.trim();
+            patch["httpProxy"] = if p.is_empty() {
+                Value::Null
+            } else {
+                Value::String(p.to_string())
+            };
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config("globalSettings", patch, false, cwd.as_deref())
+                    .await
+                {
+                    Ok(cfg) => {
+                        state_c.lock().await.config = cfg;
+                        sync_settings(&ui_c, &state_c).await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::SettingsToggleTool(tool_name, enabled) => {
+            let (active_key, cwd, next_tools) = {
+                let mut st = state.lock().await;
+                let mut tools: Vec<String> = st
+                    .active_session()
+                    .map(|sv| sv.telemetry.active_tools.clone())
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        st.config
+                            .global_settings
+                            .get("defaultTools")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect()
+                            })
+                    })
+                    .unwrap_or_else(|| {
+                        vec!["read", "bash", "edit", "write"]
+                            .into_iter()
+                            .map(String::from)
+                            .collect()
+                    });
+                if enabled {
+                    if !tools.contains(&tool_name) {
+                        tools.push(tool_name.clone());
+                    }
+                } else {
+                    tools.retain(|t| t != &tool_name);
+                }
+                if let Some(sv) = st.active_session_mut() {
+                    sv.telemetry.active_tools = tools.clone();
+                }
+                (st.active_session_key.clone(), st.active_cwd(), tools)
+            };
+            sync_settings(ui, state).await;
+            sync_footer(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            tokio::spawn(async move {
+                if let Ok(cfg) = pool_c
+                    .save_config(
+                        "globalSettings",
+                        json!({ "defaultTools": next_tools }),
+                        false,
+                        cwd.as_deref(),
+                    )
+                    .await
+                {
+                    state_c.lock().await.config = cfg;
+                }
+                if let Some(k) = active_key
+                    && let Some(w) = pool_c.get_worker(&k).await
+                {
+                    let _: Result<Value, _> = w
+                        .call_bridge(
+                            "set-tools",
+                            Some(json!({ "tools": next_tools })),
+                            Duration::from_secs(10),
+                        )
+                        .await;
+                }
+            });
+        }
+        UiCommand::SettingsToggleBuiltinExt(ext_id, enabled) => {
+            let (cwd, mut exts) = {
+                let st = state.lock().await;
+                let list: Vec<String> = st
+                    .config
+                    .global_settings
+                    .get("extensions")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (st.active_cwd(), list)
+            };
+            let disable_entry = format!("-{ext_id}");
+            let enable_entry = format!("+{ext_id}");
+            exts.retain(|e| e != &ext_id && e != &disable_entry && e != &enable_entry);
+            if !enabled {
+                exts.push(disable_entry);
+            }
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config(
+                        "globalSettings",
+                        json!({ "extensions": exts }),
+                        false,
+                        cwd.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(cfg) => {
+                        state_c.lock().await.config = cfg;
+                        sync_settings(&ui_c, &state_c).await;
+                        push_toast(&ui_c, &toasts_c, "Extension updated (click Reload)", "info").await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Update failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::SettingsAddPackage(pkg) => {
+            update_string_array_setting(ui, pool, state, toasts, "packages", Some(pkg), None).await;
+        }
+        UiCommand::SettingsRemovePackage(pkg) => {
+            update_string_array_setting(ui, pool, state, toasts, "packages", None, Some(pkg)).await;
+        }
+        UiCommand::SettingsAddExtPath(p) => {
+            update_string_array_setting(ui, pool, state, toasts, "extensions", Some(p), None).await;
+        }
+        UiCommand::SettingsRemoveExtPath(p) => {
+            update_string_array_setting(ui, pool, state, toasts, "extensions", None, Some(p)).await;
+        }
+        UiCommand::RefreshCatalog => {
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_catalog_loading(true);
+                    }
+                }
+            });
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            let active_key = state.lock().await.active_session_key.clone();
+            tokio::spawn(async move {
+                match pool_c.fetch_models_catalog_for(active_key.as_deref()).await {
+                    Ok(catalog) => {
+                        {
+                            let mut st = state_c.lock().await;
+                            if st.selected_catalog_provider.is_empty()
+                                && let Some(first) = catalog.providers.first()
+                            {
+                                st.selected_catalog_provider = first.id.clone();
+                            }
+                            st.models_catalog = catalog;
+                        }
+                        sync_models_catalog(&ui_c, &state_c).await;
+                        sync_settings(&ui_c, &state_c).await;
+                        let has_proj = !state_c.lock().await.project_settings_cwd.is_empty();
+                        if has_proj {
+                            sync_project_settings(&ui_c, &state_c).await;
+                        }
+                    }
+                    Err(e) => {
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("Failed to load models catalog: {e}"),
+                            "error",
+                        )
+                        .await;
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_c.upgrade() {
+                        u.set_catalog_loading(false);
+                    }
+                });
+            });
+        }
+        UiCommand::SelectCatalogProvider(id) => {
+            {
+                let mut st = state.lock().await;
+                st.selected_catalog_provider = id;
+                st.adding_custom_provider = false;
+                st.editing_model_id.clear();
+                st.editing_model_is_new = false;
+                st.provider_models_filter.clear();
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_editor_open(false);
+                        u.set_provider_models_filter(SharedString::from(""));
+                    }
+                }
+            });
+            sync_models_catalog(ui, state).await;
+        }
+        UiCommand::StartAddProvider => {
+            {
+                let mut st = state.lock().await;
+                st.adding_custom_provider = true;
+                st.editing_model_id.clear();
+                st.editing_model_is_new = false;
+                st.editing_provider_had_literal_key = false;
+            }
+            sync_models_catalog(ui, state).await;
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_provider_is_new(true);
+                        u.set_provider_is_custom(true);
+                        u.set_provider_has_json_config(false);
+                        u.set_edit_provider_id(SharedString::from(""));
+                        u.set_edit_provider_name(SharedString::from(""));
+                        u.set_edit_provider_api(SharedString::from("openai-completions"));
+                        u.set_edit_provider_base_url(SharedString::from(""));
+                        u.set_edit_provider_api_key(SharedString::from(""));
+                        u.set_edit_provider_auth_header(true);
+                        u.set_edit_provider_auth_status(SharedString::from("none"));
+                        u.set_model_editor_open(false);
+                    }
+                }
+            });
+        }
+        UiCommand::SaveProvider {
+            id,
+            name,
+            api,
+            base_url,
+            api_key,
+            auth_header,
+        } => {
+            let pid = id.trim().to_string();
+            if pid.is_empty() {
+                push_toast(ui, toasts, "Provider ID is required", "error").await;
+                return;
+            }
+            let had_literal = state.lock().await.editing_provider_had_literal_key;
+            let mut prov_payload = json!({
+                "id": pid,
+                "name": name.trim(),
+                "api": api.trim(),
+                "baseUrl": base_url.trim(),
+                "authHeader": auth_header,
+            });
+            let key_trim = api_key.trim();
+            if !key_trim.is_empty() && key_trim != "configured" {
+                prov_payload["apiKey"] = Value::String(key_trim.to_string());
+            } else if key_trim.is_empty() && !had_literal {
+                prov_payload["apiKey"] = Value::String(String::new());
+            }
+            {
+                let mut st = state.lock().await;
+                st.selected_catalog_provider = pid.clone();
+                st.adding_custom_provider = false;
+            }
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "upsertProvider", "provider": prov_payload }),
+                "Provider saved",
+                false,
+            )
+            .await;
+        }
+        UiCommand::DeleteProvider(id) => {
+            let pid = id.trim().to_string();
+            if pid.is_empty() {
+                return;
+            }
+            {
+                let mut st = state.lock().await;
+                if st.selected_catalog_provider == pid {
+                    st.selected_catalog_provider.clear();
+                }
+                st.editing_model_id.clear();
+                st.adding_custom_provider = false;
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_editor_open(false);
+                    }
+                }
+            });
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "deleteProvider", "providerId": pid }),
+                "Provider updated",
+                false,
+            )
+            .await;
+        }
+        UiCommand::FilterProviderModels(q) => {
+            state.lock().await.provider_models_filter = q;
+            sync_models_catalog(ui, state).await;
+        }
+        UiCommand::ToggleCatalogModel(provider, id, enabled) => {
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "setModelEnabled", "provider": provider, "id": id, "enabled": enabled }),
+                "",
+                false,
+            )
+            .await;
+        }
+        UiCommand::SetProviderModelsEnabled(provider, enabled) => {
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "setProviderEnabled", "provider": provider, "enabled": enabled }),
+                if enabled { "All provider models enabled" } else { "All provider models disabled" },
+                false,
+            )
+            .await;
+        }
+        UiCommand::StartAddModel => {
+            let default_rows: Vec<EffortMapEntry> = EFFORT_LEVELS
+                .iter()
+                .map(|(l, lbl)| EffortMapEntry {
+                    level: (*l).to_string(),
+                    label: (*lbl).to_string(),
+                    mode: "default".to_string(),
+                    custom_value: String::new(),
+                })
+                .collect();
+            let ui_rows: Vec<EffortMapRow> = default_rows
+                .iter()
+                .map(|r| EffortMapRow {
+                    level: SharedString::from(r.level.clone()),
+                    label: SharedString::from(r.label.clone()),
+                    mode: SharedString::from(r.mode.clone()),
+                    custom_value: SharedString::from(r.custom_value.clone()),
+                })
+                .collect();
+            {
+                let mut st = state.lock().await;
+                st.editing_model_id.clear();
+                st.editing_model_is_new = true;
+                st.editing_effort_map = default_rows;
+            }
+            sync_models_catalog(ui, state).await;
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_edit_model_is_new(true);
+                        u.set_edit_model_is_custom(true);
+                        u.set_edit_model_has_override(false);
+                        u.set_edit_model_id(SharedString::from(""));
+                        u.set_edit_model_name(SharedString::from(""));
+                        u.set_edit_model_api(SharedString::from("inherit"));
+                        u.set_edit_model_reasoning(false);
+                        u.set_edit_model_images(false);
+                        u.set_edit_model_context(SharedString::from("128000"));
+                        u.set_edit_model_max_tokens(SharedString::from("16384"));
+                        u.set_edit_model_default_effort(SharedString::from("inherit"));
+                        u.set_edit_model_cost_in(SharedString::from("0"));
+                        u.set_edit_model_cost_out(SharedString::from("0"));
+                        u.set_edit_model_cost_cache_r(SharedString::from("0"));
+                        u.set_edit_model_cost_cache_w(SharedString::from("0"));
+                        u.set_edit_model_effort_map(ModelRc::from(Rc::new(VecModel::from(ui_rows))));
+                        u.set_model_editor_open(true);
+                    }
+                }
+            });
+        }
+        UiCommand::OpenModelEditor(provider, model_id) => {
+            let model_opt = {
+                let mut st = state.lock().await;
+                let found = st
+                    .models_catalog
+                    .providers
+                    .iter()
+                    .find(|p| p.id == provider)
+                    .and_then(|p| p.models.iter().find(|m| m.id == model_id))
+                    .cloned();
+                if let Some(ref m) = found {
+                    let rows: Vec<EffortMapEntry> = EFFORT_LEVELS
+                        .iter()
+                        .map(|(l, lbl)| {
+                            let (mode, custom_value) = match m
+                                .thinking_level_map
+                                .as_ref()
+                                .and_then(|mp| mp.get(*l))
+                            {
+                                Some(None) => ("hidden".to_string(), String::new()),
+                                Some(Some(v)) => ("custom".to_string(), v.clone()),
+                                None => ("default".to_string(), String::new()),
+                            };
+                            EffortMapEntry {
+                                level: (*l).to_string(),
+                                label: (*lbl).to_string(),
+                                mode,
+                                custom_value,
+                            }
+                        })
+                        .collect();
+                    st.selected_catalog_provider = provider.clone();
+                    st.editing_model_id = model_id.clone();
+                    st.editing_model_is_new = false;
+                    st.editing_effort_map = rows;
+                    Some((m.clone(), st.editing_effort_map.clone()))
+                } else {
+                    None
+                }
+            };
+            if let Some((m, rows)) = model_opt {
+                sync_models_catalog(ui, state).await;
+                let ui_rows: Vec<EffortMapRow> = rows
+                    .into_iter()
+                    .map(|r| EffortMapRow {
+                        level: SharedString::from(r.level),
+                        label: SharedString::from(r.label),
+                        mode: SharedString::from(r.mode),
+                        custom_value: SharedString::from(r.custom_value),
+                    })
+                    .collect();
+                let _ = slint::invoke_from_event_loop({
+                    let ui = ui.clone();
+                    move || {
+                        if let Some(u) = ui.upgrade() {
+                            u.set_edit_model_is_new(false);
+                            u.set_edit_model_is_custom(m.is_custom);
+                            u.set_edit_model_has_override(m.has_override);
+                            u.set_edit_model_id(SharedString::from(m.id));
+                            u.set_edit_model_name(SharedString::from(m.name));
+                            u.set_edit_model_api(SharedString::from(if m.api.is_empty() {
+                                "inherit".to_string()
+                            } else {
+                                m.api
+                            }));
+                            u.set_edit_model_reasoning(m.reasoning);
+                            u.set_edit_model_images(m.input.iter().any(|i| i == "image"));
+                            u.set_edit_model_context(SharedString::from(m.context_window.to_string()));
+                            u.set_edit_model_max_tokens(SharedString::from(m.max_tokens.to_string()));
+                            u.set_edit_model_default_effort(SharedString::from(
+                                if m.default_effort.is_empty() {
+                                    "inherit".to_string()
+                                } else {
+                                    m.default_effort
+                                },
+                            ));
+                            u.set_edit_model_cost_in(SharedString::from(format!("{}", m.cost.input)));
+                            u.set_edit_model_cost_out(SharedString::from(format!("{}", m.cost.output)));
+                            u.set_edit_model_cost_cache_r(SharedString::from(format!("{}", m.cost.cache_read)));
+                            u.set_edit_model_cost_cache_w(SharedString::from(format!("{}", m.cost.cache_write)));
+                            u.set_edit_model_effort_map(ModelRc::from(Rc::new(VecModel::from(ui_rows))));
+                            u.set_model_editor_open(true);
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::CloseModelEditor => {
+            {
+                let mut st = state.lock().await;
+                st.editing_model_id.clear();
+                st.editing_model_is_new = false;
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_model_editor_open(false);
+                    }
+                }
+            });
+            sync_models_catalog(ui, state).await;
+        }
+        UiCommand::UpdateEffortMapMode(level, mode) => {
+            let ui_rows: Vec<EffortMapRow> = {
+                let mut st = state.lock().await;
+                if let Some(row) = st.editing_effort_map.iter_mut().find(|r| r.level == level) {
+                    row.mode = mode;
+                }
+                st.editing_effort_map
+                    .iter()
+                    .map(|r| EffortMapRow {
+                        level: SharedString::from(r.level.clone()),
+                        label: SharedString::from(r.label.clone()),
+                        mode: SharedString::from(r.mode.clone()),
+                        custom_value: SharedString::from(r.custom_value.clone()),
+                    })
+                    .collect()
+            };
+            // Re-sync so the custom value FlatInput appears/disappears cleanly
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_edit_model_effort_map(ModelRc::from(Rc::new(VecModel::from(ui_rows))));
+                    }
+                }
+            });
+        }
+        UiCommand::UpdateEffortMapValue(level, val) => {
+            // Do NOT re-push edit_model_effort_map so the FlatInput keeps typing focus
+            let mut st = state.lock().await;
+            if let Some(row) = st.editing_effort_map.iter_mut().find(|r| r.level == level) {
+                row.custom_value = val;
+            }
+        }
+        UiCommand::SaveModelConfig {
+            provider,
+            is_new,
+            is_custom,
+            id,
+            name,
+            api,
+            reasoning,
+            images,
+            context,
+            max_tokens,
+            default_effort,
+            cost_in,
+            cost_out,
+            cost_cache_r,
+            cost_cache_w,
+        } => {
+            let pid = provider.trim().to_string();
+            let mid = id.trim().to_string();
+            if pid.is_empty() || mid.is_empty() {
+                push_toast(ui, toasts, "Provider ID and Model ID are required", "error").await;
+                return;
+            }
+            let thinking_map = {
+                let st = state.lock().await;
+                let mut mp = serde_json::Map::new();
+                for r in &st.editing_effort_map {
+                    match r.mode.as_str() {
+                        "hidden" => {
+                            mp.insert(r.level.clone(), Value::Null);
+                        }
+                        "custom" => {
+                            let v = r.custom_value.trim();
+                            if !v.is_empty() {
+                                mp.insert(r.level.clone(), Value::String(v.to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                mp
+            };
+            let input_types = if images {
+                vec!["text", "image"]
+            } else {
+                vec!["text"]
+            };
+            let mut model_payload = json!({
+                "provider": pid,
+                "id": mid,
+                "name": name.trim(),
+                "isCustom": is_new || is_custom,
+                "reasoning": reasoning,
+                "input": input_types,
+                "contextWindow": context.trim().parse::<u64>().unwrap_or(128000).max(1),
+                "maxTokens": max_tokens.trim().parse::<u64>().unwrap_or(16384).max(1),
+                "cost": {
+                    "input": cost_in.trim().parse::<f64>().unwrap_or(0.0),
+                    "output": cost_out.trim().parse::<f64>().unwrap_or(0.0),
+                    "cacheRead": cost_cache_r.trim().parse::<f64>().unwrap_or(0.0),
+                    "cacheWrite": cost_cache_w.trim().parse::<f64>().unwrap_or(0.0),
+                },
+                "defaultEffort": default_effort,
+            });
+            if is_new || is_custom {
+                model_payload["api"] = Value::String(api.trim().to_string());
+            }
+            if !thinking_map.is_empty() {
+                model_payload["thinkingLevelMap"] = Value::Object(thinking_map);
+            }
+            {
+                let mut st = state.lock().await;
+                st.editing_model_id = mid.clone();
+                st.editing_model_is_new = false;
+            }
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "upsertModel", "model": model_payload }),
+                "Model configuration saved",
+                true,
+            )
+            .await;
+        }
+        UiCommand::ResetModelOverride(provider, id) => {
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "resetModelOverride", "provider": provider, "id": id }),
+                "Model override reset",
+                true,
+            )
+            .await;
+        }
+        UiCommand::DeleteCustomModel(provider, id) => {
+            run_models_mutation(
+                ui,
+                pool,
+                state,
+                toasts,
+                json!({ "action": "deleteModel", "provider": provider, "id": id }),
+                "Custom model deleted",
+                true,
+            )
+            .await;
+        }
+        UiCommand::SettingsToggleStatusModule(key, enabled) => {
+            let (sb_val, cwd) = {
+                let mut st = state.lock().await;
+                let c = &mut st.status_bar_config;
+                match key.as_str() {
+                    "showProject" => c.show_project = enabled,
+                    "showBranch" => c.show_branch = enabled,
+                    "showContext" => c.show_context = enabled,
+                    "showCacheHit" => c.show_cache_hit = enabled,
+                    "showTps" => c.show_tps = enabled,
+                    "showTokens" => c.show_tokens = enabled,
+                    "showCost" => c.show_cost = enabled,
+                    "showCostToday" => c.show_cost_today = enabled,
+                    "showTools" => c.show_tools = enabled,
+                    "showWorkers" => c.show_workers = enabled,
+                    "showExtensionStatuses" => c.show_extension_statuses = enabled,
+                    _ => {}
+                }
+                let v = serde_json::to_value(&st.status_bar_config).unwrap_or(json!({}));
+                (v, st.active_cwd())
+            };
+            sync_footer(ui, state).await;
+            sync_settings(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config("desktop", json!({ "statusBar": sb_val }), false, cwd.as_deref())
+                    .await
+                {
+                    Ok(cfg) => state_c.lock().await.config = cfg,
+                    Err(e) => push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await,
+                }
+            });
+        }
+        UiCommand::SettingsStatusContextStyle(style) => {
+            let (sb_val, cwd) = {
+                let mut st = state.lock().await;
+                st.status_bar_config.context_style = style;
+                let v = serde_json::to_value(&st.status_bar_config).unwrap_or(json!({}));
+                (v, st.active_cwd())
+            };
+            sync_footer(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config("desktop", json!({ "statusBar": sb_val }), false, cwd.as_deref())
+                    .await
+                {
+                    Ok(cfg) => state_c.lock().await.config = cfg,
+                    Err(e) => push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await,
+                }
+            });
+        }
+        UiCommand::SettingsSaveStatusConfig { warn_at, crit_at } => {
+            let (sb_val, cwd) = {
+                let mut st = state.lock().await;
+                let w = warn_at.trim().parse::<f64>().unwrap_or(70.0).clamp(1.0, 99.0);
+                let c = crit_at.trim().parse::<f64>().unwrap_or(90.0).clamp(w, 100.0);
+                st.status_bar_config.context_warn_at = w;
+                st.status_bar_config.context_crit_at = c;
+                let v = serde_json::to_value(&st.status_bar_config).unwrap_or(json!({}));
+                (v, st.active_cwd())
+            };
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config("desktop", json!({ "statusBar": sb_val }), false, cwd.as_deref())
+                    .await
+                {
+                    Ok(cfg) => {
+                        state_c.lock().await.config = cfg;
+                        sync_footer(&ui_c, &state_c).await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::SettingsReloadRuntime => {
+            let Some(key) = state.lock().await.active_session_key.clone() else {
+                push_toast(ui, toasts, "No active session to reload", "warning").await;
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                let ui_c = ui.clone();
+                let state_c = state.clone();
+                let toasts_c = toasts.clone();
+                let pool_c = pool.clone();
+                tokio::spawn(async move {
+                    match w
+                        .call_bridge::<Value>("reload", None, Duration::from_secs(20))
+                        .await
+                    {
+                        Ok(_) => {
+                            if let Ok(hs) = pool_c.handshake(&w).await {
+                                let mut st = state_c.lock().await;
+                                if let Some(sv) = st.sessions.get_mut(&key) {
+                                    sv.last_models_signature = compute_models_signature(&hs.models);
+                                    sv.available_models = hs.models;
+                                    sv.available_thinking_levels = hs.thinking_levels;
+                                    sv.commands = hs.commands;
+                                }
+                            }
+                            sync_all(&ui_c, &state_c).await;
+                            push_toast(&ui_c, &toasts_c, "Pi runtime reloaded", "success").await;
+                        }
+                        Err(e) => {
+                            push_toast(&ui_c, &toasts_c, format!("Reload failed: {e}"), "error").await;
+                        }
+                    }
+                });
+            }
+        }
+        UiCommand::ProjectSettingsSaveTrust(decision) => {
+            let cwd = state.lock().await.project_settings_cwd.clone();
+            if cwd.is_empty() {
+                return;
+            }
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c.set_trust(&cwd, &decision).await {
+                    Ok(()) => {
+                        state_c.lock().await.project_config.trust_decision = Some(decision.clone());
+                        push_toast(&ui_c, &toasts_c, format!("Project trust set to {decision}"), "success").await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Trust update failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::ProjectSettingsProviderChanged(new_provider) => {
+            let opts = {
+                let st = state.lock().await;
+                model_dropdown_options(&st, &new_provider, "inherit", "")
+            };
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        let cur_model = u.get_project_settings_model();
+                        let still_valid = opts.iter().any(|o| o == &cur_model);
+                        u.set_project_settings_model_options(ModelRc::from(Rc::new(VecModel::from(opts))));
+                        if !still_valid {
+                            u.set_project_settings_model(SharedString::from("inherit"));
+                        }
+                    }
+                }
+            });
+        }
+        UiCommand::ProjectSettingsSaveGeneral {
+            provider,
+            model,
+            thinking,
+            hide_thinking,
+            steering_mode,
+            follow_up_mode,
+        } => {
+            let cwd = state.lock().await.project_settings_cwd.clone();
+            if cwd.is_empty() {
+                return;
+            }
+            let prov_trim = provider.trim();
+            let model_trim = model.trim();
+            let patch = json!({
+                "defaultProvider": if prov_trim.is_empty() || prov_trim == "inherit" { Value::Null } else { Value::String(prov_trim.to_string()) },
+                "defaultModel": if model_trim.is_empty() || model_trim == "inherit" { Value::Null } else { Value::String(model_trim.to_string()) },
+                "defaultThinkingLevel": if thinking == "inherit" { Value::Null } else { Value::String(thinking) },
+                "hideThinkingBlock": hide_thinking,
+                "steeringMode": if steering_mode == "inherit" { Value::Null } else { Value::String(steering_mode) },
+                "followUpMode": if follow_up_mode == "inherit" { Value::Null } else { Value::String(follow_up_mode) },
+            });
+            save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
+        }
+        UiCommand::ProjectSettingsSaveContext {
+            compaction_enabled,
+            compaction_reserve,
+            compaction_keep,
+            retry_enabled,
+            retry_max,
+            transport,
+        } => {
+            let cwd = state.lock().await.project_settings_cwd.clone();
+            if cwd.is_empty() {
+                return;
+            }
+            let patch = json!({
+                "compaction": {
+                    "enabled": compaction_enabled,
+                    "reserveTokens": compaction_reserve.trim().parse::<u64>().unwrap_or(16384),
+                    "keepRecentTokens": compaction_keep.trim().parse::<u64>().unwrap_or(20000),
+                },
+                "retry": {
+                    "enabled": retry_enabled,
+                    "maxRetries": retry_max.trim().parse::<u64>().unwrap_or(3),
+                },
+                "transport": if transport == "inherit" { Value::Null } else { Value::String(transport) },
+            });
+            save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
+        }
+        UiCommand::ProjectSettingsToggleBuiltinExt(ext_id, enabled) => {
+            let (cwd, mut exts) = {
+                let st = state.lock().await;
+                let list: Vec<String> = st
+                    .project_config
+                    .project_settings
+                    .get("extensions")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                (st.project_settings_cwd.clone(), list)
+            };
+            if cwd.is_empty() {
+                return;
+            }
+            let disable_entry = format!("-{ext_id}");
+            let enable_entry = format!("+{ext_id}");
+            exts.retain(|e| e != &ext_id && e != &disable_entry && e != &enable_entry);
+            if !enabled {
+                exts.push(disable_entry);
+            } else {
+                exts.push(enable_entry);
+            }
+            save_project_settings_patch(
+                ui,
+                pool,
+                state,
+                toasts,
+                cwd,
+                json!({ "extensions": exts }),
+                "Project extension updated",
+            )
+            .await;
+        }
+        UiCommand::ProjectSettingsAddPackage(pkg) => {
+            update_project_string_array(ui, pool, state, toasts, "packages", Some(pkg), None).await;
+        }
+        UiCommand::ProjectSettingsRemovePackage(pkg) => {
+            update_project_string_array(ui, pool, state, toasts, "packages", None, Some(pkg)).await;
+        }
+        UiCommand::ProjectSettingsAddExtPath(p) => {
+            update_project_string_array(ui, pool, state, toasts, "extensions", Some(p), None).await;
+        }
+        UiCommand::ProjectSettingsRemoveExtPath(p) => {
+            update_project_string_array(ui, pool, state, toasts, "extensions", None, Some(p)).await;
+        }
+        UiCommand::ProjectSettingsSaveMcpJson(raw_json) => {
+            let parsed: Value = match serde_json::from_str::<Value>(&raw_json) {
+                Ok(v) if v.is_object() => v,
+                Ok(_) => {
+                    push_toast(ui, toasts, "mcp.json must be a JSON object", "error").await;
+                    return;
+                }
+                Err(e) => {
+                    push_toast(ui, toasts, format!("Invalid JSON: {e}"), "error").await;
+                    return;
+                }
+            };
+            let cwd = state.lock().await.project_settings_cwd.clone();
+            if cwd.is_empty() {
+                return;
+            }
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config("projectMcp", parsed, true, Some(&cwd))
+                    .await
+                {
+                    Ok(cfg) => {
+                        state_c.lock().await.project_config = cfg;
+                        sync_project_settings(&ui_c, &state_c).await;
+                        push_toast(&ui_c, &toasts_c, ".pi/mcp.json saved", "success").await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
+        UiCommand::ExtDialogValue(val) => {
+            resolve_active_dialog(ui, pool, state, DialogReply::Value(val)).await;
+        }
+        UiCommand::ExtDialogConfirm(confirmed) => {
+            resolve_active_dialog(ui, pool, state, DialogReply::Confirm(confirmed)).await;
+        }
+        UiCommand::ExtDialogCancel => {
+            resolve_active_dialog(ui, pool, state, DialogReply::Cancel).await;
+        }
+        UiCommand::InputModalSubmit(val) => {
+            let mode = input_mode.lock().await.take();
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_input_modal_open(false);
+                    }
+                }
+            });
+            match mode {
+                Some(InputModalMode::OpenProject) => {
+                    let trimmed = val.trim().to_string();
+                    if !trimmed.is_empty() {
+                        {
+                            let mut st = state.lock().await;
+                            if !st.is_conversations_cwd(&trimmed)
+                                && !st.extra_projects.contains(&trimmed)
+                            {
+                                st.extra_projects.push(trimmed.clone());
+                            }
+                        }
+                        let _ = cmd_tx.send(UiCommand::NewChatInProject(trimmed));
+                    }
+                }
+                Some(InputModalMode::SwitchDraftProject) => {
+                    let trimmed = val.trim().to_string();
+                    if !trimmed.is_empty() {
+                        {
+                            let mut st = state.lock().await;
+                            if !st.is_conversations_cwd(&trimmed)
+                                && !st.extra_projects.contains(&trimmed)
+                            {
+                                st.extra_projects.push(trimmed.clone());
+                            }
+                        }
+                        let _ = cmd_tx.send(UiCommand::SwitchDraftProject(trimmed));
+                    }
+                }
+                Some(InputModalMode::RenameSession { session_key }) => {
+                    let name = val.trim().to_string();
+                    if !name.is_empty()
+                        && let Some(w) = pool.get_worker(&session_key).await
+                    {
+                        let ui_c = ui.clone();
+                        let state_c = state.clone();
+                        let pool_c = pool.clone();
+                        tokio::spawn(async move {
+                            let _ = w
+                                .call(json!({ "type": "set_session_name", "name": name }))
+                                .await;
+                            if let Some(sv) = state_c.lock().await.sessions.get_mut(&session_key) {
+                                sv.state.session_name = Some(name.clone());
+                            }
+                            if let Ok(sess) = pool_c.fetch_sessions().await {
+                                let mut st = state_c.lock().await;
+                                st.sessions_list = sess.sessions;
+                                st.branches = sess.branches;
+                            }
+                            sync_sidebar(&ui_c, &state_c).await;
+                            sync_active_chat(&ui_c, &state_c, false).await;
+                            sync_footer(&ui_c, &state_c).await;
+                        });
+                    }
+                }
+                None => {}
+            }
+        }
+        UiCommand::InputModalClose => {
+            *input_mode.lock().await = None;
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_input_modal_open(false);
+                    }
+                }
+            });
+        }
+        UiCommand::DismissToast(id) => {
+            toasts.lock().await.retain(|t| t.id != id);
+            sync_toasts(ui, toasts).await;
+        }
+        UiCommand::Shutdown => {}
+    }
+}
+
+enum DialogReply {
+    Value(String),
+    Confirm(bool),
+    Cancel,
+}
+
+async fn resolve_active_dialog(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    reply: DialogReply,
+) {
+    let popped = {
+        let mut st = state.lock().await;
+        if !st.control_dialogs.is_empty() {
+            Some(("__control__".to_string(), st.control_dialogs.remove(0)))
+        } else {
+            let mut found: Option<(String, ExtensionUiRequest)> = None;
+            for (sk, sv) in st.sessions.iter_mut() {
+                if !sv.pending_dialogs.is_empty() {
+                    found = Some((sk.clone(), sv.pending_dialogs.remove(0)));
+                    break;
+                }
+            }
+            found
+        }
+    };
+    if let Some((sk, req)) = popped {
+        let still_pending = {
+            let st = state.lock().await;
+            if sk == "__control__" {
+                !st.control_dialogs.is_empty()
+            } else {
+                st.sessions
+                    .get(&sk)
+                    .is_some_and(|s| !s.pending_dialogs.is_empty())
+            }
+        };
+        pool.mark_dialog(&sk, still_pending).await;
+
+        let worker_opt = if sk == "__control__" {
+            pool.ensure_control().await.ok()
+        } else {
+            pool.get_worker(&sk).await
+        };
+        if let Some(w) = worker_opt {
+            match reply {
+                DialogReply::Value(v) => {
+                    let _ = w.send_ui_value(&req.id, &v).await;
+                }
+                DialogReply::Confirm(c) => {
+                    let _ = w.send_ui_confirm(&req.id, c).await;
+                }
+                DialogReply::Cancel => {
+                    let _ = w.send_ui_cancel(&req.id).await;
+                }
+            }
+        }
+    }
+    sync_dialog(ui, state).await;
+    sync_sidebar(ui, state).await;
+}
+
+async fn update_string_array_setting(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    field: &str,
+    add: Option<String>,
+    remove: Option<String>,
+) {
+    let (cwd, mut list) = {
+        let st = state.lock().await;
+        let arr: Vec<String> = st
+            .config
+            .global_settings
+            .get(field)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (st.active_cwd(), arr)
+    };
+    if let Some(item) = add {
+        let t = item.trim().to_string();
+        if !t.is_empty() && !list.contains(&t) {
+            list.push(t);
+        }
+    }
+    if let Some(item) = remove {
+        list.retain(|x| x != &item);
+    }
+    let patch = json!({ field: list });
+    let pool_c = pool.clone();
+    let state_c = state.clone();
+    let ui_c = ui.clone();
+    let toasts_c = toasts.clone();
+    tokio::spawn(async move {
+        match pool_c
+            .save_config("globalSettings", patch, false, cwd.as_deref())
+            .await
+        {
+            Ok(cfg) => {
+                state_c.lock().await.config = cfg;
+                sync_settings(&ui_c, &state_c).await;
+                push_toast(&ui_c, &toasts_c, "Saved (click Reload to apply)", "info").await;
+            }
+            Err(e) => {
+                push_toast(&ui_c, &toasts_c, format!("Update failed: {e}"), "error").await;
+            }
+        }
+    });
+}
+
+async fn save_project_settings_patch(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    cwd: String,
+    patch: Value,
+    ok_msg: &'static str,
+) {
+    let pool_c = pool.clone();
+    let state_c = state.clone();
+    let ui_c = ui.clone();
+    let toasts_c = toasts.clone();
+    tokio::spawn(async move {
+        match pool_c
+            .save_config("projectSettings", patch, false, Some(&cwd))
+            .await
+        {
+            Ok(cfg) => {
+                let is_same = {
+                    let mut st = state_c.lock().await;
+                    let same = st.project_settings_cwd == cwd;
+                    if same {
+                        st.project_config = cfg;
+                    }
+                    same
+                };
+                if is_same {
+                    sync_project_settings(&ui_c, &state_c).await;
+                }
+                if !ok_msg.is_empty() {
+                    push_toast(&ui_c, &toasts_c, ok_msg, "success").await;
+                }
+            }
+            Err(e) => {
+                push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+            }
+        }
+    });
+}
+
+async fn update_project_string_array(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    field: &str,
+    add: Option<String>,
+    remove: Option<String>,
+) {
+    let (cwd, mut list) = {
+        let st = state.lock().await;
+        let arr: Vec<String> = st
+            .project_config
+            .project_settings
+            .get(field)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        (st.project_settings_cwd.clone(), arr)
+    };
+    if cwd.is_empty() {
+        return;
+    }
+    if let Some(item) = add {
+        let t = item.trim().to_string();
+        if !t.is_empty() && !list.contains(&t) {
+            list.push(t);
+        }
+    }
+    if let Some(item) = remove {
+        list.retain(|x| x != &item);
+    }
+    save_project_settings_patch(
+        ui,
+        pool,
+        state,
+        toasts,
+        cwd,
+        json!({ field: list }),
+        "Saved (click Reload to apply)",
+    )
+    .await;
+}
+
+async fn refresh_session_messages(
+    worker: &pi_desktop::rpc_client::RpcWorker,
+    state: &Arc<Mutex<AppState>>,
+    ui: &Weak<MainWindow>,
+    session_key: &str,
+) {
+    if let Ok(resp) = worker.call(json!({ "type": "get_messages" })).await
+        && resp.success
+        && let Some(arr) = resp
+            .data
+            .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
+    {
+        if let Some(sv) = state.lock().await.sessions.get_mut(session_key) {
+            sv.load_messages_from_rpc(&arr);
+        }
+        sync_active_chat(ui, state, true).await;
+    }
+}
+
+fn status_bar_module_enabled(cfg: &StatusBarConfig, key: &str) -> bool {
+    match key {
+        "showProject" => cfg.show_project,
+        "showBranch" => cfg.show_branch,
+        "showContext" => cfg.show_context,
+        "showCacheHit" => cfg.show_cache_hit,
+        "showTps" => cfg.show_tps,
+        "showTokens" => cfg.show_tokens,
+        "showCost" => cfg.show_cost,
+        "showCostToday" => cfg.show_cost_today,
+        "showTools" => cfg.show_tools,
+        "showWorkers" => cfg.show_workers,
+        "showExtensionStatuses" => cfg.show_extension_statuses,
+        _ => false,
+    }
+}
+
+fn thinking_level_display(lvl: &str) -> &'static str {
+    match lvl.trim().to_lowercase().as_str() {
+        "off" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        _ => "",
+    }
+}
+
+fn slice_turn_window<T>(items: Vec<T>, visible_limit: usize) -> (Vec<T>, usize) {
+    let total = items.len();
+    let limit = if visible_limit == 0 {
+        pi_desktop::state::INITIAL_VISIBLE_TURNS
+    } else {
+        visible_limit
+    };
+    let start_idx = total.saturating_sub(limit);
+    let tail = items.into_iter().skip(start_idx).collect();
+    (tail, start_idx)
+}
+
+fn compute_models_signature(models: &[ModelInfo]) -> String {
+    let mut keys: Vec<String> = models
+        .iter()
+        .map(|m| format!("{}/{}", m.provider, m.id))
+        .collect();
+    keys.sort();
+    let joined = keys.join("\n");
+    let mut hash: u32 = 2166136261;
+    for b in joined.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    format!("{}:{hash:x}", keys.len())
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::{compute_models_signature, slice_turn_window};
+    use pi_desktop::protocol::ModelInfo;
+
+    #[test]
+    fn slice_turn_window_keeps_tail_and_counts_older() {
+        let items: Vec<i32> = (0..20).collect();
+        let (tail, older) = slice_turn_window(items.clone(), 8);
+        assert_eq!(older, 12);
+        assert_eq!(tail, vec![12, 13, 14, 15, 16, 17, 18, 19]);
+
+        let (tail_all, older_zero) = slice_turn_window(items, 25);
+        assert_eq!(older_zero, 0);
+        assert_eq!(tail_all.len(), 20);
+    }
+
+    #[test]
+    fn compute_models_signature_is_order_independent_and_tracks_changes() {
+        let m = |provider: &str, id: &str| ModelInfo {
+            provider: provider.to_string(),
+            id: id.to_string(),
+            ..Default::default()
+        };
+        let sig_a = compute_models_signature(&[m("p1", "a"), m("p2", "b")]);
+        let sig_b = compute_models_signature(&[m("p2", "b"), m("p1", "a")]);
+        let sig_c = compute_models_signature(&[m("p1", "a")]);
+        assert_eq!(sig_a, sig_b);
+        assert!(sig_a.starts_with("2:"));
+        assert!(sig_c.starts_with("1:"));
+        assert_ne!(sig_a, sig_c);
+    }
+}
+
+fn current_default_model_pair(st: &AppState, target: &str) -> (String, String) {
+    let src = if target == "project" {
+        &st.project_config.project_settings
+    } else {
+        &st.config.global_settings
+    };
+    let p = src
+        .get("defaultProvider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let m = src
+        .get("defaultModel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    (p, m)
+}
+
+fn default_model_display_labels(
+    st: &AppState,
+    provider_id: &str,
+    model_id: &str,
+    empty_label: &str,
+) -> (String, String) {
+    if provider_id.trim().is_empty() && model_id.trim().is_empty() {
+        return (empty_label.to_string(), String::new());
+    }
+    let mut prov_label = provider_id.to_string();
+    let mut model_label = if model_id.is_empty() {
+        "(default)".to_string()
+    } else {
+        model_id.to_string()
+    };
+    if let Some(p) = st.models_catalog.providers.iter().find(|p| p.id == provider_id) {
+        if !p.name.trim().is_empty() {
+            prov_label = p.name.clone();
+        }
+        if let Some(m) = p.models.iter().find(|m| m.id == model_id)
+            && !m.name.trim().is_empty()
+        {
+            model_label = m.name.clone();
+        }
+    } else if let Some(sv) = st.active_session()
+        && let Some(m) = sv
+            .available_models
+            .iter()
+            .find(|m| m.provider == provider_id && m.id == model_id)
+    {
+        model_label = m.display_name().to_string();
+    }
+    (model_label, prov_label)
+}
+
+fn build_settings_model_options(
+    st: &AppState,
+    target: &str,
+    query: &str,
+) -> Vec<ModelOptionItem> {
+    let q = query.trim().to_lowercase();
+    let (sel_provider, sel_id) = current_default_model_pair(st, target);
+
+    #[derive(Clone)]
+    struct Entry {
+        provider: String,
+        provider_label: String,
+        id: String,
+        name: String,
+        context_window: u64,
+        reasoning: bool,
+        images: bool,
+    }
+
+    let mut grouped: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    let mut provider_labels: HashMap<String, String> = HashMap::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    if !st.models_catalog.providers.is_empty() {
+        for p in &st.models_catalog.providers {
+            let plabel = if p.name.trim().is_empty() {
+                p.id.clone()
+            } else {
+                p.name.clone()
+            };
+            provider_labels.insert(p.id.clone(), plabel.clone());
+            for m in &p.models {
+                let is_sel = m.provider == sel_provider && m.id == sel_id;
+                if !m.is_available && !is_sel && !p.is_custom && !m.is_custom {
+                    continue;
+                }
+                if !q.is_empty()
+                    && !m.provider.to_lowercase().contains(&q)
+                    && !plabel.to_lowercase().contains(&q)
+                    && !m.id.to_lowercase().contains(&q)
+                    && !m.name.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                if seen.insert((m.provider.clone(), m.id.clone())) {
+                    grouped.entry(m.provider.clone()).or_default().push(Entry {
+                        provider: m.provider.clone(),
+                        provider_label: plabel.clone(),
+                        id: m.id.clone(),
+                        name: if m.name.trim().is_empty() {
+                            m.id.clone()
+                        } else {
+                            m.name.clone()
+                        },
+                        context_window: m.context_window,
+                        reasoning: m.reasoning,
+                        images: m.input.iter().any(|x| x == "image"),
+                    });
+                }
+            }
+        }
+    }
+
+    // Fallback/supplement with active session's live available models
+    if let Some(sv) = st.active_session() {
+        for m in &sv.available_models {
+            if seen.contains(&(m.provider.clone(), m.id.clone())) {
+                continue;
+            }
+            let plabel = provider_labels
+                .entry(m.provider.clone())
+                .or_insert_with(|| m.provider.clone())
+                .clone();
+            if !q.is_empty()
+                && !m.provider.to_lowercase().contains(&q)
+                && !plabel.to_lowercase().contains(&q)
+                && !m.id.to_lowercase().contains(&q)
+                && !m.display_name().to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            if seen.insert((m.provider.clone(), m.id.clone())) {
+                grouped.entry(m.provider.clone()).or_default().push(Entry {
+                    provider: m.provider.clone(),
+                    provider_label: plabel,
+                    id: m.id.clone(),
+                    name: m.display_name().to_string(),
+                    context_window: m.context_window,
+                    reasoning: m.reasoning,
+                    images: m.input.iter().any(|x| x == "image"),
+                });
+            }
+        }
+    }
+
+    let mut provider_order: Vec<String> = grouped.keys().cloned().collect();
+    provider_order.sort_by(|a, b| {
+        let a_active = if a == &sel_provider { 0 } else { 1 };
+        let b_active = if b == &sel_provider { 0 } else { 1 };
+        a_active
+            .cmp(&b_active)
+            .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    });
+
+    let mut rows = Vec::new();
+    for pid in provider_order {
+        let Some(models) = grouped.get(&pid) else {
+            continue;
+        };
+        let plabel = provider_labels
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| pid.clone());
+        let expanded = !q.is_empty() || st.expanded_settings_model_providers.contains(&pid);
+        rows.push(ModelOptionItem {
+            row_kind: SharedString::from("provider"),
+            provider: SharedString::from(pid.clone()),
+            provider_label: SharedString::from(plabel.clone()),
+            provider_expanded: expanded,
+            provider_model_count: models.len() as i32,
+            id: SharedString::from(""),
+            name: SharedString::from(""),
+            effort_label: SharedString::from(""),
+            context_label: SharedString::from(""),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        });
+        if expanded {
+            for m in models {
+                rows.push(ModelOptionItem {
+                    row_kind: SharedString::from("model"),
+                    provider: SharedString::from(m.provider.clone()),
+                    provider_label: SharedString::from(m.provider_label.clone()),
+                    provider_expanded: true,
+                    provider_model_count: 0,
+                    id: SharedString::from(m.id.clone()),
+                    name: SharedString::from(m.name.clone()),
+                    effort_label: SharedString::from(""),
+                    context_label: SharedString::from(if m.context_window > 0 {
+                        format_compact_tokens(m.context_window)
+                    } else {
+                        String::new()
+                    }),
+                    supports_reasoning: m.reasoning,
+                    supports_images: m.images,
+                    is_selected: m.provider == sel_provider && m.id == sel_id,
+                });
+            }
+        }
+    }
+    rows
+}
+
+async fn refresh_worker_models_in_bg(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    key: String,
+) {
+    let Some(w) = pool.get_worker(&key).await else {
+        return;
+    };
+    let ui_c = ui.clone();
+    let pool_c = pool.clone();
+    let state_c = state.clone();
+    tokio::spawn(async move {
+        if let Ok(resp) = w.call(json!({ "type": "get_available_models" })).await
+            && resp.success
+            && let Some(models_val) = resp.data.and_then(|d| d.get("models").cloned())
+            && let Ok(models) = serde_json::from_value::<Vec<ModelInfo>>(models_val)
+        {
+            let (changed, is_active, in_settings, items, focused_idx) = {
+                let mut st = state_c.lock().await;
+                let mut changed = false;
+                if let Some(sv) = st.sessions.get_mut(&key) {
+                    let old_keys: Vec<(&str, &str)> = sv
+                        .available_models
+                        .iter()
+                        .map(|m| (m.provider.as_str(), m.id.as_str()))
+                        .collect();
+                    let new_keys: Vec<(&str, &str)> = models
+                        .iter()
+                        .map(|m| (m.provider.as_str(), m.id.as_str()))
+                        .collect();
+                    if old_keys != new_keys {
+                        sv.last_models_signature = compute_models_signature(&models);
+                        sv.available_models = models;
+                        changed = true;
+                    }
+                }
+                let is_active = st.active_session_key.as_deref() == Some(&key);
+                let in_settings = matches!(st.active_page, ActivePage::Settings | ActivePage::ProjectSettings);
+                let (items, idx) = if changed && is_active {
+                    let q = st.model_picker_query.clone();
+                    build_model_options(&st, &q)
+                } else {
+                    (Vec::new(), -1)
+                };
+                (changed, is_active, in_settings, items, idx)
+            };
+            if changed && is_active {
+                let ui_m = ui_c.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_m.upgrade()
+                        && u.get_model_popover_open()
+                    {
+                        u.set_model_options(ModelRc::from(Rc::new(VecModel::from(items))));
+                        u.set_focused_model_row_index(focused_idx);
+                    }
+                });
+            }
+            if changed && in_settings
+                && let Ok(cat) = pool_c.fetch_models_catalog_for(Some(&key)).await
+            {
+                state_c.lock().await.models_catalog = cat;
+                sync_models_catalog(&ui_c, &state_c).await;
+                sync_settings(&ui_c, &state_c).await;
+            }
+        }
+    });
+}
+
+fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32) {
+    let q = query.trim().to_lowercase();
+    let Some(sv) = st.active_session() else {
+        return (Vec::new(), -1);
+    };
+    let sel_provider = sv.state.model.as_ref().map(|m| m.provider.as_str()).unwrap_or("");
+    let sel_id = sv.state.model.as_ref().map(|m| m.id.as_str()).unwrap_or("");
+    let active_lvl = if sv.state.thinking_level.is_empty() {
+        sv.telemetry.thinking_level.as_deref().unwrap_or("")
+    } else {
+        sv.state.thinking_level.as_str()
+    };
+
+    let enabled_filter: Option<HashSet<String>> = st
+        .config
+        .global_settings
+        .get("enabledModels")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect::<HashSet<_>>()
+        })
+        .filter(|s| !s.is_empty());
+
+    let mut provider_labels: HashMap<String, String> = HashMap::new();
+    for p in &st.models_catalog.providers {
+        let lbl = if p.name.trim().is_empty() {
+            p.id.clone()
+        } else {
+            p.name.clone()
+        };
+        provider_labels.insert(p.id.clone(), lbl);
+    }
+
+    let mut grouped: BTreeMap<String, Vec<&ModelInfo>> = BTreeMap::new();
+    for m in &sv.available_models {
+        let is_active = m.provider == sel_provider && m.id == sel_id;
+        if let Some(ref enabled) = enabled_filter {
+            let key = format!("{}/{}", m.provider, m.id);
+            if !is_active && !enabled.contains(&key) {
+                continue;
+            }
+        }
+        let plabel = provider_labels
+            .get(&m.provider)
+            .map(|s| s.as_str())
+            .unwrap_or(&m.provider);
+        if !q.is_empty()
+            && !m.provider.to_lowercase().contains(&q)
+            && !plabel.to_lowercase().contains(&q)
+            && !m.id.to_lowercase().contains(&q)
+            && !m.display_name().to_lowercase().contains(&q)
+        {
+            continue;
+        }
+        grouped.entry(m.provider.clone()).or_default().push(m);
+    }
+
+    let mut provider_order: Vec<String> = grouped.keys().cloned().collect();
+    provider_order.sort_by(|a, b| {
+        let a_active = if a == sel_provider { 0 } else { 1 };
+        let b_active = if b == sel_provider { 0 } else { 1 };
+        a_active
+            .cmp(&b_active)
+            .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    });
+
+    let focused_target = st.model_popover_focused.as_ref();
+    let mut rows = Vec::new();
+    let mut focused_row_index: i32 = -1;
+
+    for pid in provider_order {
+        let Some(models) = grouped.get(&pid) else {
+            continue;
+        };
+        let plabel = provider_labels
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| pid.clone());
+        let expanded = !q.is_empty() || st.expanded_model_providers.contains(&pid);
+        rows.push(ModelOptionItem {
+            row_kind: SharedString::from("provider"),
+            provider: SharedString::from(pid.clone()),
+            provider_label: SharedString::from(plabel.clone()),
+            provider_expanded: expanded,
+            provider_model_count: models.len() as i32,
+            id: SharedString::from(""),
+            name: SharedString::from(""),
+            effort_label: SharedString::from(""),
+            context_label: SharedString::from(""),
+            supports_reasoning: false,
+            supports_images: false,
+            is_selected: false,
+        });
+        if expanded {
+            for m in models {
+                let is_selected = m.provider == sel_provider && m.id == sel_id;
+                let effort_label = if is_selected && m.reasoning {
+                    thinking_level_display(active_lvl).to_string()
+                } else {
+                    String::new()
+                };
+                if let Some((fp, fid)) = focused_target
+                    && fp == &m.provider
+                    && fid == &m.id
+                {
+                    focused_row_index = rows.len() as i32;
+                }
+                rows.push(ModelOptionItem {
+                    row_kind: SharedString::from("model"),
+                    provider: SharedString::from(m.provider.clone()),
+                    provider_label: SharedString::from(plabel.clone()),
+                    provider_expanded: true,
+                    provider_model_count: 0,
+                    id: SharedString::from(m.id.clone()),
+                    name: SharedString::from(m.display_name().to_string()),
+                    effort_label: SharedString::from(effort_label),
+                    context_label: SharedString::from(if m.context_window > 0 {
+                        format_compact_tokens(m.context_window)
+                    } else {
+                        String::new()
+                    }),
+                    supports_reasoning: m.reasoning,
+                    supports_images: m.supports_images(),
+                    is_selected,
+                });
+            }
+        }
+    }
+
+    (rows, focused_row_index)
+}
+
+fn build_effort_options(st: &AppState, provider: &str, model_id: &str) -> Vec<ThinkingLevelOptionItem> {
+    const DEFAULT_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let Some(sv) = st.active_session() else {
+        return Vec::new();
+    };
+    let is_active_model = sv
+        .state
+        .model
+        .as_ref()
+        .is_some_and(|m| m.provider == provider && m.id == model_id);
+    let active_lvl = if sv.state.thinking_level.is_empty() {
+        sv.telemetry.thinking_level.as_deref().unwrap_or("off")
+    } else {
+        sv.state.thinking_level.as_str()
+    };
+    let tmap = st
+        .models_catalog
+        .providers
+        .iter()
+        .find(|p| p.id == provider)
+        .and_then(|p| p.models.iter().find(|m| m.id == model_id))
+        .and_then(|m| m.thinking_level_map.as_ref());
+
+    let levels: Vec<String> = if is_active_model && !sv.available_thinking_levels.is_empty() {
+        sv.available_thinking_levels.clone()
+    } else {
+        DEFAULT_LEVELS.iter().map(|s| (*s).to_string()).collect()
+    };
+    levels
+        .into_iter()
+        .filter(|lvl| {
+            if let Some(mp) = tmap
+                && matches!(mp.get(lvl), Some(None))
+            {
+                return false;
+            }
+            true
+        })
+        .map(|lvl| {
+            let label = thinking_level_display(&lvl);
+            let display = if label.is_empty() { lvl.clone() } else { label.to_string() };
+            ThinkingLevelOptionItem {
+                is_active: is_active_model && lvl == active_lvl,
+                id: SharedString::from(lvl),
+                label: SharedString::from(display),
+            }
+        })
+        .collect()
+}
+
+fn provider_dropdown_options(st: &AppState, sentinel: &str, current: &str) -> Vec<SharedString> {
+    let mut ids: Vec<String> = Vec::new();
+    for p in &st.models_catalog.providers {
+        if !ids.contains(&p.id) {
+            ids.push(p.id.clone());
+        }
+    }
+    if ids.is_empty()
+        && let Some(sv) = st.active_session()
+    {
+        for m in &sv.available_models {
+            if !ids.contains(&m.provider) {
+                ids.push(m.provider.clone());
+            }
+        }
+    }
+    ids.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    if !current.is_empty() && current != sentinel && !ids.iter().any(|x| x == current) {
+        ids.push(current.to_string());
+    }
+    let mut opts = Vec::with_capacity(ids.len() + 1);
+    opts.push(SharedString::from(sentinel));
+    for id in ids {
+        opts.push(SharedString::from(id));
+    }
+    opts
+}
+
+fn model_dropdown_options(
+    st: &AppState,
+    provider: &str,
+    sentinel: &str,
+    current: &str,
+) -> Vec<SharedString> {
+    let mut opts = vec![SharedString::from(sentinel)];
+    let prov = provider.trim();
+    if prov.is_empty() || prov == sentinel {
+        return opts;
+    }
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(p) = st.models_catalog.providers.iter().find(|p| p.id == prov) {
+        for m in &p.models {
+            if !ids.contains(&m.id) {
+                ids.push(m.id.clone());
+            }
+        }
+    } else if let Some(sv) = st.active_session() {
+        for m in &sv.available_models {
+            if m.provider == prov && !ids.contains(&m.id) {
+                ids.push(m.id.clone());
+            }
+        }
+    }
+    ids.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    if !current.is_empty() && current != sentinel && !ids.iter().any(|x| x == current) {
+        ids.push(current.to_string());
+    }
+    for id in ids {
+        opts.push(SharedString::from(id));
+    }
+    opts
+}
+
+async fn run_models_mutation(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    payload: Value,
+    ok_msg: &'static str,
+    close_model_editor: bool,
+) {
+    let active_key = state.lock().await.active_session_key.clone();
+    let pool_c = pool.clone();
+    let state_c = state.clone();
+    let ui_c = ui.clone();
+    let toasts_c = toasts.clone();
+    tokio::spawn(async move {
+        match pool_c.mutate_models(payload).await {
+            Ok(res) => {
+                let has_proj = {
+                    let mut st = state_c.lock().await;
+                    let catalog: BridgeModelsCatalog = res.catalog;
+                    if st.selected_catalog_provider.is_empty()
+                        && let Some(first) = catalog.providers.first()
+                    {
+                        st.selected_catalog_provider = first.id.clone();
+                    }
+                    st.models_catalog = catalog;
+                    st.config = res.config;
+                    if close_model_editor {
+                        st.editing_model_id.clear();
+                        st.editing_model_is_new = false;
+                    }
+                    !st.project_settings_cwd.is_empty()
+                };
+                if close_model_editor {
+                    let ui_e = ui_c.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = ui_e.upgrade() {
+                            u.set_model_editor_open(false);
+                        }
+                    });
+                }
+                sync_models_catalog(&ui_c, &state_c).await;
+                sync_settings(&ui_c, &state_c).await;
+                if has_proj {
+                    sync_project_settings(&ui_c, &state_c).await;
+                }
+                // Refresh available_models on the active worker so chat Model picker reflects edits
+                if let Some(key) = active_key
+                    && let Some(w) = pool_c.get_worker(&key).await
+                    && let Ok(resp) = w.call(json!({ "type": "get_available_models" })).await
+                    && resp.success
+                    && let Some(models_val) = resp.data.and_then(|d| d.get("models").cloned())
+                    && let Ok(models) = serde_json::from_value::<Vec<ModelInfo>>(models_val)
+                {
+                    if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                        sv.last_models_signature = compute_models_signature(&models);
+                        sv.available_models = models;
+                    }
+                }
+                if !ok_msg.is_empty() {
+                    push_toast(&ui_c, &toasts_c, ok_msg, "success").await;
+                }
+            }
+            Err(e) => {
+                push_toast(&ui_c, &toasts_c, format!("Model update failed: {e}"), "error").await;
+            }
+        }
+    });
+}
+
+async fn sync_models_catalog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    struct SelectedProviderSnap {
+        is_custom: bool,
+        has_json_config: bool,
+        id: String,
+        name: String,
+        api: String,
+        base_url: String,
+        api_key_display: String,
+        auth_header: bool,
+        auth_status: String,
+    }
+
+    let (ui_providers, ui_models, sel_snap, adding_new) = {
+        let mut st = state.lock().await;
+        if !st.adding_custom_provider
+            && (st.selected_catalog_provider.is_empty()
+                || !st
+                    .models_catalog
+                    .providers
+                    .iter()
+                    .any(|p| p.id == st.selected_catalog_provider))
+        {
+            st.selected_catalog_provider = st
+                .models_catalog
+                .providers
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+        }
+        let sel_id = st.selected_catalog_provider.clone();
+        let adding_new = st.adding_custom_provider;
+        let q = st.provider_models_filter.trim().to_lowercase();
+        let editing_id = st.editing_model_id.clone();
+
+        let providers: Vec<CatalogProviderItem> = st
+            .models_catalog
+            .providers
+            .iter()
+            .map(|p| {
+                let enabled_count = p.models.iter().filter(|m| m.is_enabled).count() as i32;
+                let total_count = p.models.len() as i32;
+                CatalogProviderItem {
+                    id: SharedString::from(p.id.clone()),
+                    name: SharedString::from(if p.name.is_empty() {
+                        p.id.clone()
+                    } else {
+                        p.name.clone()
+                    }),
+                    is_custom: p.is_custom,
+                    auth_status: SharedString::from(p.auth_status.clone()),
+                    enabled_count,
+                    total_count,
+                    is_selected: !adding_new && p.id == sel_id,
+                }
+            })
+            .collect();
+
+        let mut models = Vec::new();
+        let mut sel_snap = None;
+        if !adding_new
+            && let Some(p) = st.models_catalog.providers.iter().find(|p| p.id == sel_id)
+        {
+            let (api_key_display, had_literal) =
+                if p.api_key_ref.starts_with('$') || p.api_key_ref.starts_with('!') {
+                    (p.api_key_ref.clone(), false)
+                } else if p.api_key_ref == "configured" {
+                    (String::new(), true)
+                } else {
+                    (String::new(), false)
+                };
+            sel_snap = Some(SelectedProviderSnap {
+                is_custom: p.is_custom,
+                has_json_config: p.has_models_json_config,
+                id: p.id.clone(),
+                name: p.name.clone(),
+                api: if p.api.is_empty() {
+                    "openai-completions".to_string()
+                } else {
+                    p.api.clone()
+                },
+                base_url: p.base_url.clone(),
+                api_key_display,
+                auth_header: p.auth_header,
+                auth_status: p.auth_status.clone(),
+            });
+            for m in &p.models {
+                if !q.is_empty()
+                    && !m.id.to_lowercase().contains(&q)
+                    && !m.name.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                models.push(CatalogModelItem {
+                    provider: SharedString::from(m.provider.clone()),
+                    id: SharedString::from(m.id.clone()),
+                    name: SharedString::from(if m.name.is_empty() {
+                        m.id.clone()
+                    } else {
+                        m.name.clone()
+                    }),
+                    context_label: SharedString::from(format_compact_tokens(m.context_window)),
+                    max_tokens_label: SharedString::from(format_compact_tokens(m.max_tokens)),
+                    reasoning: m.reasoning,
+                    supports_images: m.input.iter().any(|i| i == "image"),
+                    is_custom: m.is_custom,
+                    is_available: m.is_available,
+                    is_enabled: m.is_enabled,
+                    has_override: m.has_override,
+                    default_effort: SharedString::from(m.default_effort.clone()),
+                    is_editing: !editing_id.is_empty() && m.id == editing_id,
+                });
+            }
+            st.editing_provider_had_literal_key = had_literal;
+        }
+        (providers, models, sel_snap, adding_new)
+    };
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_catalog_providers(ModelRc::from(Rc::new(VecModel::from(ui_providers))));
+                u.set_catalog_models(ModelRc::from(Rc::new(VecModel::from(ui_models))));
+                if !adding_new
+                    && let Some(sp) = sel_snap
+                {
+                    u.set_provider_is_new(false);
+                    u.set_provider_is_custom(sp.is_custom);
+                    u.set_provider_has_json_config(sp.has_json_config);
+                    u.set_edit_provider_id(SharedString::from(sp.id));
+                    u.set_edit_provider_name(SharedString::from(sp.name));
+                    u.set_edit_provider_api(SharedString::from(sp.api));
+                    u.set_edit_provider_base_url(SharedString::from(sp.base_url));
+                    u.set_edit_provider_api_key(SharedString::from(sp.api_key_display));
+                    u.set_edit_provider_auth_header(sp.auth_header);
+                    u.set_edit_provider_auth_status(SharedString::from(sp.auth_status));
+                }
+            }
+        }
+    });
+}
+
+fn flatten_tree_nodes(arr: &[Value], depth: i32, leaf_id: &str, out: &mut Vec<TreeNodeItem>) {
+    for node in arr {
+        if let Some(entry) = node.get("entry") {
+            let entry_id = entry
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let etype = entry.get("type").and_then(|v| v.as_str()).unwrap_or("entry");
+            let (role, label) = if etype == "message" {
+                let msg = entry.get("message");
+                let r = msg
+                    .and_then(|m| m.get("role"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("msg")
+                    .to_string();
+                let preview = msg
+                    .and_then(|m| m.get("content"))
+                    .map(|c| {
+                        if let Some(s) = c.as_str() {
+                            s.to_string()
+                        } else if let Some(a) = c.as_array() {
+                            a.iter()
+                                .filter_map(|x| x.get("text").and_then(|v| v.as_str()))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .unwrap_or_default();
+                let one_line: String = preview.lines().next().unwrap_or("").chars().take(72).collect();
+                (r, one_line)
+            } else {
+                let l = node
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(etype)
+                    .to_string();
+                (etype.to_string(), l)
+            };
+            if role != "system" {
+                out.push(TreeNodeItem {
+                    entry_id: SharedString::from(entry_id.clone()),
+                    label: SharedString::from(if label.is_empty() { role.clone() } else { label }),
+                    role: SharedString::from(role),
+                    depth,
+                    is_leaf: entry_id == leaf_id,
+                });
+            }
+        }
+        if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+            flatten_tree_nodes(children, depth + 1, leaf_id, out);
+        }
+    }
+}
+
+fn folder_display_name(cwd: &str) -> String {
+    std::path::Path::new(cwd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cwd)
+        .to_string()
+}
+
+fn relative_time(iso: &str) -> String {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let secs = (Utc::now() - parsed.with_timezone(&Utc)).num_seconds();
+    if secs < 60 {
+        "now".to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86400)
+    }
+}
+
+async fn sync_all(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let (theme, page_idx) = {
+        let st = state.lock().await;
+        let p = match st.active_page {
+            ActivePage::Conversations => 0,
+            ActivePage::Analytics => 1,
+            ActivePage::Settings => 2,
+            ActivePage::ProjectSettings => 3,
+        };
+        (st.theme_mode.clone(), p)
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_theme_mode(SharedString::from(theme));
+                u.set_active_page(page_idx);
+            }
+        }
+    });
+    sync_sidebar(ui, state).await;
+    sync_active_chat(ui, state, false).await;
+    sync_widgets(ui, state).await;
+    sync_footer(ui, state).await;
+    sync_dialog(ui, state).await;
+}
+
+async fn cleanup_abandoned_draft(pool: &Arc<SessionPool>, state: &Arc<Mutex<AppState>>) {
+    let old_key = {
+        let mut st = state.lock().await;
+        let Some(k) = st.active_session_key.clone() else {
+            return;
+        };
+        let is_abandoned = k.starts_with("ephemeral:")
+            && st.sessions.get(&k).is_some_and(|sv| {
+                !sv.has_sent_message && sv.messages.is_empty() && !sv.is_streaming
+            });
+        if is_abandoned {
+            st.sessions.remove(&k);
+            Some(k)
+        } else {
+            None
+        }
+    };
+    if let Some(k) = old_key {
+        let pool_c = pool.clone();
+        tokio::spawn(async move {
+            pool_c.remove_worker(&k).await;
+        });
+    }
+}
+
+async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    struct SessionRowSnap {
+        key: String,
+        path: String,
+        cwd: String,
+        title: String,
+        time_label: String,
+        is_active: bool,
+        is_streaming: bool,
+        has_dialog: bool,
+        is_ephemeral: bool,
+        sort_ms: i64,
+    }
+    struct ProjectGroupSnap {
+        cwd: String,
+        name: String,
+        branch: String,
+        expanded: bool,
+        latest_modified_ms: i64,
+        sessions: Vec<SessionRowSnap>,
+    }
+
+    let (standalone, projects, workers, workspace_sort) = {
+        let st = state.lock().await;
+        let q = st.sidebar_search.trim().to_lowercase();
+        let mut standalone_rows: Vec<SessionRowSnap> = Vec::new();
+        let mut grouped: BTreeMap<String, Vec<SessionRowSnap>> = BTreeMap::new();
+        let mut latest_ms: HashMap<String, i64> = HashMap::new();
+
+        for p in &st.extra_projects {
+            if !st.is_conversations_cwd(p) {
+                grouped.entry(p.clone()).or_default();
+            }
+        }
+
+        // Only show ephemeral sessions AFTER their first message is sent
+        for (key, sv) in &st.sessions {
+            if !key.starts_with("ephemeral:") {
+                continue;
+            }
+            if !sv.has_sent_message && sv.messages.is_empty() && !sv.is_streaming {
+                continue;
+            }
+            let title = sv
+                .state
+                .session_name
+                .clone()
+                .or_else(|| {
+                    sv.messages
+                        .iter()
+                        .find(|m| m.role == "user")
+                        .and_then(|m| m.text.lines().next())
+                        .map(|l| l.chars().take(48).collect())
+                })
+                .unwrap_or_else(|| "New conversation".to_string());
+            let is_standalone = st.is_conversations_cwd(&sv.cwd);
+            if !q.is_empty()
+                && !title.to_lowercase().contains(&q)
+                && (is_standalone || !sv.cwd.to_lowercase().contains(&q))
+            {
+                continue;
+            }
+            let row = SessionRowSnap {
+                key: key.clone(),
+                path: String::new(),
+                cwd: sv.cwd.clone(),
+                title,
+                time_label: "new".to_string(),
+                is_active: st.active_session_key.as_deref() == Some(key),
+                is_streaming: sv.is_streaming,
+                has_dialog: !sv.pending_dialogs.is_empty(),
+                is_ephemeral: true,
+                sort_ms: i64::MAX,
+            };
+            if is_standalone {
+                standalone_rows.push(row);
+            } else {
+                grouped.entry(sv.cwd.clone()).or_default().push(row);
+                latest_ms.insert(sv.cwd.clone(), i64::MAX);
+            }
+        }
+
+        for s in &st.sessions_list {
+            let title = s
+                .name
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+                .or_else(|| {
+                    let fm = s.first_message.trim();
+                    if fm.is_empty() { None } else { Some(fm) }
+                })
+                .unwrap_or("Untitled")
+                .lines()
+                .next()
+                .unwrap_or("Untitled")
+                .chars()
+                .take(48)
+                .collect::<String>();
+            let is_standalone = st.is_conversations_cwd(&s.cwd);
+            if !q.is_empty()
+                && !title.to_lowercase().contains(&q)
+                && (is_standalone || !s.cwd.to_lowercase().contains(&q))
+            {
+                continue;
+            }
+            let live = st.sessions.get(&s.path);
+            let row = SessionRowSnap {
+                key: s.path.clone(),
+                path: s.path.clone(),
+                cwd: s.cwd.clone(),
+                title,
+                time_label: relative_time(&s.modified),
+                is_active: st.active_session_key.as_deref() == Some(&s.path),
+                is_streaming: live.is_some_and(|l| l.is_streaming),
+                has_dialog: live.is_some_and(|l| !l.pending_dialogs.is_empty()),
+                is_ephemeral: false,
+                sort_ms: s.modified_ms,
+            };
+            if is_standalone {
+                standalone_rows.push(row);
+            } else {
+                grouped.entry(s.cwd.clone()).or_default().push(row);
+                let cur = latest_ms.entry(s.cwd.clone()).or_insert(0);
+                if s.modified_ms > *cur {
+                    *cur = s.modified_ms;
+                }
+            }
+        }
+        standalone_rows.sort_by(|a, b| b.sort_ms.cmp(&a.sort_ms));
+
+        let mut list: Vec<ProjectGroupSnap> = grouped
+            .into_iter()
+            .map(|(cwd, sessions)| {
+                let branch = st.branches.get(&cwd).cloned().unwrap_or_default();
+                let expanded = !st.collapsed_projects.get(&cwd).copied().unwrap_or(false);
+                let lms = latest_ms.get(&cwd).copied().unwrap_or(0);
+                ProjectGroupSnap {
+                    name: folder_display_name(&cwd),
+                    cwd,
+                    branch,
+                    expanded,
+                    latest_modified_ms: lms,
+                    sessions,
+                }
+            })
+            .collect();
+        match st.workspace_sort.as_str() {
+            "name" => list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            "sessions" => list.sort_by(|a, b| {
+                b.sessions
+                    .len()
+                    .cmp(&a.sessions.len())
+                    .then_with(|| b.latest_modified_ms.cmp(&a.latest_modified_ms))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            }),
+            _ => list.sort_by(|a, b| {
+                b.latest_modified_ms
+                    .cmp(&a.latest_modified_ms)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            }),
+        }
+        (standalone_rows, list, st.active_worker_count as i32, st.workspace_sort.clone())
+    };
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                let map_row = |s: SessionRowSnap| SessionListItem {
+                    key: SharedString::from(s.key),
+                    path: SharedString::from(s.path),
+                    cwd: SharedString::from(s.cwd),
+                    title: SharedString::from(s.title),
+                    time_label: SharedString::from(s.time_label),
+                    is_active: s.is_active,
+                    is_streaming: s.is_streaming,
+                    has_dialog: s.has_dialog,
+                    is_ephemeral: s.is_ephemeral,
+                };
+                let ui_standalone: Vec<SessionListItem> =
+                    standalone.into_iter().map(map_row).collect();
+                let ui_projects: Vec<ProjectGroupItem> = projects
+                    .into_iter()
+                    .map(|p| {
+                        let count = p.sessions.len() as i32;
+                        let sessions: Vec<SessionListItem> =
+                            p.sessions.into_iter().map(map_row).collect();
+                        ProjectGroupItem {
+                            cwd: SharedString::from(p.cwd),
+                            name: SharedString::from(p.name),
+                            branch: SharedString::from(p.branch),
+                            expanded: p.expanded,
+                            session_count: count,
+                            sessions: ModelRc::from(Rc::new(VecModel::from(sessions))),
+                        }
+                    })
+                    .collect();
+                u.set_standalone_conversations(ModelRc::from(Rc::new(VecModel::from(ui_standalone))));
+                u.set_projects(ModelRc::from(Rc::new(VecModel::from(ui_projects))));
+                u.set_active_workers(workers);
+                u.set_workspace_sort(SharedString::from(workspace_sort));
+            }
+        }
+    });
+}
+
+async fn sync_active_chat(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    auto_scroll: bool,
+) {
+    struct ChatSnapshot {
+        has_session: bool,
+        can_switch_project: bool,
+        is_standalone: bool,
+        title: String,
+        project_name: String,
+        branch: String,
+        model_label: String,
+        thinking_label: String,
+        supports_reasoning: bool,
+        active_tools_count: i32,
+        is_streaming: bool,
+        is_compacting: bool,
+        retry_note: String,
+        steering: Vec<String>,
+        follow_up: Vec<String>,
+        raw_messages: Vec<ChatMessageState>,
+        visible_turn_limit: usize,
+        expanded_work_segments: HashSet<String>,
+        expanded_step_tools: HashSet<String>,
+        hide_thinking_default: bool,
+    }
+
+    let snap = {
+        let st = state.lock().await;
+        let hide_thinking = st.hide_thinking_block();
+        if let Some(sv) = st.active_session() {
+            let title = sv
+                .state
+                .session_name
+                .clone()
+                .or_else(|| {
+                    sv.session_path
+                        .as_deref()
+                        .and_then(|p| st.sessions_list.iter().find(|s| s.path == p))
+                        .and_then(|s| s.name.clone().or_else(|| {
+                            let fm = s.first_message.trim();
+                            if fm.is_empty() { None } else { Some(fm.chars().take(48).collect()) }
+                        }))
+                })
+                .unwrap_or_else(|| "New Conversation".to_string());
+            let branch = sv
+                .telemetry
+                .git_branch
+                .clone()
+                .or_else(|| st.branches.get(&sv.cwd).cloned())
+                .unwrap_or_default();
+            let model_label = sv
+                .state
+                .model
+                .as_ref()
+                .map(|m| m.display_name().to_string())
+                .or_else(|| sv.telemetry.model.clone())
+                .unwrap_or_else(|| "No model".to_string());
+            let supports_reasoning = sv.state.model.as_ref().is_some_and(|m| m.reasoning);
+            let thinking_label = if sv.state.thinking_level.is_empty() {
+                sv.telemetry
+                    .thinking_level
+                    .clone()
+                    .unwrap_or_else(|| "off".to_string())
+            } else {
+                sv.state.thinking_level.clone()
+            };
+            let is_standalone = st.is_conversations_cwd(&sv.cwd);
+            let can_switch_project = sv.session_key.starts_with("ephemeral:")
+                && !sv.has_sent_message
+                && sv.messages.is_empty()
+                && !sv.is_streaming;
+            ChatSnapshot {
+                has_session: true,
+                can_switch_project,
+                is_standalone,
+                title,
+                project_name: if is_standalone {
+                    String::new()
+                } else {
+                    folder_display_name(&sv.cwd)
+                },
+                branch: if is_standalone { String::new() } else { branch },
+                model_label,
+                thinking_label,
+                supports_reasoning,
+                active_tools_count: sv.telemetry.active_tools.len() as i32,
+                is_streaming: sv.is_streaming,
+                is_compacting: sv.is_compacting,
+                retry_note: sv.retry_note.clone().unwrap_or_default(),
+                steering: sv.steering_queue.clone(),
+                follow_up: sv.follow_up_queue.clone(),
+                raw_messages: sv.messages.clone(),
+                visible_turn_limit: if sv.visible_turn_limit == 0 {
+                    pi_desktop::state::INITIAL_VISIBLE_TURNS
+                } else {
+                    sv.visible_turn_limit
+                },
+                expanded_work_segments: sv.expanded_work_segments.clone(),
+                expanded_step_tools: sv.expanded_step_tools.clone(),
+                hide_thinking_default: hide_thinking,
+            }
+        } else {
+            ChatSnapshot {
+                has_session: false,
+                can_switch_project: false,
+                is_standalone: false,
+                title: "pi desktop".to_string(),
+                project_name: String::new(),
+                branch: String::new(),
+                model_label: "No model".to_string(),
+                thinking_label: "off".to_string(),
+                supports_reasoning: false,
+                active_tools_count: 0,
+                is_streaming: false,
+                is_compacting: false,
+                retry_note: String::new(),
+                steering: Vec::new(),
+                follow_up: Vec::new(),
+                raw_messages: Vec::new(),
+                visible_turn_limit: pi_desktop::state::INITIAL_VISIBLE_TURNS,
+                expanded_work_segments: HashSet::new(),
+                expanded_step_tools: HashSet::new(),
+                hide_thinking_default: hide_thinking,
+            }
+        }
+    };
+
+    // Note: slint::StyledText must be constructed inside the event loop thread.
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            let Some(u) = ui.upgrade() else { return };
+            let now_ms = Utc::now().timestamp_millis();
+
+            let build_blocks = |text: &str| -> Vec<MarkdownBlockItem> {
+                parse_markdown_blocks(text)
+                    .into_iter()
+                    .map(|b| match b {
+                        ParsedBlock::Heading {
+                            level,
+                            inline_md,
+                            plain,
+                        } => MarkdownBlockItem {
+                            kind: SharedString::from("heading"),
+                            level: level as i32,
+                            styled: to_slint_styled_text(&inline_md, &plain),
+                            plain: SharedString::from(plain),
+                            lang: SharedString::from(""),
+                            code: SharedString::from(""),
+                            table_text: SharedString::from(""),
+                            table_rows: ModelRc::default(),
+                            list_items: ModelRc::default(),
+                        },
+                        ParsedBlock::Paragraph { inline_md, plain } => MarkdownBlockItem {
+                            kind: SharedString::from("paragraph"),
+                            level: 0,
+                            styled: to_slint_styled_text(&inline_md, &plain),
+                            plain: SharedString::from(plain),
+                            lang: SharedString::from(""),
+                            code: SharedString::from(""),
+                            table_text: SharedString::from(""),
+                            table_rows: ModelRc::default(),
+                            list_items: ModelRc::default(),
+                        },
+                        ParsedBlock::Quote { inline_md, plain } => MarkdownBlockItem {
+                            kind: SharedString::from("quote"),
+                            level: 0,
+                            styled: to_slint_styled_text(&inline_md, &plain),
+                            plain: SharedString::from(plain),
+                            lang: SharedString::from(""),
+                            code: SharedString::from(""),
+                            table_text: SharedString::from(""),
+                            table_rows: ModelRc::default(),
+                            list_items: ModelRc::default(),
+                        },
+                        ParsedBlock::List {
+                            inline_md,
+                            plain,
+                            items,
+                        } => {
+                            let rows: Vec<MarkdownListRow> = items
+                                .into_iter()
+                                .map(|it| MarkdownListRow {
+                                    depth: it.depth as i32,
+                                    marker: SharedString::from(it.marker),
+                                    task_state: it.task_state,
+                                    styled: to_slint_styled_text(&it.inline_md, &it.plain),
+                                })
+                                .collect();
+                            MarkdownBlockItem {
+                                kind: SharedString::from("list"),
+                                level: 0,
+                                styled: to_slint_styled_text(&inline_md, &plain),
+                                plain: SharedString::from(plain),
+                                lang: SharedString::from(""),
+                                code: SharedString::from(""),
+                                table_text: SharedString::from(""),
+                                table_rows: ModelRc::default(),
+                                list_items: ModelRc::from(Rc::new(VecModel::from(rows))),
+                            }
+                        }
+                        ParsedBlock::CodeBlock { lang, code } => MarkdownBlockItem {
+                            kind: SharedString::from("code"),
+                            level: 0,
+                            styled: slint::StyledText::default(),
+                            plain: SharedString::from(""),
+                            lang: SharedString::from(lang),
+                            code: SharedString::from(code),
+                            table_text: SharedString::from(""),
+                            table_rows: ModelRc::default(),
+                            list_items: ModelRc::default(),
+                        },
+                        ParsedBlock::Table {
+                            headers,
+                            rows,
+                            text,
+                        } => {
+                            let mut ui_rows = Vec::with_capacity(1 + rows.len());
+                            if !headers.is_empty() {
+                                ui_rows.push(TableRowItem {
+                                    cells: ModelRc::from(Rc::new(VecModel::from(
+                                        headers
+                                            .into_iter()
+                                            .map(SharedString::from)
+                                            .collect::<Vec<_>>(),
+                                    ))),
+                                    is_header: true,
+                                });
+                            }
+                            for r in rows {
+                                ui_rows.push(TableRowItem {
+                                    cells: ModelRc::from(Rc::new(VecModel::from(
+                                        r.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+                                    ))),
+                                    is_header: false,
+                                });
+                            }
+                            MarkdownBlockItem {
+                                kind: SharedString::from("table"),
+                                level: 0,
+                                styled: slint::StyledText::default(),
+                                plain: SharedString::from(""),
+                                lang: SharedString::from(""),
+                                code: SharedString::from(""),
+                                table_text: SharedString::from(text),
+                                table_rows: ModelRc::from(Rc::new(VecModel::from(ui_rows))),
+                                list_items: ModelRc::default(),
+                            }
+                        }
+                        ParsedBlock::Rule => MarkdownBlockItem {
+                            kind: SharedString::from("rule"),
+                            level: 0,
+                            styled: slint::StyledText::default(),
+                            plain: SharedString::from(""),
+                            lang: SharedString::from(""),
+                            code: SharedString::from(""),
+                            table_text: SharedString::from(""),
+                            table_rows: ModelRc::default(),
+                            list_items: ModelRc::default(),
+                        },
+                    })
+                    .collect()
+            };
+
+            enum PendingWorkEntry {
+                Thinking {
+                    id: String,
+                    preview: String,
+                    full: String,
+                    can_expand: bool,
+                    expanded: bool,
+                },
+                Tools {
+                    id: String,
+                    tools: Vec<ToolCallState>,
+                },
+            }
+
+            #[derive(Default)]
+            struct PendingWork {
+                id: String,
+                entries: Vec<PendingWorkEntry>,
+                start_ms: Option<i64>,
+                end_ms: Option<i64>,
+                tool_dur_sum_ms: u64,
+                is_live: bool,
+            }
+
+            let flush_work = |pw: &mut Option<PendingWork>,
+                              closing_ts: Option<i64>,
+                              out: &mut Vec<TurnSegmentItem>| {
+                let Some(w) = pw.take() else { return };
+                if w.entries.is_empty() {
+                    return;
+                }
+                let end_ms = match (w.end_ms, closing_ts) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, b) => b,
+                };
+                let wall_ms = match (w.start_ms, end_ms) {
+                    (Some(s), Some(e)) if e > s && (e - s) < 86_400_000 => (e - s) as u64,
+                    _ => 0,
+                };
+                let dur_ms = wall_ms.max(w.tool_dur_sum_ms);
+                let has_tools = w
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e, PendingWorkEntry::Tools { .. }));
+                let work_summary = if w.is_live {
+                    "Working…".to_string()
+                } else if dur_ms > 0 {
+                    format!("Worked for {}", format_duration_human(dur_ms))
+                } else if has_tools {
+                    "Worked".to_string()
+                } else {
+                    "Thought".to_string()
+                };
+                let work_expanded = snap.expanded_work_segments.contains(&w.id) || w.is_live;
+
+                let work_entries: Vec<WorkEntryItem> = w
+                    .entries
+                    .into_iter()
+                    .map(|e| match e {
+                        PendingWorkEntry::Thinking {
+                            id,
+                            preview,
+                            full,
+                            can_expand,
+                            expanded,
+                        } => WorkEntryItem {
+                            id: SharedString::from(id),
+                            kind: SharedString::from("thinking"),
+                            thinking_preview: SharedString::from(preview),
+                            thinking_full: SharedString::from(full),
+                            thinking_can_expand: can_expand,
+                            thinking_expanded: expanded,
+                            tools_summary: SharedString::from(""),
+                            tools_expanded: false,
+                            tool_calls: ModelRc::default(),
+                        },
+                        PendingWorkEntry::Tools { id, tools } => {
+                            let tools_summary = summarize_tool_calls(&tools);
+                            let tools_expanded = snap.expanded_step_tools.contains(&id)
+                                || tools.iter().any(|tc| tc.is_running || tc.expanded);
+                            let tc_items: Vec<ToolCallViewItem> = tools
+                                .into_iter()
+                                .map(|tc| ToolCallViewItem {
+                                    id: SharedString::from(tc.id),
+                                    name: SharedString::from(tc.name),
+                                    args_summary: SharedString::from(tc.args_summary),
+                                    args_json: SharedString::from(tc.args_json),
+                                    output: SharedString::from(tc.output),
+                                    duration_label: SharedString::from(
+                                        tc.duration_ms
+                                            .map(format_duration_short)
+                                            .unwrap_or_default(),
+                                    ),
+                                    is_running: tc.is_running,
+                                    is_error: tc.is_error,
+                                    expanded: tc.expanded,
+                                })
+                                .collect();
+                            WorkEntryItem {
+                                id: SharedString::from(id),
+                                kind: SharedString::from("tools"),
+                                thinking_preview: SharedString::from(""),
+                                thinking_full: SharedString::from(""),
+                                thinking_can_expand: false,
+                                thinking_expanded: false,
+                                tools_summary: SharedString::from(tools_summary),
+                                tools_expanded,
+                                tool_calls: ModelRc::from(Rc::new(VecModel::from(tc_items))),
+                            }
+                        }
+                    })
+                    .collect();
+
+                out.push(TurnSegmentItem {
+                    id: SharedString::from(w.id),
+                    kind: SharedString::from("work"),
+                    work_summary: SharedString::from(work_summary),
+                    work_expanded,
+                    work_is_live: w.is_live,
+                    work_entries: ModelRc::from(Rc::new(VecModel::from(work_entries))),
+                    blocks: ModelRc::default(),
+                    error_message: SharedString::from(""),
+                });
+            };
+
+            struct TurnBuilder {
+                id: String,
+                user_text: String,
+                user_image_count: i32,
+                user_entry_id: String,
+                assistants: Vec<ChatMessageState>,
+            }
+
+            let flush_turn = |tb: TurnBuilder, out: &mut Vec<ChatTurnItem>| {
+                let mut segments: Vec<TurnSegmentItem> = Vec::new();
+                let mut pending: Option<PendingWork> = None;
+
+                for m in &tb.assistants {
+                    // 1. Thinking block belongs inside Work
+                    if !snap.hide_thinking_default {
+                        let (preview, can_expand) = format_thinking_preview(m);
+                        if !preview.is_empty() {
+                            let pw = pending.get_or_insert_with(|| PendingWork {
+                                id: format!("work-{}", m.id),
+                                start_ms: m.timestamp_ms,
+                                ..Default::default()
+                            });
+                            if pw.start_ms.is_none() {
+                                pw.start_ms = m.timestamp_ms;
+                            }
+                            if m.is_streaming
+                                && m.text.trim().is_empty()
+                                && m.tool_calls.is_empty()
+                            {
+                                pw.is_live = true;
+                            }
+                            pw.entries.push(PendingWorkEntry::Thinking {
+                                id: m.id.clone(),
+                                preview,
+                                full: m.thinking.clone(),
+                                can_expand,
+                                expanded: m.thinking_expanded,
+                            });
+                        }
+                    }
+
+                    // 2. Visible assistant prose always stays in main body (flushes preceding Work)
+                    if !m.text.trim().is_empty() {
+                        flush_work(&mut pending, m.timestamp_ms, &mut segments);
+                        let blocks = build_blocks(&m.text);
+                        segments.push(TurnSegmentItem {
+                            id: SharedString::from(format!("msg-{}", m.id)),
+                            kind: SharedString::from("message"),
+                            work_summary: SharedString::from(""),
+                            work_expanded: false,
+                            work_is_live: false,
+                            work_entries: ModelRc::default(),
+                            blocks: ModelRc::from(Rc::new(VecModel::from(blocks))),
+                            error_message: SharedString::from(""),
+                        });
+                    }
+
+                    // 3. Tool calls always stay inside Work (consecutive tool calls merge into one group row)
+                    if !m.tool_calls.is_empty() {
+                        let started_here = pending.is_none();
+                        let pw = pending.get_or_insert_with(|| PendingWork {
+                            id: format!("work-tools-{}", m.id),
+                            start_ms: m.tools_start_ms.or(m.timestamp_ms),
+                            ..Default::default()
+                        });
+                        if !started_here && pw.start_ms.is_none() {
+                            pw.start_ms = m.tools_start_ms.or(m.timestamp_ms);
+                        }
+                        for tc in &m.tool_calls {
+                            if let Some(d) = tc.duration_ms {
+                                pw.tool_dur_sum_ms += d;
+                            }
+                        }
+                        let step_end = m.end_timestamp_ms.or(m.tools_end_ms);
+                        if let Some(e) = step_end {
+                            pw.end_ms = Some(pw.end_ms.map_or(e, |prev| prev.max(e)));
+                        }
+                        if m.is_streaming || m.tool_calls.iter().any(|tc| tc.is_running) {
+                            pw.is_live = true;
+                        }
+                        if let Some(PendingWorkEntry::Tools { tools, .. }) = pw.entries.last_mut() {
+                            tools.extend(m.tool_calls.iter().cloned());
+                        } else {
+                            pw.entries.push(PendingWorkEntry::Tools {
+                                id: format!("tools-{}", m.id),
+                                tools: m.tool_calls.clone(),
+                            });
+                        }
+                    }
+
+                    // 4. Error banner stays in main body
+                    if m.is_error && !m.error_message.is_empty() {
+                        flush_work(&mut pending, m.end_timestamp_ms.or(m.timestamp_ms), &mut segments);
+                        segments.push(TurnSegmentItem {
+                            id: SharedString::from(format!("err-{}", m.id)),
+                            kind: SharedString::from("error"),
+                            work_summary: SharedString::from(""),
+                            work_expanded: false,
+                            work_is_live: false,
+                            work_entries: ModelRc::default(),
+                            blocks: ModelRc::default(),
+                            error_message: SharedString::from(m.error_message.clone()),
+                        });
+                    }
+                }
+                flush_work(&mut pending, None, &mut segments);
+
+                let turn_copy_text = tb
+                    .assistants
+                    .iter()
+                    .map(|m| m.text.trim())
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+
+                // Single turn-level summary stats: model · total toks · relative time
+                let last_model = tb
+                    .assistants
+                    .iter()
+                    .rev()
+                    .map(|m| m.model_label.trim())
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                let total_tokens: u64 = tb
+                    .assistants
+                    .iter()
+                    .map(|m| {
+                        if m.total_tokens > 0 {
+                            m.total_tokens
+                        } else {
+                            m.input_tokens + m.output_tokens
+                        }
+                    })
+                    .sum();
+                let last_ts = tb
+                    .assistants
+                    .iter()
+                    .rev()
+                    .find_map(|m| m.end_timestamp_ms.or(m.tools_end_ms).or(m.timestamp_ms));
+                let mut meta_parts = Vec::new();
+                if !last_model.is_empty() {
+                    meta_parts.push(last_model.to_string());
+                }
+                if total_tokens > 0 {
+                    meta_parts.push(format!("{} tok", format_compact_tokens(total_tokens)));
+                }
+                if let Some(lt) = last_ts {
+                    let rel = format_turn_time(lt, now_ms);
+                    if !rel.is_empty() {
+                        meta_parts.push(rel);
+                    }
+                }
+                let turn_meta = meta_parts.join(" · ");
+                let is_streaming = tb.assistants.iter().any(|m| m.is_streaming);
+
+                out.push(ChatTurnItem {
+                    id: SharedString::from(tb.id),
+                    kind: SharedString::from("turn"),
+                    user_text: SharedString::from(tb.user_text),
+                    user_image_count: tb.user_image_count,
+                    user_entry_id: SharedString::from(tb.user_entry_id),
+                    segments: ModelRc::from(Rc::new(VecModel::from(segments))),
+                    turn_copy_text: SharedString::from(turn_copy_text),
+                    turn_meta: SharedString::from(turn_meta),
+                    is_streaming,
+                    standalone_role: SharedString::from(""),
+                    standalone_title: SharedString::from(""),
+                    standalone_meta: SharedString::from(""),
+                    standalone_text: SharedString::from(""),
+                    standalone_is_error: false,
+                });
+            };
+
+            enum RawEntry {
+                Turn(TurnBuilder),
+                Standalone(ChatMessageState),
+            }
+
+            let mut raw_entries: Vec<RawEntry> = Vec::new();
+            let mut current: Option<TurnBuilder> = None;
+
+            for m in snap.raw_messages {
+                match m.role.as_str() {
+                    "user" => {
+                        if let Some(tb) = current.take() {
+                            raw_entries.push(RawEntry::Turn(tb));
+                        }
+                        current = Some(TurnBuilder {
+                            id: format!("turn-{}", m.id),
+                            user_text: m.text,
+                            user_image_count: m.image_count as i32,
+                            user_entry_id: m.entry_id.unwrap_or_default(),
+                            assistants: Vec::new(),
+                        });
+                    }
+                    "assistant" => {
+                        if let Some(tb) = current.as_mut() {
+                            tb.assistants.push(m);
+                        } else {
+                            current = Some(TurnBuilder {
+                                id: format!("turn-{}", m.id),
+                                user_text: String::new(),
+                                user_image_count: 0,
+                                user_entry_id: String::new(),
+                                assistants: vec![m],
+                            });
+                        }
+                    }
+                    _ => {
+                        if let Some(tb) = current.take() {
+                            raw_entries.push(RawEntry::Turn(tb));
+                        }
+                        raw_entries.push(RawEntry::Standalone(m));
+                    }
+                }
+            }
+            if let Some(tb) = current.take() {
+                raw_entries.push(RawEntry::Turn(tb));
+            }
+
+            // Lazy tail window: parse Markdown & StyledText ONLY for the newest visible turns
+            let (visible_entries, older_count) =
+                slice_turn_window(raw_entries, snap.visible_turn_limit);
+            let mut turns: Vec<ChatTurnItem> = Vec::with_capacity(visible_entries.len());
+            for entry in visible_entries {
+                match entry {
+                    RawEntry::Turn(tb) => flush_turn(tb, &mut turns),
+                    RawEntry::Standalone(m) => {
+                        turns.push(ChatTurnItem {
+                            id: SharedString::from(m.id),
+                            kind: SharedString::from("standalone"),
+                            user_text: SharedString::from(""),
+                            user_image_count: 0,
+                            user_entry_id: SharedString::from(""),
+                            segments: ModelRc::default(),
+                            turn_copy_text: SharedString::from(""),
+                            turn_meta: SharedString::from(""),
+                            is_streaming: false,
+                            standalone_role: SharedString::from(m.role),
+                            standalone_title: SharedString::from(m.model_label),
+                            standalone_meta: SharedString::from(m.meta_line),
+                            standalone_text: SharedString::from(m.text),
+                            standalone_is_error: m.is_error,
+                        });
+                    }
+                }
+            }
+
+            u.set_has_session(snap.has_session);
+            u.set_can_switch_project(snap.can_switch_project);
+            u.set_active_is_standalone(snap.is_standalone);
+            u.set_session_title(SharedString::from(snap.title));
+            u.set_project_name(SharedString::from(snap.project_name));
+            u.set_project_branch(SharedString::from(snap.branch));
+            u.set_active_model_label(SharedString::from(snap.model_label));
+            u.set_active_thinking_label(SharedString::from(snap.thinking_label.clone()));
+            u.set_active_thinking_display(SharedString::from(thinking_level_display(
+                &snap.thinking_label,
+            )));
+            u.set_model_supports_reasoning(snap.supports_reasoning);
+            u.set_active_tools_count(snap.active_tools_count);
+            u.set_is_streaming(snap.is_streaming);
+            u.set_is_compacting(snap.is_compacting);
+            u.set_retry_note(SharedString::from(snap.retry_note));
+            u.set_has_older_turns(older_count > 0);
+            u.set_older_turns_count(older_count as i32);
+            u.set_loading_older_turns(false);
+            u.set_turns(ModelRc::from(Rc::new(VecModel::from(turns))));
+            u.set_steering_queue(ModelRc::from(Rc::new(VecModel::from(
+                snap.steering
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect::<Vec<_>>(),
+            ))));
+            u.set_follow_up_queue(ModelRc::from(Rc::new(VecModel::from(
+                snap.follow_up
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect::<Vec<_>>(),
+            ))));
+            if auto_scroll {
+                u.invoke_scroll_chat_to_bottom();
+            }
+        }
+    });
+}
+
+async fn sync_widgets(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let (above, below) = {
+        let st = state.lock().await;
+        let mut ab = Vec::new();
+        let mut bl = Vec::new();
+        if let Some(sv) = st.active_session() {
+            for w in sv.widgets.values() {
+                let text = w
+                    .lines
+                    .iter()
+                    .map(|l| parse_ansi_text(l).0)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let card = WidgetCardItem {
+                    key: SharedString::from(w.key.clone()),
+                    text: SharedString::from(text),
+                    placement: SharedString::from(w.placement.clone()),
+                };
+                if w.placement == "belowEditor" {
+                    bl.push(card);
+                } else {
+                    ab.push(card);
+                }
+            }
+        }
+        (ab, bl)
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_widgets_above(ModelRc::from(Rc::new(VecModel::from(above))));
+                u.set_widgets_below(ModelRc::from(Rc::new(VecModel::from(below))));
+            }
+        }
+    });
+}
+
+async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    struct StatusKvSnap {
+        key: String,
+        value: String,
+        tone: String,
+        has_percent: bool,
+        percent: f32,
+    }
+    struct PopoverSnap {
+        has_context: bool,
+        percent_label: String,
+        tokens_summary: String,
+        system_share: f32,
+        conv_share: f32,
+        system_tokens_label: String,
+        conv_tokens_label: String,
+        free_tokens_label: String,
+        cache_hit_label: String,
+        cache_hit_ratio: f32,
+        has_cache_hit: bool,
+        session_tokens_sub: String,
+        session_cost_label: String,
+        today_cost_label: String,
+        speed_tools_sub: String,
+    }
+
+    let (rendered, live_statuses, popover) = {
+        let st = state.lock().await;
+        let empty_statuses = HashMap::new();
+        let sv = st.active_session();
+        let cwd = sv.map(|s| s.cwd.as_str()).unwrap_or("");
+        let is_standalone = sv.is_some_and(|s| st.is_conversations_cwd(&s.cwd));
+        let is_unsent_draft = sv.is_some_and(|s| {
+            s.session_key.starts_with("ephemeral:")
+                && !s.has_sent_message
+                && s.messages.is_empty()
+                && !s.is_streaming
+        });
+        let branch = if is_standalone {
+            None
+        } else {
+            sv.and_then(|s| s.telemetry.git_branch.as_deref())
+                .or_else(|| st.branches.get(cwd).map(|s| s.as_str()))
+        };
+        let ctx_usage = sv
+            .and_then(|s| s.telemetry.context_usage.as_ref())
+            .or_else(|| sv.and_then(|s| s.stats.context_usage.as_ref()));
+        let statuses = sv.map(|s| &s.statuses).unwrap_or(&empty_statuses);
+        let input_tokens = sv.map(|s| s.stats.tokens.input).unwrap_or(0);
+        let output_tokens = sv.map(|s| s.stats.tokens.output).unwrap_or(0);
+        let cache_read_tokens = sv.map(|s| s.stats.tokens.cache_read).unwrap_or(0);
+        let cache_write_tokens = sv.map(|s| s.stats.tokens.cache_write).unwrap_or(0);
+        let cache_hit_percent = sv.and_then(|s| s.telemetry.cache_hit);
+        let session_cost = sv.map(|s| s.stats.cost).unwrap_or(0.0);
+        let context_tokens = ctx_usage.and_then(|c| c.tokens);
+        let context_window = ctx_usage.map(|c| c.context_window).unwrap_or(0);
+        let context_percent = ctx_usage.and_then(|c| c.percent);
+        let tps = sv.and_then(|s| s.telemetry.tps);
+        let total_tool_calls = sv.map(|s| s.telemetry.total_tool_calls).unwrap_or(0);
+        let cost_today = if st.analytics.today.cost_total > 0.0 {
+            Some(st.analytics.today.cost_total)
+        } else {
+            None
+        };
+
+        let input = StatusBarInput {
+            cwd,
+            git_branch: branch,
+            session_name: sv.and_then(|s| s.state.session_name.as_deref()),
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            cache_hit_percent,
+            session_cost,
+            context_tokens,
+            context_window,
+            context_percent,
+            provider: sv
+                .and_then(|s| s.state.model.as_ref().map(|m| m.provider.as_str()))
+                .or_else(|| sv.and_then(|s| s.telemetry.provider.as_deref())),
+            model_id: sv
+                .and_then(|s| s.state.model.as_ref().map(|m| m.id.as_str()))
+                .or_else(|| sv.and_then(|s| s.telemetry.model.as_deref())),
+            thinking_level: sv
+                .map(|s| s.state.thinking_level.as_str())
+                .filter(|t| !t.is_empty())
+                .or_else(|| sv.and_then(|s| s.telemetry.thinking_level.as_deref())),
+            route: sv.and_then(|s| s.telemetry.route.as_deref()),
+            tps,
+            total_tool_calls,
+            active_tools_count: sv.map(|s| s.telemetry.active_tools.len()).unwrap_or(0),
+            cost_today,
+            sessions_active: st.active_worker_count,
+            statuses,
+        };
+
+        let mut rendered = render_status_bar(&st.status_bar_config, &input);
+        if is_standalone {
+            let label = if is_unsent_draft { "No project" } else { "Conversation" };
+            if let Some(chip) = rendered.left.iter_mut().find(|c| c.key == "project") {
+                chip.text = label.to_string();
+            } else if is_unsent_draft {
+                rendered.left.insert(
+                    0,
+                    pi_desktop::status_bar::StatusChip {
+                        key: "project".to_string(),
+                        text: label.to_string(),
+                        tone: "default".to_string(),
+                    },
+                );
+            }
+        } else if is_unsent_draft && !rendered.left.iter().any(|c| c.key == "project") && !cwd.is_empty() {
+            rendered.left.insert(
+                0,
+                pi_desktop::status_bar::StatusChip {
+                    key: "project".to_string(),
+                    text: folder_display_name(cwd),
+                    tone: "default".to_string(),
+                },
+            );
+        }
+        let mut status_kvs: Vec<StatusKvSnap> = statuses
+            .iter()
+            .map(|(k, v)| {
+                let (clean, tone) = parse_ansi_text(v);
+                let pct = extract_percent_from_text(&clean);
+                StatusKvSnap {
+                    key: k.clone(),
+                    value: clean,
+                    tone,
+                    has_percent: pct.is_some(),
+                    percent: pct.unwrap_or(0.0),
+                }
+            })
+            .collect();
+        status_kvs.sort_by(|a, b| a.key.cmp(&b.key));
+
+        let has_ctx = context_window > 0;
+        let used = context_tokens.unwrap_or(0).min(context_window);
+        let sys_est = sv
+            .and_then(|s| s.telemetry.system_prompt_tokens)
+            .unwrap_or(0)
+            .min(used);
+        let conv_est = used.saturating_sub(sys_est);
+        let free_est = context_window.saturating_sub(used);
+        let denom = context_window.max(1) as f32;
+        let pct_display = context_percent
+            .map(|p| format!("{p:.0}% used"))
+            .unwrap_or_else(|| format!("{:.0}% used", (used as f32 / denom) * 100.0));
+        let tokens_summary = if has_ctx {
+            format!(
+                "{} of {} tokens",
+                format_compact_tokens(used),
+                format_compact_tokens(context_window)
+            )
+        } else {
+            String::new()
+        };
+        let session_tokens_sub = if input_tokens > 0 || output_tokens > 0 || cache_read_tokens > 0 {
+            format!(
+                "In {} · Out {} · CacheR {}",
+                format_compact_tokens(input_tokens),
+                format_compact_tokens(output_tokens),
+                format_compact_tokens(cache_read_tokens)
+            )
+        } else {
+            String::new()
+        };
+        let speed_tools_sub = match (tps.filter(|v| *v > 0.0), total_tool_calls > 0) {
+            (Some(v), true) => format!("{v:.1} tok/s · {total_tool_calls} tool calls"),
+            (Some(v), false) => format!("{v:.1} tok/s"),
+            (None, true) => format!("{total_tool_calls} tool calls"),
+            (None, false) => "No tool calls yet".to_string(),
+        };
+        let pop = PopoverSnap {
+            has_context: has_ctx,
+            percent_label: pct_display,
+            tokens_summary,
+            system_share: if has_ctx { sys_est as f32 / denom } else { 0.0 },
+            conv_share: if has_ctx { conv_est as f32 / denom } else { 0.0 },
+            system_tokens_label: format_compact_tokens(sys_est),
+            conv_tokens_label: format_compact_tokens(conv_est),
+            free_tokens_label: format_compact_tokens(free_est),
+            has_cache_hit: cache_hit_percent.is_some(),
+            cache_hit_label: cache_hit_percent
+                .map(|c| format!("{c:.0}%"))
+                .unwrap_or_default(),
+            cache_hit_ratio: cache_hit_percent
+                .map(|c| (c / 100.0).clamp(0.0, 1.0) as f32)
+                .unwrap_or(0.0),
+            session_tokens_sub,
+            session_cost_label: format!("${session_cost:.3}"),
+            today_cost_label: cost_today
+                .map(|c| format!("Today ${c:.2}"))
+                .unwrap_or_default(),
+            speed_tools_sub,
+        };
+        (rendered, status_kvs, pop)
+    };
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                let left: Vec<StatusChipItem> = rendered
+                    .left
+                    .into_iter()
+                    .map(|c| StatusChipItem {
+                        key: SharedString::from(c.key),
+                        text: SharedString::from(c.text),
+                        tone: SharedString::from(c.tone),
+                    })
+                    .collect();
+                // Omit duplicate "context" chip in composer tray bar; context has its own ring + popover
+                let right: Vec<StatusChipItem> = rendered
+                    .right
+                    .into_iter()
+                    .filter(|c| c.key != "context")
+                    .map(|c| StatusChipItem {
+                        key: SharedString::from(c.key),
+                        text: SharedString::from(c.text),
+                        tone: SharedString::from(c.tone),
+                    })
+                    .collect();
+                let kvs: Vec<StatusKvItem> = live_statuses
+                    .into_iter()
+                    .map(|s| StatusKvItem {
+                        key: SharedString::from(s.key),
+                        value: SharedString::from(s.value),
+                        tone: SharedString::from(s.tone),
+                        has_percent: s.has_percent,
+                        percent: s.percent,
+                    })
+                    .collect();
+                u.set_status_left_chips(ModelRc::from(Rc::new(VecModel::from(left))));
+                u.set_status_right_chips(ModelRc::from(Rc::new(VecModel::from(right))));
+                u.set_status_context_percent(rendered.context_percent);
+                u.set_status_has_context(rendered.has_context);
+                u.set_status_context_tone(SharedString::from(rendered.context_tone));
+                u.set_live_statuses(ModelRc::from(Rc::new(VecModel::from(kvs))));
+                u.set_context_popover(ContextPopoverData {
+                    has_context: popover.has_context,
+                    percent_label: SharedString::from(popover.percent_label),
+                    tokens_summary: SharedString::from(popover.tokens_summary),
+                    system_share: popover.system_share,
+                    conv_share: popover.conv_share,
+                    system_tokens_label: SharedString::from(popover.system_tokens_label),
+                    conv_tokens_label: SharedString::from(popover.conv_tokens_label),
+                    free_tokens_label: SharedString::from(popover.free_tokens_label),
+                    cache_hit_label: SharedString::from(popover.cache_hit_label),
+                    cache_hit_ratio: popover.cache_hit_ratio,
+                    has_cache_hit: popover.has_cache_hit,
+                    session_tokens_sub: SharedString::from(popover.session_tokens_sub),
+                    session_cost_label: SharedString::from(popover.session_cost_label),
+                    today_cost_label: SharedString::from(popover.today_cost_label),
+                    speed_tools_sub: SharedString::from(popover.speed_tools_sub),
+                });
+            }
+        }
+    });
+}
+
+async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let (range, data) = {
+        let st = state.lock().await;
+        (st.analytics_range.clone(), st.analytics.clone())
+    };
+    let t = &data.totals;
+    let total_comp = (t.input_tokens + t.cache_read_tokens + t.cache_write_tokens + t.output_tokens).max(1) as f32;
+
+    let max_daily = data
+        .daily
+        .iter()
+        .map(|d| d.total_tokens)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let daily_bars: Vec<DailyMetricBar> = data
+        .daily
+        .iter()
+        .rev()
+        .take(14)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|d| {
+            let short = if d.day.len() >= 10 {
+                d.day[5..10].to_string()
+            } else {
+                d.day.clone()
+            };
+            DailyMetricBar {
+                day_short: SharedString::from(short),
+                label: SharedString::from(d.day.clone()),
+                value_label: SharedString::from(format_compact_tokens(d.total_tokens)),
+                ratio: d.total_tokens as f32 / max_daily,
+            }
+        })
+        .collect();
+
+    let max_model = data
+        .by_model
+        .iter()
+        .map(|m| m.total_tokens)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let by_model: Vec<BreakdownRowItem> = data
+        .by_model
+        .iter()
+        .take(10)
+        .map(|m| BreakdownRowItem {
+            title: SharedString::from(m.model_key.clone()),
+            subtitle: SharedString::from(format!(
+                "{} msgs · CH {:.0}%",
+                m.messages,
+                m.cache_hit_rate * 100.0
+            )),
+            metric_primary: SharedString::from(format!("${:.3}", m.cost_total)),
+            metric_secondary: SharedString::from(format!("{} tok", format_compact_tokens(m.total_tokens))),
+            ratio: m.total_tokens as f32 / max_model,
+        })
+        .collect();
+
+    let max_proj = data
+        .by_project
+        .iter()
+        .map(|p| p.total_tokens)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let by_project: Vec<BreakdownRowItem> = data
+        .by_project
+        .iter()
+        .take(10)
+        .map(|p| BreakdownRowItem {
+            title: SharedString::from(folder_display_name(&p.cwd)),
+            subtitle: SharedString::from(format!("{} sessions · {} tools", p.sessions, p.tool_calls)),
+            metric_primary: SharedString::from(format!("${:.3}", p.cost_total)),
+            metric_secondary: SharedString::from(format!("{} tok", format_compact_tokens(p.total_tokens))),
+            ratio: p.total_tokens as f32 / max_proj,
+        })
+        .collect();
+
+    let max_tool = data
+        .top_tools
+        .iter()
+        .map(|t| t.count)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let top_tools: Vec<BreakdownRowItem> = data
+        .top_tools
+        .iter()
+        .map(|tl| BreakdownRowItem {
+            title: SharedString::from(tl.name.clone()),
+            subtitle: SharedString::from(""),
+            metric_primary: SharedString::from(tl.count.to_string()),
+            metric_secondary: SharedString::from(""),
+            ratio: tl.count as f32 / max_tool,
+        })
+        .collect();
+
+    let kpi_cost_value = format!("${:.3}", t.cost_total);
+    let kpi_cost_sub = format!("Today ${:.3} · {} sessions", data.today.cost_total, data.today.sessions);
+    let kpi_tokens_value = format_compact_tokens(t.total_tokens);
+    let kpi_tokens_sub = format!(
+        "In {} · Out {} · CacheR {}",
+        format_compact_tokens(t.input_tokens),
+        format_compact_tokens(t.output_tokens),
+        format_compact_tokens(t.cache_read_tokens)
+    );
+    let kpi_cache_value = format!("{:.1}%", t.cache_hit_rate * 100.0);
+    let kpi_cache_sub = format!("Est. saved ${:.3}", t.estimated_cache_savings);
+    let kpi_activity_value = t.sessions.to_string();
+    let kpi_activity_sub = format!("{} msgs · {} tool calls", t.assistant_messages, t.tool_calls);
+    let share_input = t.input_tokens as f32 / total_comp;
+    let share_cache_read = t.cache_read_tokens as f32 / total_comp;
+    let share_cache_write = t.cache_write_tokens as f32 / total_comp;
+    let share_output = t.output_tokens as f32 / total_comp;
+    let token_legend = format!(
+        "In {} · CacheR {} · CacheW {} · Out {}",
+        format_compact_tokens(t.input_tokens),
+        format_compact_tokens(t.cache_read_tokens),
+        format_compact_tokens(t.cache_write_tokens),
+        format_compact_tokens(t.output_tokens)
+    );
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_analytics_range(SharedString::from(range));
+                u.set_kpi_cost_value(SharedString::from(kpi_cost_value));
+                u.set_kpi_cost_sub(SharedString::from(kpi_cost_sub));
+                u.set_kpi_tokens_value(SharedString::from(kpi_tokens_value));
+                u.set_kpi_tokens_sub(SharedString::from(kpi_tokens_sub));
+                u.set_kpi_cache_value(SharedString::from(kpi_cache_value));
+                u.set_kpi_cache_sub(SharedString::from(kpi_cache_sub));
+                u.set_kpi_activity_value(SharedString::from(kpi_activity_value));
+                u.set_kpi_activity_sub(SharedString::from(kpi_activity_sub));
+                u.set_share_input(share_input);
+                u.set_share_cache_read(share_cache_read);
+                u.set_share_cache_write(share_cache_write);
+                u.set_share_output(share_output);
+                u.set_token_legend(SharedString::from(token_legend));
+                u.set_daily_bars(ModelRc::from(Rc::new(VecModel::from(daily_bars))));
+                u.set_by_model(ModelRc::from(Rc::new(VecModel::from(by_model))));
+                u.set_by_project(ModelRc::from(Rc::new(VecModel::from(by_project))));
+                u.set_top_tools(ModelRc::from(Rc::new(VecModel::from(top_tools))));
+            }
+        }
+    });
+}
+
+async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let st = state.lock().await;
+    let src = &st.config.global_settings;
+
+    let get_str = |obj: &Value, k: &str, def: &str| -> String {
+        obj.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or(def)
+            .to_string()
+    };
+
+    let raw_default_provider = get_str(src, "defaultProvider", "");
+    let raw_default_model = get_str(src, "defaultModel", "");
+    let default_provider = if raw_default_provider.is_empty() {
+        "(automatic)".to_string()
+    } else {
+        raw_default_provider.clone()
+    };
+    let default_model = if raw_default_model.is_empty() {
+        "(automatic)".to_string()
+    } else {
+        raw_default_model.clone()
+    };
+    let (default_model_display, default_provider_display) = default_model_display_labels(
+        &st,
+        &raw_default_provider,
+        &raw_default_model,
+        "Automatic (Pi default)",
+    );
+    let provider_options = provider_dropdown_options(&st, "(automatic)", &raw_default_provider);
+    let model_options = model_dropdown_options(
+        &st,
+        &raw_default_provider,
+        "(automatic)",
+        &raw_default_model,
+    );
+    let default_thinking = get_str(src, "defaultThinkingLevel", "medium");
+    let hide_thinking = src
+        .get("hideThinkingBlock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let steering_mode = get_str(src, "steeringMode", "one-at-a-time");
+    let follow_up_mode = get_str(src, "followUpMode", "one-at-a-time");
+    let cache_warming = get_str(&st.config.global_settings, "cacheWarming", "idle");
+    let default_trust = get_str(&st.config.global_settings, "defaultProjectTrust", "ask");
+    let max_idle_workers = st
+        .config
+        .desktop
+        .get("maxIdleWorkers")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(6)
+        .to_string();
+    let pi_path = get_str(&st.config.desktop, "piPath", "");
+
+    let active_tools_set: HashSet<String> = st
+        .active_session()
+        .map(|sv| sv.telemetry.active_tools.iter().cloned().collect())
+        .filter(|s: &HashSet<String>| !s.is_empty())
+        .or_else(|| {
+            st.config
+                .global_settings
+                .get("defaultTools")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+        })
+        .unwrap_or_else(|| {
+            ["read", "bash", "edit", "write"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        });
+
+    let mut tool_toggles: Vec<SettingToggleItem> = KNOWN_BUILTIN_TOOLS
+        .iter()
+        .map(|(k, desc)| SettingToggleItem {
+            key: SharedString::from(*k),
+            label: SharedString::from(*k),
+            description: SharedString::from(*desc),
+            enabled: active_tools_set.contains(*k),
+        })
+        .collect();
+    if let Some(sv) = st.active_session() {
+        for t in &sv.telemetry.all_tools {
+            if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _)| *k == t.name) {
+                tool_toggles.push(SettingToggleItem {
+                    key: SharedString::from(t.name.clone()),
+                    label: SharedString::from(t.name.clone()),
+                    description: SharedString::from(t.description.clone()),
+                    enabled: active_tools_set.contains(&t.name),
+                });
+            }
+        }
+    }
+
+    let compaction = src.get("compaction");
+    let compaction_enabled = compaction
+        .and_then(|c| c.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let compaction_reserve = compaction
+        .and_then(|c| c.get("reserveTokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(16384)
+        .to_string();
+    let compaction_keep = compaction
+        .and_then(|c| c.get("keepRecentTokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20000)
+        .to_string();
+
+    let retry = src.get("retry");
+    let retry_enabled = retry
+        .and_then(|r| r.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let retry_max = retry
+        .and_then(|r| r.get("maxRetries"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3)
+        .to_string();
+    let transport_mode = get_str(src, "transport", "auto");
+    let http_proxy = get_str(&st.config.global_settings, "httpProxy", "");
+
+    let ext_arr: Vec<String> = src
+        .get("extensions")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let builtin_ext_toggles: Vec<SettingToggleItem> = BUILTIN_EXTENSIONS
+        .iter()
+        .map(|(id, desc)| {
+            let disabled = ext_arr.iter().any(|e| e == &format!("-{id}"));
+            SettingToggleItem {
+                key: SharedString::from(*id),
+                label: SharedString::from(*id),
+                description: SharedString::from(*desc),
+                enabled: !disabled,
+            }
+        })
+        .collect();
+
+    let packages: Vec<StringEntryItem> = src
+        .get("packages")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| StringEntryItem { value: SharedString::from(s) }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ext_paths: Vec<StringEntryItem> = ext_arr
+        .iter()
+        .map(|s| StringEntryItem {
+            value: SharedString::from(s.clone()),
+        })
+        .collect();
+
+    // Build bridge-native status bar module toggles
+    let status_modules: Vec<(String, String, String, bool)> = STATUS_BAR_MODULES
+        .iter()
+        .map(|(k, label, desc)| {
+            (
+                (*k).to_string(),
+                (*label).to_string(),
+                (*desc).to_string(),
+                status_bar_module_enabled(&st.status_bar_config, k),
+            )
+        })
+        .collect();
+    let ctx_style = st.status_bar_config.context_style.clone();
+    let warn_at = (st.status_bar_config.context_warn_at as i32).to_string();
+    let crit_at = (st.status_bar_config.context_crit_at as i32).to_string();
+    let agent_dir = st.config.agent_dir.clone();
+    let theme_mode = st.theme_mode.clone();
+    drop(st);
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_settings_agent_dir(SharedString::from(agent_dir));
+                u.set_theme_mode(SharedString::from(theme_mode));
+                u.set_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(
+                    provider_options,
+                ))));
+                u.set_settings_model_options(ModelRc::from(Rc::new(VecModel::from(
+                    model_options,
+                ))));
+                u.set_settings_default_provider(SharedString::from(default_provider));
+                u.set_settings_default_model(SharedString::from(default_model));
+                u.set_settings_default_model_display(SharedString::from(default_model_display));
+                u.set_settings_default_provider_display(SharedString::from(
+                    default_provider_display,
+                ));
+                u.set_settings_default_thinking(SharedString::from(default_thinking));
+                u.set_settings_hide_thinking(hide_thinking);
+                u.set_settings_steering_mode(SharedString::from(steering_mode));
+                u.set_settings_follow_up_mode(SharedString::from(follow_up_mode));
+                u.set_settings_cache_warming(SharedString::from(cache_warming));
+                u.set_settings_default_project_trust(SharedString::from(default_trust));
+                u.set_settings_max_idle_workers(SharedString::from(max_idle_workers));
+                u.set_settings_pi_path(SharedString::from(pi_path));
+                u.set_settings_tool_toggles(ModelRc::from(Rc::new(VecModel::from(tool_toggles))));
+                u.set_settings_compaction_enabled(compaction_enabled);
+                u.set_settings_compaction_reserve(SharedString::from(compaction_reserve));
+                u.set_settings_compaction_keep(SharedString::from(compaction_keep));
+                u.set_settings_retry_enabled(retry_enabled);
+                u.set_settings_retry_max(SharedString::from(retry_max));
+                u.set_settings_transport_mode(SharedString::from(transport_mode));
+                u.set_settings_http_proxy(SharedString::from(http_proxy));
+                u.set_settings_builtin_ext_toggles(ModelRc::from(Rc::new(VecModel::from(
+                    builtin_ext_toggles,
+                ))));
+                u.set_settings_packages(ModelRc::from(Rc::new(VecModel::from(packages))));
+                u.set_settings_ext_paths(ModelRc::from(Rc::new(VecModel::from(ext_paths))));
+                let ui_mods: Vec<StatusBarModuleItem> = status_modules
+                    .into_iter()
+                    .map(|(k, l, d, e)| StatusBarModuleItem {
+                        key: SharedString::from(k),
+                        label: SharedString::from(l),
+                        description: SharedString::from(d),
+                        enabled: e,
+                    })
+                    .collect();
+                u.set_settings_status_modules(ModelRc::from(Rc::new(VecModel::from(ui_mods))));
+                u.set_settings_ctx_style(SharedString::from(ctx_style));
+                u.set_settings_ctx_warn_at(SharedString::from(warn_at));
+                u.set_settings_ctx_crit_at(SharedString::from(crit_at));
+            }
+        }
+    });
+}
+
+async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let st = state.lock().await;
+    let cwd = st.project_settings_cwd.clone();
+    let proj_name = folder_display_name(&cwd);
+    let src = &st.project_config.project_settings;
+    let get_str = |obj: &Value, k: &str, def: &str| -> String {
+        obj.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(def)
+            .to_string()
+    };
+
+    let trust = st
+        .project_config
+        .trust_decision
+        .clone()
+        .unwrap_or_else(|| "ask".to_string());
+    let raw_proj_provider = get_str(src, "defaultProvider", "");
+    let raw_proj_model = get_str(src, "defaultModel", "");
+    let default_provider = if raw_proj_provider.is_empty() {
+        "inherit".to_string()
+    } else {
+        raw_proj_provider.clone()
+    };
+    let default_model = if raw_proj_model.is_empty() {
+        "inherit".to_string()
+    } else {
+        raw_proj_model.clone()
+    };
+    let (proj_model_display, proj_provider_display) = default_model_display_labels(
+        &st,
+        &raw_proj_provider,
+        &raw_proj_model,
+        "Inherit global default",
+    );
+    let proj_provider_options = provider_dropdown_options(&st, "inherit", &raw_proj_provider);
+    let proj_model_options =
+        model_dropdown_options(&st, &raw_proj_provider, "inherit", &raw_proj_model);
+    let default_thinking = get_str(src, "defaultThinkingLevel", "inherit");
+    let hide_thinking = src
+        .get("hideThinkingBlock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let steering_mode = get_str(src, "steeringMode", "inherit");
+    let follow_up_mode = get_str(src, "followUpMode", "inherit");
+
+    let compaction = src.get("compaction");
+    let compaction_enabled = compaction
+        .and_then(|c| c.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let compaction_reserve = compaction
+        .and_then(|c| c.get("reserveTokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(16384)
+        .to_string();
+    let compaction_keep = compaction
+        .and_then(|c| c.get("keepRecentTokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20000)
+        .to_string();
+
+    let retry = src.get("retry");
+    let retry_enabled = retry
+        .and_then(|r| r.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let retry_max = retry
+        .and_then(|r| r.get("maxRetries"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3)
+        .to_string();
+    let transport_mode = get_str(src, "transport", "inherit");
+
+    let ext_arr: Vec<String> = src
+        .get("extensions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let builtin_exts: Vec<SettingToggleItem> = BUILTIN_EXTENSIONS
+        .iter()
+        .map(|(id, desc)| {
+            let disabled = ext_arr.iter().any(|e| e == &format!("-{id}"));
+            SettingToggleItem {
+                key: SharedString::from(*id),
+                label: SharedString::from(*id),
+                description: SharedString::from(*desc),
+                enabled: !disabled,
+            }
+        })
+        .collect();
+    let packages: Vec<StringEntryItem> = src
+        .get("packages")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| StringEntryItem { value: SharedString::from(s) }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ext_paths: Vec<StringEntryItem> = ext_arr
+        .iter()
+        .map(|s| StringEntryItem {
+            value: SharedString::from(s.clone()),
+        })
+        .collect();
+    let mcp_json =
+        serde_json::to_string_pretty(&st.project_config.project_mcp).unwrap_or_else(|_| "{}".to_string());
+    drop(st);
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_project_settings_cwd(SharedString::from(cwd));
+                u.set_project_settings_name(SharedString::from(proj_name));
+                u.set_project_settings_trust(SharedString::from(trust));
+                u.set_project_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(
+                    proj_provider_options,
+                ))));
+                u.set_project_settings_model_options(ModelRc::from(Rc::new(VecModel::from(
+                    proj_model_options,
+                ))));
+                u.set_project_settings_provider(SharedString::from(default_provider));
+                u.set_project_settings_model(SharedString::from(default_model));
+                u.set_project_settings_model_display(SharedString::from(proj_model_display));
+                u.set_project_settings_provider_display(SharedString::from(
+                    proj_provider_display,
+                ));
+                u.set_project_settings_thinking(SharedString::from(default_thinking));
+                u.set_project_settings_hide_thinking(hide_thinking);
+                u.set_project_settings_steering(SharedString::from(steering_mode));
+                u.set_project_settings_follow_up(SharedString::from(follow_up_mode));
+                u.set_project_settings_compaction_enabled(compaction_enabled);
+                u.set_project_settings_compaction_reserve(SharedString::from(compaction_reserve));
+                u.set_project_settings_compaction_keep(SharedString::from(compaction_keep));
+                u.set_project_settings_retry_enabled(retry_enabled);
+                u.set_project_settings_retry_max(SharedString::from(retry_max));
+                u.set_project_settings_transport(SharedString::from(transport_mode));
+                u.set_project_settings_builtin_exts(ModelRc::from(Rc::new(VecModel::from(
+                    builtin_exts,
+                ))));
+                u.set_project_settings_packages(ModelRc::from(Rc::new(VecModel::from(packages))));
+                u.set_project_settings_ext_paths(ModelRc::from(Rc::new(VecModel::from(ext_paths))));
+                u.set_project_settings_mcp_json(SharedString::from(mcp_json));
+            }
+        }
+    });
+}
+
+async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let dialog_opt: Option<(String, ExtensionUiRequest)> = {
+        let st = state.lock().await;
+        if let Some(req) = st.control_dialogs.first() {
+            Some(("__control__".to_string(), req.clone()))
+        } else {
+            st.sessions
+                .iter()
+                .find_map(|(sk, sv)| sv.pending_dialogs.first().map(|r| (sk.clone(), r.clone())))
+        }
+    };
+
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            let Some(u) = ui.upgrade() else { return };
+            if let Some((sk, req)) = dialog_opt {
+                let prefill = req.prefill.unwrap_or_default();
+                let options: Vec<SharedString> = req
+                    .options
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+                u.set_ext_dialog_input(SharedString::from(prefill.clone()));
+                u.set_ext_dialog(ExtensionDialogState {
+                    visible: true,
+                    session_key: SharedString::from(sk),
+                    id: SharedString::from(req.id),
+                    method: SharedString::from(req.method),
+                    title: SharedString::from(req.title.unwrap_or_default()),
+                    message: SharedString::from(req.message.unwrap_or_default()),
+                    placeholder: SharedString::from(req.placeholder.unwrap_or_default()),
+                    prefill: SharedString::from(prefill),
+                    options: ModelRc::from(Rc::new(VecModel::from(options))),
+                    selected_idx: 0,
+                });
+            } else {
+                u.set_ext_dialog(ExtensionDialogState::default());
+            }
+        }
+    });
+}
+
+async fn maybe_rekey_ephemeral(
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    old_key: &str,
+) -> String {
+    let Some(worker) = pool.get_worker(old_key).await else {
+        return old_key.to_string();
+    };
+    let Ok(resp) = worker.call(json!({ "type": "get_state" })).await else {
+        return old_key.to_string();
+    };
+    let Some(real_path) = resp
+        .data
+        .as_ref()
+        .and_then(|d| d.get("sessionFile"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+    else {
+        return old_key.to_string();
+    };
+    if real_path == old_key {
+        return old_key.to_string();
+    }
+    pool.rekey_worker(old_key, &real_path).await;
+    let mut st = state.lock().await;
+    if let Some(mut sv) = st.sessions.remove(old_key) {
+        sv.session_key = real_path.clone();
+        sv.session_path = Some(real_path.clone());
+        st.sessions.insert(real_path.clone(), sv);
+    }
+    if st.active_session_key.as_deref() == Some(old_key) {
+        st.active_session_key = Some(real_path.clone());
+    }
+    real_path
+}
+
+async fn sync_composer_from_active(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let (draft, att_items) = {
+        let st = state.lock().await;
+        if let Some(sv) = st.active_session() {
+            let atts: Vec<(String, String)> = sv
+                .attachments
+                .iter()
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .collect();
+            (sv.draft_text.clone(), atts)
+        } else {
+            (String::new(), Vec::new())
+        }
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_composer_text(SharedString::from(draft));
+                u.set_show_commands(false);
+                let chips: Vec<AttachmentChipItem> = att_items
+                    .into_iter()
+                    .map(|(id, name)| AttachmentChipItem {
+                        id: SharedString::from(id),
+                        name: SharedString::from(name),
+                    })
+                    .collect();
+                u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+            }
+        }
+    });
+}

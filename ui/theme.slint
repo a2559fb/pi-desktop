@@ -1,0 +1,130 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    in-out property <string> mode: "system"; // "system" | "dark" | "light"
+    in-out property <bool> system-is-dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <float> font-scale: 1.0;
+
+    out property <bool> is-dark: mode == "dark" ? true : (mode == "light" ? false : system-is-dark);
+
+    // Ultra-Neutral Monochrome Google Antigravity Palette
+    out property <color> bg-canvas: is-dark ? #1a1a1d : #ffffff;
+    out property <color> bg-chrome: is-dark ? #131316 : #f7f7f7;
+    out property <color> bg-sidebar: is-dark ? #131316 : #f7f7f7;
+    out property <color> bg-tray: is-dark ? #212125 : #f4f4f5;
+    out property <color> bg-composer: is-dark ? #18181b : #ffffff;
+    out property <color> bg-surface: is-dark ? #222226 : #f2f2f3;
+    out property <color> bg-surface-elevated: is-dark ? #202024 : #ffffff;
+    out property <color> bg-surface-hover: is-dark ? #2a2a30 : #ebebed;
+    out property <color> bg-surface-active: is-dark ? #313138 : #e5e5e8;
+    out property <color> bg-input: is-dark ? #17171a : #ffffff;
+    out property <color> bg-code: is-dark ? #141417 : #f6f6f7;
+    out property <color> bg-code-header: is-dark ? #1c1c20 : #efefef;
+    out property <color> bg-user-bubble: is-dark ? #26262b : #f2f2f3;
+    out property <color> bg-thinking: is-dark ? #1e1e22 : #f7f7f8;
+    out property <color> bg-tool: is-dark ? #1e1e22 : #f7f7f8;
+    out property <color> bg-modal-backdrop: is-dark ? #00000088 : #00000040;
+
+    // Hairline Borders (used sparingly)
+    out property <color> border-subtle: is-dark ? #27272c : #eaeaea;
+    out property <color> border-strong: is-dark ? #383840 : #d8d8dc;
+
+    // Neutral Text Hierarchy
+    out property <color> text-primary: is-dark ? #f0f0f2 : #18181b;
+    out property <color> text-secondary: is-dark ? #a1a1aa : #52525b;
+    out property <color> text-muted: is-dark ? #71717a : #8a8a93;
+
+    // Monochrome Primary Actions (no blue accent chrome)
+    out property <color> accent: is-dark ? #e4e4e7 : #18181b;
+    out property <color> accent-solid: is-dark ? #f0f0f2 : #18181b;
+    out property <color> accent-hover: is-dark ? #ffffff : #2d2d33;
+    out property <color> accent-soft: is-dark ? #2b2b31 : #ececef;
+    out property <color> accent-fg: is-dark ? #141416 : #ffffff;
+    out property <color> send-disabled-bg: is-dark ? #2b2b31 : #e6e6e9;
+    out property <color> send-disabled-fg: is-dark ? #6b6b74 : #9a9aa3;
+
+    // Monochrome Chart Ramp
+    out property <color> chart-1: is-dark ? #e4e4e7 : #27272a;
+    out property <color> chart-2: is-dark ? #a1a1aa : #63636c;
+    out property <color> chart-3: is-dark ? #71717a : #9e9ea7;
+    out property <color> chart-4: is-dark ? #46464f : #d4d4d8;
+    out property <color> chart-track: is-dark ? #2b2b31 : #ececef;
+    out property <color> ring-track-idle: is-dark ? #36363e : #dfdfe5;
+    out property <color> ring-track-hover: is-dark ? #60606c : #b6b6c0;
+    out property <color> ring-halo: is-dark ? #303038 : #e6e6eb;
+
+    // Restrained Semantic Tones (errors, warnings, quota rings only)
+    out property <color> success: is-dark ? #75b484 : #3e7c4c;
+    out property <color> success-soft: is-dark ? #75b48420 : #edf5ef;
+    out property <color> warning: is-dark ? #d9a94c : #a67118;
+    out property <color> warning-soft: is-dark ? #d9a94c20 : #faf3e4;
+    out property <color> error: is-dark ? #e07872 : #b83b36;
+    out property <color> error-soft: is-dark ? #e0787220 : #fbecec;
+
+    // Typography
+    out property <string> font-mono: "monospace";
+    out property <length> text-xs: 11.5px * font-scale;
+    out property <length> text-sm: 13px * font-scale;
+    out property <length> text-base: 14px * font-scale;
+    out property <length> text-md: 15px * font-scale;
+    out property <length> text-lg: 17px * font-scale;
+    out property <length> text-xl: 21px * font-scale;
+
+    // Radii
+    out property <length> radius-xs: 5px;
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 10px;
+    out property <length> radius-lg: 14px;
+    out property <length> radius-xl: 18px;
+
+    public pure function tone-color(tone: string) -> color {
+        if (tone == "error") { return error; }
+        if (tone == "warning") { return warning; }
+        if (tone == "success") { return success; }
+        if (tone == "accent") { return text-primary; }
+        if (tone == "default") { return text-primary; }
+        return text-muted;
+    }
+
+    public pure function tone-bg(tone: string) -> color {
+        if (tone == "error") { return error-soft; }
+        if (tone == "warning") { return warning-soft; }
+        if (tone == "success") { return success-soft; }
+        if (tone == "accent") { return bg-surface-active; }
+        return bg-surface;
+    }
+}
+
+export global TooltipHub {
+    in-out property <bool> active: false;
+    in-out property <bool> shown: false;
+    in-out property <string> text: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-w: 0px;
+    in-out property <length> anchor-h: 0px;
+
+    public function enter(label: string, ax: length, ay: length, aw: length, ah: length) {
+        if (label != "") {
+            self.text = label;
+            self.anchor-x = ax;
+            self.anchor-y = ay;
+            self.anchor-w = aw;
+            self.anchor-h = ah;
+            self.active = true;
+            self.shown = false;
+        }
+    }
+
+    public function leave(label: string) {
+        if (self.text == label) {
+            self.active = false;
+            self.shown = false;
+        }
+    }
+
+    public function hide() {
+        self.active = false;
+        self.shown = false;
+    }
+}

@@ -1,0 +1,388 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { BreakdownRowItem, DailyMetricBar, StatusKvItem } from "../types.slint";
+import { ActionButton, SectionCard, SimpleProgressBar, TagBadge } from "common.slint";
+
+component KpiCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> sub;
+    in property <string> tone: "default";
+
+    background: Theme.bg-surface-elevated;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 5px;
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            color: Theme.text-muted;
+        }
+        Text {
+            text: root.value;
+            font-size: 24px * Theme.font-scale;
+            font-weight: 700;
+            color: root.tone == "default" ? Theme.text-primary : Theme.tone-color(root.tone);
+        }
+        if root.sub != "" : Text {
+            text: root.sub;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+}
+
+export component AnalyticsView inherits Rectangle {
+    in property <string> selected-range: "30d";
+    in property <bool> is-loading: false;
+    in property <string> kpi-cost-value: "$0.000";
+    in property <string> kpi-cost-sub: "Today $0.000";
+    in property <string> kpi-tokens-value: "0";
+    in property <string> kpi-tokens-sub: "In 0 · Out 0";
+    in property <string> kpi-cache-value: "0%";
+    in property <string> kpi-cache-sub: "Est. saved $0.00";
+    in property <string> kpi-activity-value: "0";
+    in property <string> kpi-activity-sub: "0 tool calls";
+
+    in property <float> share-input: 0.25;
+    in property <float> share-cache-read: 0.5;
+    in property <float> share-cache-write: 0.1;
+    in property <float> share-output: 0.15;
+    in property <string> token-legend: "";
+
+    in property <[DailyMetricBar]> daily-bars;
+    in property <[BreakdownRowItem]> by-model;
+    in property <[BreakdownRowItem]> by-project;
+    in property <[BreakdownRowItem]> top-tools;
+    in property <[StatusKvItem]> live-statuses;
+
+    callback range-changed(string);
+    callback refresh;
+
+    vertical-stretch: 1;
+    background: Theme.bg-canvas;
+
+    scroll := ScrollView {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        horizontal-scrollbar-policy: always-off;
+
+        VerticalLayout {
+            width: scroll.visible-width;
+            padding-left: Math.max(28px, (scroll.visible-width - 960px) / 2);
+            padding-right: Math.max(28px, (scroll.visible-width - 960px) / 2);
+            padding-top: 24px;
+            padding-bottom: 28px;
+            spacing: 18px;
+            alignment: start;
+
+            // Header Row
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Usage & Analytics";
+                        font-size: Theme.text-xl;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: "Aggregated from local Pi session logs by pi-desktop-bridge";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: end;
+                    if root.is-loading : VerticalLayout {
+                        alignment: center;
+                        padding-right: 4px;
+                        Rectangle {
+                            height: 24px;
+                            border-radius: 6px;
+                            background: Theme.bg-surface;
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                Text {
+                                    text: "Loading…";
+                                    font-size: 11.5px;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout { alignment: center; ActionButton { label: "Today"; active: root.selected-range == "today"; subtle: root.selected-range != "today"; clicked => { root.range-changed("today"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "7D"; active: root.selected-range == "7d"; subtle: root.selected-range != "7d"; clicked => { root.range-changed("7d"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "30D"; active: root.selected-range == "30d"; subtle: root.selected-range != "30d"; clicked => { root.range-changed("30d"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: "All"; active: root.selected-range == "all"; subtle: root.selected-range != "all"; clicked => { root.range-changed("all"); } } }
+                    Rectangle { width: 4px; }
+                    VerticalLayout { alignment: center; ActionButton { label: "Refresh"; has-icon: true; icon: @image-url("../../assets/icons/refresh.svg"); icon-size: 13px; clicked => { root.refresh(); } } }
+                }
+            }
+
+            if root.is-loading : Rectangle {
+                height: 2px;
+                vertical-stretch: 0;
+                border-radius: 1px;
+                background: Theme.chart-track;
+                clip: true;
+
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width * 0.45;
+                    height: parent.height;
+                    border-radius: 1px;
+                    background: Theme.chart-2;
+                }
+            }
+
+            // KPI Grid (neutral monochrome typography)
+            HorizontalLayout {
+                spacing: 12px;
+                KpiCard {
+                    label: "TOTAL COST";
+                    value: root.kpi-cost-value;
+                    sub: root.kpi-cost-sub;
+                }
+                KpiCard {
+                    label: "TOTAL TOKENS";
+                    value: root.kpi-tokens-value;
+                    sub: root.kpi-tokens-sub;
+                }
+                KpiCard {
+                    label: "CACHE HIT RATE";
+                    value: root.kpi-cache-value;
+                    sub: root.kpi-cache-sub;
+                }
+                KpiCard {
+                    label: "SESSIONS";
+                    value: root.kpi-activity-value;
+                    sub: root.kpi-activity-sub;
+                }
+            }
+
+            // Token Composition Bar (monochrome ramp)
+            SectionCard {
+                title: "Token Composition";
+                subtitle: root.token-legend;
+
+                Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.chart-track;
+                    clip: true;
+
+                    HorizontalLayout {
+                        spacing: 1px;
+                        if root.share-input > 0.001 : Rectangle { horizontal-stretch: root.share-input; background: Theme.chart-1; }
+                        if root.share-cache-read > 0.001 : Rectangle { horizontal-stretch: root.share-cache-read; background: Theme.chart-2; }
+                        if root.share-cache-write > 0.001 : Rectangle { horizontal-stretch: root.share-cache-write; background: Theme.chart-3; }
+                        if root.share-output > 0.001 : Rectangle { horizontal-stretch: root.share-output; background: Theme.chart-4; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-1; } }
+                        Text { text: "Input"; font-size: 12px; color: Theme.text-secondary; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-2; } }
+                        Text { text: "Cache Read"; font-size: 12px; color: Theme.text-secondary; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-3; } }
+                        Text { text: "Cache Write"; font-size: 12px; color: Theme.text-secondary; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 2px; background: Theme.chart-4; } }
+                        Text { text: "Output"; font-size: 12px; color: Theme.text-secondary; }
+                    }
+                }
+            }
+
+            // Daily Usage Bar Chart
+            SectionCard {
+                title: "Daily Usage";
+                subtitle: daily-bars.length == 0 ? "No data in selected time range" : "Token volume by day";
+
+                if daily-bars.length > 0 : HorizontalLayout {
+                    height: 150px;
+                    spacing: 6px;
+                    for d in daily-bars : VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        alignment: end;
+
+                        Text {
+                            text: d.value-label;
+                            font-size: 10px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle {
+                            height: 106px;
+                            width: 100%;
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                width: Math.min(parent.width, 28px);
+                                height: Math.max(4px, parent.height * Math.clamp(d.ratio, 0.0, 1.0));
+                                y: parent.height - self.height;
+                                border-radius: 4px;
+                                background: Theme.chart-1;
+                            }
+                        }
+                        Text {
+                            text: d.day-short;
+                            font-size: 10px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // Live Extension Statuses
+            if live-statuses.length > 0 : SectionCard {
+                title: "Extension Statuses";
+                subtitle: "Active status lines published by installed Pi extensions";
+                for kv in live-statuses : HorizontalLayout {
+                    height: 24px;
+                    alignment: space-between;
+                    Text {
+                        text: kv.key;
+                        font-family: Theme.font-mono;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TagBadge { label: kv.value; tone: kv.tone; }
+                    }
+                }
+            }
+
+            // Model & Project Breakdown
+            HorizontalLayout {
+                spacing: 14px;
+
+                SectionCard {
+                    horizontal-stretch: 1;
+                    title: "By Model";
+                    if by-model.length == 0 : Text { text: "No model records"; font-size: 12px; color: Theme.text-muted; }
+                    for row in by-model : VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            Text {
+                                text: row.title;
+                                font-size: 12.5px;
+                                font-weight: 500;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: row.metric-primary;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                            }
+                        }
+                        SimpleProgressBar { value: row.ratio; bar-height: 5px; bar-color: Theme.chart-1; }
+                        Text { text: row.subtitle + " · " + row.metric-secondary; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                    }
+                }
+
+                SectionCard {
+                    horizontal-stretch: 1;
+                    title: "By Workspace";
+                    if by-project.length == 0 : Text { text: "No workspace records"; font-size: 12px; color: Theme.text-muted; }
+                    for row in by-project : VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            Text {
+                                text: row.title;
+                                font-size: 12.5px;
+                                font-weight: 500;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: row.metric-primary;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                            }
+                        }
+                        SimpleProgressBar { value: row.ratio; bar-height: 5px; bar-color: Theme.chart-2; }
+                        Text { text: row.subtitle + " · " + row.metric-secondary; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                    }
+                }
+            }
+
+            // Top Tools
+            SectionCard {
+                title: "Top Tool Calls";
+                if top-tools.length == 0 : Text { text: "No tool calls recorded in range"; font-size: 12px; color: Theme.text-muted; }
+                for row in top-tools : HorizontalLayout {
+                    height: 22px;
+                    spacing: 12px;
+                    Text {
+                        text: row.title;
+                        font-family: Theme.font-mono;
+                        font-size: 12px;
+                        color: Theme.text-primary;
+                        width: 140px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        SimpleProgressBar { value: row.ratio; bar-height: 6px; bar-color: Theme.chart-1; }
+                    }
+                    Text {
+                        text: row.metric-primary;
+                        font-family: Theme.font-mono;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        width: 56px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

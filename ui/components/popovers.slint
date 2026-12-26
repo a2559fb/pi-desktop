@@ -1,0 +1,1200 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import {
+    ContextPopoverData,
+    ModelOptionItem,
+    ProjectPickerOption,
+    StatusKvItem,
+    ThinkingLevelOptionItem,
+} from "../types.slint";
+import { FlatInput, IconButton, RingProgress } from "common.slint";
+
+export component ContextUsagePopover inherits Rectangle {
+    in property <bool> open: false;
+    in property <ContextPopoverData> data;
+    in property <[StatusKvItem]> live-statuses;
+    in property <length> anchor-right-x: 900px;
+    in property <length> anchor-bottom-y: 744px;
+
+    callback open-analytics;
+    callback close;
+
+    visible: open;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: 332px;
+        height: card-inner.preferred-height;
+        x: Math.max(16px, Math.min(parent.width - self.width - 20px, root.anchor-right-x - self.width));
+        y: Math.max(46px, root.anchor-bottom-y - self.height - 6px);
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+
+        TouchArea {}
+
+        card-inner := VerticalLayout {
+            padding-top: 14px;
+            padding-bottom: 10px;
+            spacing: 12px;
+
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                Text {
+                    text: "Context Window";
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: Theme.text-muted;
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    Text {
+                        text: root.data.has-context ? root.data.percent-label : "No active window";
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.data.tokens-summary;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 6px;
+                    vertical-stretch: 0;
+                    border-radius: 3px;
+                    background: Theme.chart-track;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        height: parent.height;
+                        width: parent.width * Math.clamp(root.data.system-share, 0.0, 1.0);
+                        background: Theme.chart-1;
+                    }
+
+                    Rectangle {
+                        x: parent.width * Math.clamp(root.data.system-share, 0.0, 1.0);
+                        y: 0;
+                        height: parent.height;
+                        width: parent.width * Math.clamp(root.data.conv-share, 0.0, Math.max(0.0, 1.0 - root.data.system-share));
+                        background: Theme.chart-2;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.chart-1; }
+                            }
+                            Text { text: "Instructions and tools"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                        }
+                        Text { text: root.data.system-tokens-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                    }
+
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.chart-2; }
+                            }
+                            Text { text: "Conversation"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                        }
+                        Text { text: root.data.conv-tokens-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                    }
+
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 7px; height: 7px; border-radius: 3.5px; border-width: 1.5px; border-color: Theme.chart-3; background: transparent; }
+                            }
+                            Text { text: "Free"; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                        }
+                        Text { text: root.data.free-tokens-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+
+                Text { text: "Usage"; font-size: 12px; font-weight: 500; color: Theme.text-muted; }
+                Text { text: "Current Session"; font-size: 13px; font-weight: 600; color: Theme.text-primary; }
+
+                if root.data.has-cache-hit : HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: "Prompt cache"; font-size: 12.5px; color: Theme.text-secondary; }
+                        if root.data.session-tokens-sub != "" : Text { text: root.data.session-tokens-sub; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                    }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: end;
+                        Text { text: root.data.cache-hit-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            RingProgress { size: 16px; stroke-width: 1.8px; value: root.data.cache-hit-ratio; ring-color: Theme.success; track-color: Theme.ring-track-idle; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: "Session spend"; font-size: 12.5px; color: Theme.text-secondary; }
+                        if root.data.speed-tools-sub != "" : Text { text: root.data.speed-tools-sub; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text { text: root.data.session-cost-label; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; horizontal-alignment: right; }
+                        if root.data.today-cost-label != "" : Text { text: root.data.today-cost-label; font-size: 11px; color: Theme.text-muted; horizontal-alignment: right; }
+                    }
+                }
+
+                if root.live-statuses.length > 0 : VerticalLayout {
+                    spacing: 6px;
+                    padding-top: 4px;
+                    Text { text: "Extensions"; font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                    for kv in root.live-statuses : HorizontalLayout {
+                        height: 22px;
+                        alignment: space-between;
+                        spacing: 8px;
+                        Text { text: kv.key; font-size: 12px; color: Theme.text-secondary; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            Text { text: kv.value; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                            if kv.has-percent : VerticalLayout {
+                                alignment: center;
+                                RingProgress {
+                                    size: 15px;
+                                    stroke-width: 1.8px;
+                                    value: kv.percent;
+                                    ring-color: kv.tone == "error" ? Theme.error : (kv.tone == "warning" ? Theme.warning : Theme.success);
+                                    track-color: Theme.ring-track-idle;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Rectangle {
+                    height: 32px;
+                    border-radius: 8px;
+                    background: ana-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    horizontal-stretch: 1;
+
+                    ana-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.close();
+                            root.open-analytics();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: space-between;
+                        Text { text: "Open full Analytics"; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ModelEffortPopover inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <string> query: "";
+    in property <[ModelOptionItem]> models;
+    in property <string> focused-provider: "";
+    in property <string> focused-model-id: "";
+    in property <bool> focused-supports-reasoning: false;
+    in-out property <int> focused-row-index: -1;
+    in property <[ThinkingLevelOptionItem]> effort-options;
+    in property <length> anchor-left-x: 320px;
+    in property <length> anchor-bottom-y: 744px;
+
+    callback search-changed(string);
+    callback refresh-models;
+    callback toggle-provider(string);
+    callback focus-model(string, string, bool, int);
+    callback clear-model-focus;
+    callback select-model-with-effort(string, string, string);
+    callback open-manage-models;
+    callback close;
+
+    property <length> primary-x: Math.max(16px, Math.min(root.width - 516px, root.anchor-left-x));
+    property <length> primary-y: Math.max(46px, root.anchor-bottom-y - primary-card.height - 6px);
+    property <length> list-h: Math.min(316px, Math.max(40px, root.models.length * 35px + 4px));
+    // Exact Y of focused row inside primary-card (header top 10 + hdr 28 + gap 6 + search 28 + gap 6 = 78px)
+    property <length> focused-row-rel-y: 78px + 2px + Math.max(0, root.focused-row-index) * 35px + list-scroll.content-y;
+    property <length> clamped-row-y: Math.max(78px, Math.min(78px + root.list-h - 34px, root.focused-row-rel-y));
+    property <bool> effort-visible: root.focused-supports-reasoning && root.effort-options.length > 0 && root.focused-row-index >= 0;
+    property <length> effort-y: Math.max(46px, Math.min(root.height - effort-card.height - 16px, root.primary-y + root.clamped-row-y - 16px));
+
+    visible: open;
+    background: transparent;
+
+    backdrop-ta := TouchArea {
+        changed has-hover => {
+            if (self.has-hover && root.focused-row-index >= 0) {
+                root.focused-row-index = -1;
+                root.clear-model-focus();
+            }
+        }
+        clicked => { root.close(); }
+    }
+
+    // Primary Provider -> Model Accordion Panel
+    primary-card := Rectangle {
+        x: root.primary-x;
+        y: root.primary-y;
+        width: 324px;
+        height: p-inner.preferred-height;
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+
+        TouchArea {}
+
+        p-inner := VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 6px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 14px;
+                padding-right: 8px;
+                alignment: space-between;
+                Text {
+                    text: "Model";
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    size: 24px;
+                    icon-size: 13px;
+                    icon: @image-url("../../assets/icons/refresh.svg");
+                    tooltip: "Refresh models";
+                    clicked => { root.refresh-models(); }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                FlatInput {
+                    input-height: 28px;
+                    font-size: 12px;
+                    has-icon: true;
+                    icon: @image-url("../../assets/icons/search.svg");
+                    placeholder: "Filter providers or models…";
+                    text <=> root.query;
+                    edited(val) => { root.search-changed(val); }
+                }
+            }
+
+            list-scroll := ScrollView {
+                height: root.list-h;
+                horizontal-scrollbar-policy: always-off;
+
+                VerticalLayout {
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 1px;
+                    alignment: start;
+
+                    if root.models.length == 0 : HorizontalLayout {
+                        height: 34px;
+                        padding-left: 10px;
+                        Text {
+                            text: "No matching models";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    for m[idx] in root.models : Rectangle {
+                        property <bool> is-provider: m.row-kind == "provider";
+                        property <bool> is-focused: !is-provider && root.focused-row-index >= 0 && m.provider == root.focused-provider && m.id == root.focused-model-id;
+                        height: 34px;
+                        vertical-stretch: 0;
+                        border-radius: 8px;
+                        background: (row-ta.has-hover || is-focused) ? Theme.bg-surface-hover : transparent;
+
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    if (!is-provider) {
+                                        root.focused-row-index = idx;
+                                        root.focus-model(m.provider, m.id, m.supports-reasoning, idx);
+                                    } else if (root.focused-row-index >= 0) {
+                                        root.focused-row-index = -1;
+                                        root.clear-model-focus();
+                                    }
+                                }
+                            }
+                            clicked => {
+                                if (is-provider) {
+                                    root.toggle-provider(m.provider);
+                                } else if (m.supports-reasoning) {
+                                    root.focused-row-index = idx;
+                                    root.focus-model(m.provider, m.id, true, idx);
+                                } else {
+                                    root.select-model-with-effort(m.provider, m.id, "off");
+                                }
+                            }
+                        }
+
+                        if is-provider : HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: m.provider-expanded
+                                        ? @image-url("../../assets/icons/chevron-down.svg")
+                                        : @image-url("../../assets/icons/chevron-right.svg");
+                                    colorize: Theme.text-muted;
+                                    image-fit: contain;
+                                }
+                            }
+                            Text {
+                                text: m.provider-label;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-secondary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: m.provider-model-count;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if !is-provider : HorizontalLayout {
+                            padding-left: 22px;
+                            padding-right: 8px;
+                            spacing: 6px;
+
+                            Text {
+                                text: m.name;
+                                font-size: 12.5px;
+                                font-weight: m.is-selected ? 600 : 500;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: m.effort-label != "" ? m.effort-label : m.context-label;
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            if m.is-selected && !m.supports-reasoning : VerticalLayout {
+                                alignment: center;
+                                Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                            }
+
+                            if m.supports-reasoning : HorizontalLayout {
+                                spacing: 4px;
+                                alignment: end;
+                                if m.is-selected : VerticalLayout {
+                                    alignment: center;
+                                    Image { width: 12px; height: 12px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: 8px;
+                    background: mm-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    horizontal-stretch: 1;
+
+                    mm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if (self.has-hover && root.focused-row-index >= 0) {
+                                root.focused-row-index = -1;
+                                root.clear-model-focus();
+                            }
+                        }
+                        clicked => {
+                            root.close();
+                            root.open-manage-models();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/settings.svg"); colorize: Theme.text-secondary; image-fit: contain; }
+                        }
+                        Text { text: "Manage Models"; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Transparent hover bridge across the 6px gap so moving from a model row to "Thinking effort" keeps focus
+    if root.effort-visible : Rectangle {
+        x: root.primary-x + primary-card.width;
+        y: root.effort-y;
+        width: 10px;
+        height: effort-card.height;
+        background: transparent;
+        TouchArea {}
+    }
+
+    // Dynamic row-aligned "Thinking effort" Cascading Sub-Panel
+    effort-card := Rectangle {
+        visible: root.effort-visible;
+        x: Math.min(parent.width - self.width - 16px, root.primary-x + primary-card.width + 6px);
+        y: root.effort-y;
+        width: 176px;
+        height: e-inner.preferred-height;
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+
+        TouchArea {}
+
+        e-inner := VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 6px;
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 2px;
+
+            HorizontalLayout {
+                height: 26px;
+                padding-left: 8px;
+                padding-right: 8px;
+                Text { text: "Thinking effort"; font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+            }
+
+            for lvl in root.effort-options : Rectangle {
+                height: 30px;
+                vertical-stretch: 0;
+                border-radius: 8px;
+                background: lvl-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+                lvl-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.select-model-with-effort(root.focused-provider, root.focused-model-id, lvl.id);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    Text {
+                        text: lvl.label;
+                        font-size: 12.5px;
+                        font-weight: lvl.is-active ? 600 : 400;
+                        color: lvl.is-active ? Theme.text-primary : Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    if lvl.is-active : VerticalLayout {
+                        alignment: center;
+                        Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ProjectPickerPopover inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> is-standalone: false;
+    in property <[ProjectPickerOption]> options;
+    in property <length> anchor-left-x: 320px;
+    in property <length> anchor-bottom-y: 660px;
+
+    callback select-standalone;
+    callback select-project(string);
+    callback add-project-folder;
+    callback close;
+
+    property <length> list-h: Math.min(240px, Math.max(0px, root.options.length * 34px + 4px));
+
+    visible: open;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: 280px;
+        height: p-inner.preferred-height;
+        x: Math.max(16px, Math.min(parent.width - self.width - 16px, root.anchor-left-x));
+        y: Math.max(46px, root.anchor-bottom-y - self.height - 6px);
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+
+        TouchArea {}
+
+        p-inner := VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 6px;
+            spacing: 4px;
+
+            HorizontalLayout {
+                height: 24px;
+                padding-left: 14px;
+                padding-right: 10px;
+                Text {
+                    text: "Workspace";
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Default: No project (Standalone conversation)
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Rectangle {
+                    height: 40px;
+                    border-radius: 8px;
+                    background: np-ta.has-hover ? Theme.bg-surface-hover : (root.is-standalone ? Theme.bg-surface-active : transparent);
+                    horizontal-stretch: 1;
+
+                    np-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-standalone();
+                            root.close();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("../../assets/icons/message-square.svg");
+                                colorize: root.is-standalone ? Theme.text-primary : Theme.text-muted;
+                                image-fit: contain;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "No project";
+                                font-size: 12.5px;
+                                font-weight: root.is-standalone ? 600 : 500;
+                                color: Theme.text-primary;
+                            }
+                            Text {
+                                text: "Standalone conversation";
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                            }
+                        }
+                        if root.is-standalone : VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../../assets/icons/check.svg");
+                                colorize: Theme.text-primary;
+                                image-fit: contain;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.options.length > 0 : Rectangle {
+                height: 1px;
+                vertical-stretch: 0;
+                background: Theme.border-subtle;
+            }
+
+            if root.options.length > 0 : ScrollView {
+                height: root.list-h;
+                horizontal-scrollbar-policy: always-off;
+
+                VerticalLayout {
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 1px;
+                    alignment: start;
+
+                    for opt in root.options : Rectangle {
+                        height: 33px;
+                        vertical-stretch: 0;
+                        border-radius: 8px;
+                        background: opt-ta.has-hover ? Theme.bg-surface-hover : (opt.is-selected ? Theme.bg-surface-active : transparent);
+
+                        opt-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-project(opt.cwd);
+                                root.close();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 13px;
+                                    height: 13px;
+                                    source: @image-url("../../assets/icons/folder.svg");
+                                    colorize: opt.is-selected ? Theme.text-primary : Theme.text-muted;
+                                    image-fit: contain;
+                                }
+                            }
+                            Text {
+                                text: opt.name;
+                                font-size: 12.5px;
+                                font-weight: opt.is-selected ? 600 : 500;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if opt.branch != "" : Text {
+                                text: opt.branch;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            if opt.is-selected : VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 13px;
+                                    height: 13px;
+                                    source: @image-url("../../assets/icons/check.svg");
+                                    colorize: Theme.text-primary;
+                                    image-fit: contain;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Rectangle {
+                    height: 32px;
+                    border-radius: 8px;
+                    background: ap-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    horizontal-stretch: 1;
+
+                    ap-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.close();
+                            root.add-project-folder();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../../assets/icons/folder-plus.svg");
+                                colorize: Theme.text-secondary;
+                                image-fit: contain;
+                            }
+                        }
+                        Text {
+                            text: "Add Project Folder…";
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component WorkspaceSortPopover inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> current-sort: "recent";
+    in property <length> anchor-y: 112px;
+
+    callback select-sort(string);
+    callback close;
+
+    visible: open;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.close(); }
+    }
+
+    Rectangle {
+        x: 68px;
+        y: root.anchor-y;
+        width: 184px;
+        height: s-inner.preferred-height;
+        border-radius: 12px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
+
+        TouchArea {}
+
+        s-inner := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+
+            HorizontalLayout {
+                height: 24px;
+                padding-left: 8px;
+                Text { text: "Sort workspaces"; font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+            }
+
+            for opt in [
+                { id: "recent", label: "Recent activity" },
+                { id: "name", label: "Name (A–Z)" },
+                { id: "sessions", label: "Most sessions" },
+            ] : Rectangle {
+                height: 30px;
+                border-radius: 7px;
+                background: s-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+                s-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.select-sort(opt.id);
+                        root.close();
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: opt.label;
+                        font-size: 12.5px;
+                        font-weight: root.current-sort == opt.id ? 600 : 400;
+                        color: root.current-sort == opt.id ? Theme.text-primary : Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    if root.current-sort == opt.id : VerticalLayout {
+                        alignment: center;
+                        Image { width: 12px; height: 12px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsModelPopover inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> auto-option-label: "Automatic (Pi default)";
+    in property <bool> auto-option-selected: false;
+    in-out property <string> query: "";
+    in property <[ModelOptionItem]> models;
+    in property <length> anchor-left-x: 400px;
+    in property <length> anchor-top-y: 260px;
+    in property <length> anchor-bottom-y: 226px;
+
+    callback search-changed(string);
+    callback refresh-models;
+    callback toggle-provider(string);
+    callback select-auto;
+    callback select-model(string, string);
+    callback open-manage-models;
+    callback close;
+
+    property <length> list-h: Math.min(280px, Math.max(36px, root.models.length * 35px + 4px));
+    property <length> est-h: 44px + 34px + 38px + root.list-h + 44px;
+    property <bool> open-up: (root.anchor-top-y + root.est-h > root.height - 16px) && (root.anchor-bottom-y > root.est-h + 16px);
+
+    visible: open;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        x: Math.max(16px, Math.min(root.width - self.width - 16px, root.anchor-left-x));
+        y: root.open-up
+            ? Math.max(46px, root.anchor-bottom-y - self.height - 6px)
+            : Math.min(Math.max(46px, root.height - self.height - 16px), root.anchor-top-y + 6px);
+        width: 324px;
+        height: p-inner.preferred-height;
+        border-radius: 14px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+
+        TouchArea {}
+
+        p-inner := VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 6px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 14px;
+                padding-right: 8px;
+                alignment: space-between;
+                Text {
+                    text: "Default Model";
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    size: 24px;
+                    icon-size: 13px;
+                    icon: @image-url("../../assets/icons/refresh.svg");
+                    tooltip: "Refresh models";
+                    clicked => { root.refresh-models(); }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                FlatInput {
+                    input-height: 28px;
+                    font-size: 12px;
+                    has-icon: true;
+                    icon: @image-url("../../assets/icons/search.svg");
+                    placeholder: "Filter providers or models…";
+                    text <=> root.query;
+                    edited(val) => { root.search-changed(val); }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Rectangle {
+                    height: 32px;
+                    border-radius: 8px;
+                    background: auto-ta.has-hover ? Theme.bg-surface-hover : (root.auto-option-selected ? Theme.bg-surface-active : transparent);
+                    horizontal-stretch: 1;
+
+                    auto-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-auto();
+                            root.close();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: space-between;
+                        Text {
+                            text: root.auto-option-label;
+                            font-size: 12.5px;
+                            font-weight: root.auto-option-selected ? 600 : 500;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if root.auto-option-selected : VerticalLayout {
+                            alignment: center;
+                            Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+
+            list-scroll := ScrollView {
+                height: root.list-h;
+                horizontal-scrollbar-policy: always-off;
+
+                VerticalLayout {
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 1px;
+                    alignment: start;
+
+                    if root.models.length == 0 : HorizontalLayout {
+                        height: 32px;
+                        padding-left: 10px;
+                        Text {
+                            text: "No matching models";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    for m in root.models : Rectangle {
+                        property <bool> is-provider: m.row-kind == "provider";
+                        height: 34px;
+                        vertical-stretch: 0;
+                        border-radius: 8px;
+                        background: row-ta.has-hover ? Theme.bg-surface-hover : (!is-provider && m.is-selected ? Theme.bg-surface-active : transparent);
+
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (is-provider) {
+                                    root.toggle-provider(m.provider);
+                                } else {
+                                    root.select-model(m.provider, m.id);
+                                    root.close();
+                                }
+                            }
+                        }
+
+                        if is-provider : HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: m.provider-expanded
+                                        ? @image-url("../../assets/icons/chevron-down.svg")
+                                        : @image-url("../../assets/icons/chevron-right.svg");
+                                    colorize: Theme.text-muted;
+                                    image-fit: contain;
+                                }
+                            }
+                            Text {
+                                text: m.provider-label;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-secondary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: m.provider-model-count;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if !is-provider : HorizontalLayout {
+                            padding-left: 22px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            Text {
+                                text: m.name;
+                                font-size: 12.5px;
+                                font-weight: m.is-selected ? 600 : 500;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: m.context-label;
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if m.is-selected : VerticalLayout {
+                                alignment: center;
+                                Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Rectangle {
+                    height: 32px;
+                    border-radius: 8px;
+                    background: mm-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    horizontal-stretch: 1;
+
+                    mm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.close();
+                            root.open-manage-models();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/settings.svg"); colorize: Theme.text-secondary; image-fit: contain; }
+                        }
+                        Text { text: "Manage Models"; font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

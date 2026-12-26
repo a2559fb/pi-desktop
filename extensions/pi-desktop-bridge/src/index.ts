@@ -1,0 +1,296 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { computeAnalytics, type AnalyticsRange } from "./analytics.ts";
+import { getAllConfigs, setConfig, setProjectTrust, type ConfigTarget } from "./config.ts";
+import { getModelsCatalog, mutateModels } from "./models.ts";
+import { parseBridgeArgs, sendError, sendResponse } from "./protocol.ts";
+import { deleteSessionFile, listAllSessions, navigateSessionTree } from "./sessions.ts";
+import { TelemetryTracker } from "./telemetry.ts";
+
+export default function piDesktopBridge(pi: ExtensionAPI): void {
+  // Stay completely dormant unless explicitly launched by pi-desktop
+  if (process.env.PI_DESKTOP_BRIDGE !== "1") {
+    return;
+  }
+
+  const telemetry = new TelemetryTracker();
+  let delayedModelSyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+  pi.on("project_trust", async (event, ctx) => {
+    if (ctx.mode !== "rpc" || !ctx.hasUI) return;
+    const confirmed = await ctx.ui.confirm(
+      "Trust project resources?",
+      `Load project-local .pi settings, extensions, and MCP servers from:\n${event.cwd}`,
+    );
+    return { decision: confirmed ? "trusted" : "untrusted" };
+  });
+
+  pi.on("session_start", async (_event, ctx) => {
+    telemetry.onSessionStart(ctx);
+    telemetry.emit(pi, ctx, true);
+    if (delayedModelSyncTimer) {
+      clearTimeout(delayedModelSyncTimer);
+    }
+    delayedModelSyncTimer = setTimeout(() => {
+      delayedModelSyncTimer = undefined;
+      telemetry.emit(pi, ctx, false);
+    }, 1500);
+    delayedModelSyncTimer.unref?.();
+  });
+
+  pi.on("model_select", async (_event, ctx) => {
+    telemetry.onModelSelect();
+    telemetry.emit(pi, ctx, true);
+  });
+
+  pi.on("thinking_level_select", async (_event, ctx) => {
+    telemetry.emit(pi, ctx, true);
+  });
+
+  pi.on("turn_start", async (_event, ctx) => {
+    telemetry.onTurnStart();
+    telemetry.emit(pi, ctx, true);
+  });
+
+  pi.on("message_start", async (event, ctx) => {
+    const role = (event.message as { role?: string } | undefined)?.role;
+    telemetry.onMessageStart(role);
+    if (role === "assistant") {
+      telemetry.emit(pi, ctx, false);
+    }
+  });
+
+  pi.on("message_update", async (event, ctx) => {
+    const usage = (event as { usage?: Record<string, unknown> }).usage;
+    telemetry.onMessageUpdate(usage);
+    telemetry.emit(pi, ctx, false);
+  });
+
+  pi.on("message_end", async (event, ctx) => {
+    telemetry.onMessageEnd(event.message as unknown as Record<string, unknown>, ctx);
+    telemetry.emit(pi, ctx, true);
+  });
+
+  pi.on("turn_end", async (_event, ctx) => {
+    telemetry.onTurnEnd();
+    telemetry.emit(pi, ctx, true);
+  });
+
+  pi.on("agent_settled", async (_event, ctx) => {
+    telemetry.emit(pi, ctx, true);
+  });
+
+  pi.registerCommand("desktop:ping", {
+    description: "Internal pi-desktop bridge health check",
+    handler: async (args, ctx) => {
+      const { reqId } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      sendResponse(ctx, reqId, {
+        pong: true,
+        bridgeVersion: "0.1.0",
+        cwd: ctx.cwd,
+        pid: process.pid,
+        telemetry: telemetry.snapshot(pi, ctx),
+      });
+    },
+  });
+
+  pi.registerCommand("desktop:sessions", {
+    description: "Internal pi-desktop bridge session listing",
+    handler: async (args, ctx) => {
+      const { reqId } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const result = await listAllSessions();
+        sendResponse(ctx, reqId, result);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:delete-session", {
+    description: "Internal pi-desktop bridge session deletion",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as { path?: string; sessionPath?: string };
+        const target = p.path ?? p.sessionPath ?? "";
+        const res = deleteSessionFile(target, ctx.sessionManager.getSessionDir());
+        sendResponse(ctx, reqId, res);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:navigate-tree", {
+    description: "Internal pi-desktop bridge tree navigation",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const res = await navigateSessionTree(
+          ctx,
+          (payload ?? {}) as {
+            targetId: string;
+            summarize?: boolean;
+            customInstructions?: string;
+            replaceInstructions?: boolean;
+            label?: string;
+          },
+        );
+        sendResponse(ctx, reqId, res);
+        telemetry.emit(pi, ctx, true);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:analytics", {
+    description: "Internal pi-desktop bridge usage analytics",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as { range?: AnalyticsRange; cwd?: string; force?: boolean };
+        const res = await computeAnalytics({ range: p.range, cwd: p.cwd, force: p.force });
+        sendResponse(ctx, reqId, res);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:config-get", {
+    description: "Internal pi-desktop bridge config read",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as { cwd?: string };
+        const res = getAllConfigs(p.cwd ?? ctx.cwd);
+        sendResponse(ctx, reqId, res);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:config-set", {
+    description: "Internal pi-desktop bridge config write",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as {
+          target: ConfigTarget;
+          patch: Record<string, unknown>;
+          replace?: boolean;
+          cwd?: string;
+        };
+        const res = setConfig({
+          target: p.target,
+          patch: p.patch,
+          replace: p.replace,
+          cwd: p.cwd ?? ctx.cwd,
+        });
+        sendResponse(ctx, reqId, res);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:reload", {
+    description: "Internal pi-desktop bridge runtime reload",
+    handler: async (args, ctx) => {
+      const { reqId } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        await ctx.reload();
+        sendResponse(ctx, reqId, { reloaded: true });
+        telemetry.emit(pi, ctx, true);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:set-tools", {
+    description: "Internal pi-desktop bridge active tools update",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as { tools?: string[] };
+        if (!Array.isArray(p.tools)) {
+          throw new Error("Expected tools array");
+        }
+        pi.setActiveTools(p.tools);
+        sendResponse(ctx, reqId, {
+          activeTools: pi.getActiveTools(),
+        });
+        telemetry.emit(pi, ctx, true);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:set-trust", {
+    description: "Internal pi-desktop bridge project trust update",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as {
+          cwd?: string;
+          decision?: "trusted" | "untrusted" | "ask" | "always" | "never";
+        };
+        const decision =
+          p.decision === "trusted" ||
+          p.decision === "untrusted" ||
+          p.decision === "ask" ||
+          p.decision === "always" ||
+          p.decision === "never"
+            ? p.decision
+            : "ask";
+        const res = setProjectTrust(p.cwd ?? ctx.cwd, decision);
+        sendResponse(ctx, reqId, { decision: res });
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:models-catalog", {
+    description: "Internal pi-desktop bridge provider & model catalog",
+    handler: async (args, ctx) => {
+      const { reqId } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        sendResponse(ctx, reqId, getModelsCatalog(ctx));
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+
+  pi.registerCommand("desktop:models-mutate", {
+    description: "Internal pi-desktop bridge provider & model config mutation",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      try {
+        const p = (payload ?? {}) as Record<string, unknown>;
+        const cwd = typeof p.cwd === "string" ? p.cwd : ctx.cwd;
+        const res = await mutateModels(ctx, p, cwd);
+        sendResponse(ctx, reqId, res);
+      } catch (err) {
+        sendError(ctx, reqId, err);
+      }
+    },
+  });
+}

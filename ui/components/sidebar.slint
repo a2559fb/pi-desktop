@@ -1,0 +1,407 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ProjectGroupItem, SessionListItem } from "../types.slint";
+import { FlatInput, IconButton, NavRowButton, StatusDot } from "common.slint";
+
+component SessionRow inherits Rectangle {
+    in property <SessionListItem> sess;
+    callback select-session(string);
+    callback rename-session(string, string);
+    callback delete-session(string);
+
+    height: 30px;
+    vertical-stretch: 0;
+    border-radius: 8px;
+    background: sess.is-active ? Theme.bg-surface-active : (sess-ta.has-hover ? Theme.bg-surface-hover : transparent);
+
+    // Parent TouchArea wraps the entire row including child IconButtons so hovering
+    // edit/delete never drops `sess-ta.has-hover` (zero flicker!).
+    sess-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-session(sess.key); }
+
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 6px;
+            spacing: 6px;
+
+            if sess.has-dialog || sess.is-streaming : VerticalLayout {
+                alignment: center;
+                StatusDot {
+                    size: 5px;
+                    dot-color: sess.has-dialog ? Theme.warning : Theme.text-secondary;
+                }
+            }
+
+            Text {
+                text: sess.title;
+                font-size: 12.5px;
+                font-weight: sess.is-active ? 500 : 400;
+                color: sess.is-active ? Theme.text-primary : Theme.text-secondary;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            if !sess-ta.has-hover || sess.is-ephemeral : Text {
+                text: sess.time-label;
+                font-size: 11px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            if sess-ta.has-hover && !sess.is-ephemeral : HorizontalLayout {
+                spacing: 1px;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        size: 19px;
+                        icon-size: 11px;
+                        icon: @image-url("../../assets/icons/edit.svg");
+                        tooltip: "Rename";
+                        clicked => { root.rename-session(sess.key, sess.title); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        size: 19px;
+                        icon-size: 11px;
+                        icon: @image-url("../../assets/icons/trash.svg");
+                        tooltip: "Delete";
+                        clicked => { root.delete-session(sess.path); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <bool> collapsed: false;
+    in property <bool> search-open: false;
+    in property <int> active-page: 0;
+    in-out property <string> search-text: "";
+    in property <[SessionListItem]> standalone-conversations;
+    in property <[ProjectGroupItem]> projects;
+    in property <string> project-settings-cwd: "";
+    in property <bool> sort-menu-open: false;
+
+    callback select-page(int);
+    callback search-changed(string);
+    callback close-search;
+    callback toggle-sort-menu;
+    callback open-project;
+    callback open-project-settings(string);
+    callback new-chat-global;
+    callback new-chat-in-project(string);
+    callback toggle-project(string);
+    callback select-session(string);
+    callback rename-session(string, string);
+    callback delete-session(string);
+
+    width: collapsed ? 52px : 260px;
+    horizontal-stretch: 0;
+    background: Theme.bg-sidebar;
+    animate width { duration: 150ms; easing: ease-out; }
+
+    // Ultra-faint separation from canvas
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.is-dark ? #202025 : #efefef;
+    }
+
+    VerticalLayout {
+        padding-left: collapsed ? 8px : 10px;
+        padding-right: collapsed ? 8px : 10px;
+        padding-top: 6px;
+        padding-bottom: 10px;
+        spacing: 8px;
+
+        // Primary "+ New Conversation" pill (Image 3 style)
+        if !collapsed : new-btn := Rectangle {
+            height: 32px;
+            vertical-stretch: 0;
+            border-radius: 9px;
+            background: new-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-elevated;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            new-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.new-chat-global(); }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 7px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../../assets/icons/plus.svg");
+                        colorize: Theme.text-secondary;
+                        image-fit: contain;
+                    }
+                }
+                Text {
+                    text: "New Conversation";
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if collapsed : HorizontalLayout {
+            alignment: center;
+            IconButton {
+                size: 32px;
+                icon-size: 15px;
+                icon: @image-url("../../assets/icons/plus.svg");
+                tooltip: "New Conversation";
+                clicked => { root.new-chat-global(); }
+            }
+        }
+
+        // Collapsible Inline Search Input (opened via Search icon button in top-left chrome)
+        if !collapsed && root.search-open : HorizontalLayout {
+            height: 30px;
+            vertical-stretch: 0;
+            spacing: 4px;
+
+            FlatInput {
+                horizontal-stretch: 1;
+                input-height: 30px;
+                font-size: 12.5px;
+                has-icon: true;
+                icon: @image-url("../../assets/icons/search.svg");
+                placeholder: "Search conversations…";
+                text <=> root.search-text;
+                edited(val) => { root.search-changed(val); }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    size: 26px;
+                    icon-size: 13px;
+                    icon: @image-url("../../assets/icons/x.svg");
+                    tooltip: "Close search";
+                    clicked => { root.close-search(); }
+                }
+            }
+        }
+
+        // Projects & Standalone Conversations Tree
+        if !collapsed : ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+
+            VerticalLayout {
+                spacing: 6px;
+                padding-right: 2px;
+                alignment: start;
+
+                // Standalone Conversations (separate from Projects)
+                if standalone-conversations.length > 0 : VerticalLayout {
+                    spacing: 2px;
+                    padding-bottom: 4px;
+
+                    HorizontalLayout {
+                        height: 22px;
+                        padding-left: 6px;
+                        padding-right: 2px;
+                        Text {
+                            text: "Conversations";
+                            font-size: 11.5px;
+                            font-weight: 500;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    for sess in standalone-conversations : SessionRow {
+                        sess: sess;
+                        select-session(k) => { root.select-session(k); }
+                        rename-session(k, t) => { root.rename-session(k, t); }
+                        delete-session(p) => { root.delete-session(p); }
+                    }
+                }
+
+                // Projects Section Header with Sort & Add-Folder Icon Buttons
+                HorizontalLayout {
+                    height: 24px;
+                    vertical-stretch: 0;
+                    padding-left: 6px;
+                    padding-right: 2px;
+                    padding-top: 2px;
+                    alignment: space-between;
+
+                    Text {
+                        text: "Projects";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        alignment: end;
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 22px;
+                                icon-size: 13px;
+                                active: root.sort-menu-open;
+                                icon: @image-url("../../assets/icons/sort.svg");
+                                tooltip: "Sort workspaces";
+                                clicked => { root.toggle-sort-menu(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 22px;
+                                icon-size: 13px;
+                                icon: @image-url("../../assets/icons/folder-plus.svg");
+                                tooltip: "Open workspace folder";
+                                clicked => { root.open-project(); }
+                            }
+                        }
+                    }
+                }
+
+                if projects.length == 0 : VerticalLayout {
+                    padding-top: 16px;
+                    spacing: 4px;
+                    Text {
+                        text: "No projects yet";
+                        font-size: Theme.text-xs;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Click the folder icon to add one";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                for proj in projects : VerticalLayout {
+                    spacing: 1px;
+
+                    // Project Header Row (parent TouchArea wraps gear & "+" to prevent hover flicker)
+                    Rectangle {
+                        property <bool> is-settings-active: root.active-page == 3 && proj.cwd == root.project-settings-cwd;
+                        height: 28px;
+                        vertical-stretch: 0;
+                        border-radius: Theme.radius-sm;
+                        background: is-settings-active ? Theme.bg-surface-active : (proj-ta.has-hover ? Theme.bg-surface-hover : transparent);
+
+                        proj-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-project(proj.cwd); }
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 6px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        width: 13px;
+                                        height: 13px;
+                                        source: @image-url("../../assets/icons/folder.svg");
+                                        colorize: is-settings-active ? Theme.text-primary : Theme.text-muted;
+                                        image-fit: contain;
+                                    }
+                                }
+                                Text {
+                                    text: proj.name;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: is-settings-active ? Theme.text-primary : Theme.text-secondary;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                if proj-ta.has-hover || is-settings-active : HorizontalLayout {
+                                    spacing: 1px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            size: 20px;
+                                            icon-size: 12px;
+                                            active: is-settings-active;
+                                            icon: @image-url("../../assets/icons/settings.svg");
+                                            tooltip: "Project settings";
+                                            clicked => { root.open-project-settings(proj.cwd); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            size: 20px;
+                                            icon-size: 12px;
+                                            icon: @image-url("../../assets/icons/plus.svg");
+                                            tooltip: "New conversation in workspace";
+                                            clicked => { root.new-chat-in-project(proj.cwd); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Sessions inside Project (flicker-free parent TouchArea wrapper)
+                    if proj.expanded : VerticalLayout {
+                        spacing: 1px;
+                        padding-left: 16px;
+
+                        for sess in proj.sessions : SessionRow {
+                            sess: sess;
+                            select-session(k) => { root.select-session(k); }
+                            rename-session(k, t) => { root.rename-session(k, t); }
+                            delete-session(p) => { root.delete-session(p); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if collapsed : Rectangle { vertical-stretch: 1; }
+
+        // Bottom Pinned Utility Navigation (Analytics & Settings — matching Antigravity Image 3)
+        VerticalLayout {
+            spacing: 2px;
+            vertical-stretch: 0;
+            padding-top: 4px;
+
+            NavRowButton {
+                icon: @image-url("../../assets/icons/bar-chart.svg");
+                label: "Analytics";
+                active: root.active-page == 1;
+                collapsed: root.collapsed;
+                clicked => { root.select-page(1); }
+            }
+            NavRowButton {
+                icon: @image-url("../../assets/icons/settings.svg");
+                label: "Settings";
+                active: root.active-page == 2;
+                collapsed: root.collapsed;
+                clicked => { root.select-page(2); }
+            }
+        }
+    }
+}

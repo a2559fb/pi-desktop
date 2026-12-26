@@ -1,0 +1,950 @@
+import { Palette } from "std-widgets.slint";
+import { Theme, TooltipHub } from "theme.slint";
+export { TooltipHub }
+import {
+    AttachmentChipItem,
+    BreakdownRowItem,
+    CatalogModelItem,
+    CatalogProviderItem,
+    ChatTurnItem,
+    CommandSuggestionItem,
+    ContextPopoverData,
+    DailyMetricBar,
+    EffortMapRow,
+    ExtensionDialogState,
+    ModelOptionItem,
+    ProjectGroupItem,
+    ProjectPickerOption,
+    SessionListItem,
+    SettingToggleItem,
+    StatusBarModuleItem,
+    StatusChipItem,
+    StatusKvItem,
+    StringEntryItem,
+    ThinkingLevelOptionItem,
+    ToastItem,
+    TreeNodeItem,
+    WidgetCardItem,
+} from "types.slint";
+import { TitleBar } from "components/titlebar.slint";
+import { Sidebar } from "components/sidebar.slint";
+import { MessageList } from "components/message_list.slint";
+import { Composer } from "components/composer.slint";
+import { AnalyticsView } from "components/analytics_view.slint";
+import { SettingsView } from "components/settings_view.slint";
+import { ProjectSettingsView } from "components/project_settings_view.slint";
+import { ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
+import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, WorkspaceSortPopover } from "components/popovers.slint";
+import { TooltipOverlay } from "components/common.slint";
+
+export component MainWindow inherits Window {
+    title: window-title;
+    icon: @image-url("../assets/icons/pi-window-icon.svg");
+    no-frame: true;
+    resize-border-width: 6px;
+    min-width: 920px;
+    min-height: 600px;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    background: Theme.bg-canvas;
+
+    property <ColorScheme> os-color-scheme: ColorScheme.light;
+
+    init => {
+        root.os-color-scheme = Palette.color-scheme;
+        Theme.system-is-dark = root.os-color-scheme == ColorScheme.dark;
+        root.sync-palette();
+    }
+
+    changed theme-mode => {
+        root.sync-palette();
+    }
+
+    function sync-palette() {
+        if (root.theme-mode == "dark") {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if (root.theme-mode == "light") {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = root.os-color-scheme;
+        }
+    }
+
+    // Window & Global State
+    in-out property <string> window-title: "Pi";
+    in-out property <bool> window-maximized: false;
+    in-out property <string> theme-mode <=> Theme.mode;
+    in-out property <int> active-page: 0; // 0=Conversations, 1=Analytics, 2=Global Settings, 3=Project Settings
+    in-out property <bool> sidebar-collapsed: false;
+    in-out property <bool> sidebar-search-open: false;
+    in-out property <string> sidebar-search: "";
+    in-out property <string> workspace-sort: "recent";
+    in-out property <int> active-workers: 0;
+    in-out property <[SessionListItem]> standalone-conversations;
+    in-out property <[ProjectGroupItem]> projects;
+
+    // Active Chat Session State (Turn-grouped)
+    in-out property <bool> has-session: false;
+    in-out property <bool> can-switch-project: false;
+    in-out property <bool> active-is-standalone: false;
+    in-out property <string> session-title: "New conversation";
+    in-out property <string> project-name: "";
+    in-out property <string> project-branch: "";
+    in-out property <string> active-model-label: "No model";
+    in-out property <string> active-thinking-label: "off";
+    in-out property <string> active-thinking-display: "";
+    in-out property <bool> model-supports-reasoning: false;
+    in-out property <int> active-tools-count: 0;
+    in-out property <bool> is-streaming: false;
+    in-out property <bool> is-compacting: false;
+    in-out property <string> retry-note: "";
+    in-out property <[ChatTurnItem]> turns;
+    in-out property <string> composer-text: "";
+    in-out property <[AttachmentChipItem]> attachments;
+    in-out property <[string]> steering-queue;
+    in-out property <[string]> follow-up-queue;
+    in-out property <[WidgetCardItem]> widgets-above;
+    in-out property <[WidgetCardItem]> widgets-below;
+    in-out property <[CommandSuggestionItem]> command-suggestions;
+    in-out property <bool> show-commands: false;
+    in-out property <int> scroll-token: 0;
+    in-out property <bool> has-older-turns: false;
+    in-out property <int> older-turns-count: 0;
+    in-out property <bool> loading-older-turns: false;
+
+    // Bridge-Native Composer Tray Info Bar & Context Popover
+    in-out property <[StatusChipItem]> status-left-chips;
+    in-out property <[StatusChipItem]> status-right-chips;
+    in-out property <float> status-context-percent: 0.0;
+    in-out property <bool> status-has-context: false;
+    in-out property <string> status-context-tone: "muted";
+    in-out property <ContextPopoverData> context-popover;
+
+    // Popover States
+    in-out property <bool> sort-popover-open: false;
+    in-out property <bool> context-popover-open: false;
+    in-out property <bool> model-popover-open: false;
+    in-out property <bool> project-popover-open: false;
+    in-out property <[ProjectPickerOption]> project-picker-options;
+    in-out property <string> model-picker-query: "";
+    in-out property <[ModelOptionItem]> model-options;
+    in-out property <string> focused-model-provider: "";
+    in-out property <string> focused-model-id: "";
+    in-out property <bool> focused-supports-reasoning: false;
+    in-out property <int> focused-model-row-index: -1;
+    in-out property <[ThinkingLevelOptionItem]> effort-options;
+
+    // Analytics State
+    in-out property <string> analytics-range: "30d";
+    in-out property <bool> analytics-loading: false;
+    in-out property <string> kpi-cost-value: "$0.000";
+    in-out property <string> kpi-cost-sub: "Today $0.000";
+    in-out property <string> kpi-tokens-value: "0";
+    in-out property <string> kpi-tokens-sub: "In 0 · Out 0";
+    in-out property <string> kpi-cache-value: "0%";
+    in-out property <string> kpi-cache-sub: "Est. saved $0.00";
+    in-out property <string> kpi-activity-value: "0";
+    in-out property <string> kpi-activity-sub: "0 tool calls";
+    in-out property <float> share-input: 0.0;
+    in-out property <float> share-cache-read: 0.0;
+    in-out property <float> share-cache-write: 0.0;
+    in-out property <float> share-output: 0.0;
+    in-out property <string> token-legend: "";
+    in-out property <[DailyMetricBar]> daily-bars;
+    in-out property <[BreakdownRowItem]> by-model;
+    in-out property <[BreakdownRowItem]> by-project;
+    in-out property <[BreakdownRowItem]> top-tools;
+    in-out property <[StatusKvItem]> live-statuses;
+
+    // Global Settings State
+    in-out property <int> settings-tab: 0;
+    in-out property <string> settings-agent-dir: "";
+    in-out property <[string]> settings-provider-options;
+    in-out property <[string]> settings-model-options;
+    in-out property <string> settings-default-provider: "(automatic)";
+    in-out property <string> settings-default-model: "(automatic)";
+    in-out property <string> settings-default-model-display: "Automatic (Pi default)";
+    in-out property <string> settings-default-provider-display: "";
+    in-out property <bool> settings-model-popover-open: false;
+    in-out property <string> settings-model-popover-target: "global"; // "global" | "project"
+    in-out property <length> settings-model-popover-x: 400px;
+    in-out property <length> settings-model-popover-top-y: 260px;
+    in-out property <length> settings-model-popover-bottom-y: 226px;
+    in-out property <string> settings-model-picker-query: "";
+    in-out property <[ModelOptionItem]> settings-model-picker-options;
+    in-out property <bool> settings-model-auto-selected: true;
+    in-out property <string> settings-default-thinking: "medium";
+    in-out property <bool> settings-hide-thinking: false;
+    in-out property <string> settings-steering-mode: "one-at-a-time";
+    in-out property <string> settings-follow-up-mode: "one-at-a-time";
+    in-out property <string> settings-cache-warming: "idle";
+    in-out property <string> settings-default-project-trust: "ask";
+    in-out property <string> settings-max-idle-workers: "6";
+    in-out property <string> settings-pi-path: "";
+    in-out property <[SettingToggleItem]> settings-tool-toggles;
+    in-out property <bool> settings-compaction-enabled: true;
+    in-out property <string> settings-compaction-reserve: "16384";
+    in-out property <string> settings-compaction-keep: "20000";
+    in-out property <bool> settings-retry-enabled: true;
+    in-out property <string> settings-retry-max: "3";
+    in-out property <string> settings-transport-mode: "auto";
+    in-out property <string> settings-http-proxy: "";
+    in-out property <[SettingToggleItem]> settings-builtin-ext-toggles;
+    in-out property <[StringEntryItem]> settings-packages;
+    in-out property <[StringEntryItem]> settings-ext-paths;
+
+    // Visual Providers & Models Manager State
+    in-out property <[CatalogProviderItem]> catalog-providers;
+    in-out property <[CatalogModelItem]> catalog-models;
+    in-out property <bool> catalog-loading: false;
+    in-out property <string> provider-models-filter: "";
+    in-out property <bool> provider-is-new: false;
+    in-out property <bool> provider-is-custom: false;
+    in-out property <bool> provider-has-json-config: false;
+    in-out property <string> edit-provider-id: "";
+    in-out property <string> edit-provider-name: "";
+    in-out property <string> edit-provider-api: "openai-completions";
+    in-out property <string> edit-provider-base-url: "";
+    in-out property <string> edit-provider-api-key: "";
+    in-out property <bool> edit-provider-auth-header: true;
+    in-out property <string> edit-provider-auth-status: "none";
+
+    in-out property <bool> model-editor-open: false;
+    in-out property <bool> edit-model-is-new: false;
+    in-out property <bool> edit-model-is-custom: false;
+    in-out property <bool> edit-model-has-override: false;
+    in-out property <string> edit-model-id: "";
+    in-out property <string> edit-model-name: "";
+    in-out property <string> edit-model-api: "inherit";
+    in-out property <bool> edit-model-reasoning: false;
+    in-out property <bool> edit-model-images: false;
+    in-out property <string> edit-model-context: "128000";
+    in-out property <string> edit-model-max-tokens: "16384";
+    in-out property <string> edit-model-default-effort: "inherit";
+    in-out property <string> edit-model-cost-in: "0";
+    in-out property <string> edit-model-cost-out: "0";
+    in-out property <string> edit-model-cost-cache-r: "0";
+    in-out property <string> edit-model-cost-cache-w: "0";
+    in-out property <[EffortMapRow]> edit-model-effort-map;
+
+    in-out property <[StatusBarModuleItem]> settings-status-modules;
+    in-out property <string> settings-ctx-style: "percent";
+    in-out property <string> settings-ctx-warn-at: "70";
+    in-out property <string> settings-ctx-crit-at: "90";
+
+    // Dedicated Per-Project Settings State (active-page == 3)
+    in-out property <string> project-settings-cwd: "";
+    in-out property <string> project-settings-name: "";
+    in-out property <bool> project-settings-loading: false;
+    in-out property <string> project-settings-trust: "ask";
+    in-out property <[string]> project-settings-provider-options;
+    in-out property <[string]> project-settings-model-options;
+    in-out property <string> project-settings-provider: "inherit";
+    in-out property <string> project-settings-model: "inherit";
+    in-out property <string> project-settings-model-display: "Inherit global default";
+    in-out property <string> project-settings-provider-display: "";
+    in-out property <string> project-settings-thinking: "inherit";
+    in-out property <bool> project-settings-hide-thinking: false;
+    in-out property <string> project-settings-steering: "inherit";
+    in-out property <string> project-settings-follow-up: "inherit";
+    in-out property <bool> project-settings-compaction-enabled: true;
+    in-out property <string> project-settings-compaction-reserve: "16384";
+    in-out property <string> project-settings-compaction-keep: "20000";
+    in-out property <bool> project-settings-retry-enabled: true;
+    in-out property <string> project-settings-retry-max: "3";
+    in-out property <string> project-settings-transport: "inherit";
+    in-out property <[SettingToggleItem]> project-settings-builtin-exts;
+    in-out property <[StringEntryItem]> project-settings-packages;
+    in-out property <[StringEntryItem]> project-settings-ext-paths;
+    in-out property <string> project-settings-mcp-json: "{}";
+
+    // Modals & Toasts
+    in-out property <ExtensionDialogState> ext-dialog;
+    in-out property <string> ext-dialog-input: "";
+    in-out property <bool> tree-modal-open: false;
+    in-out property <[TreeNodeItem]> tree-nodes;
+    in-out property <bool> input-modal-open: false;
+    in-out property <string> input-modal-title: "";
+    in-out property <string> input-modal-placeholder: "";
+    in-out property <string> input-modal-value: "";
+    in-out property <[ToastItem]> toasts;
+
+    // Geometry helpers anchored directly above the bottom composer toolbar buttons
+    property <length> frame-inset: root.window-maximized ? 0px : 1px;
+    property <length> pane-x: root.frame-inset + (root.sidebar-collapsed ? 52px : 260px);
+    property <length> pane-w: Math.max(0px, root.width - root.pane-x - root.frame-inset);
+    property <length> composer-left-x: root.pane-x + Math.max(28px, (root.pane-w - 780px) / 2);
+    property <length> composer-right-x: root.composer-left-x + Math.min(780px, Math.max(0px, root.pane-w - 56px));
+    property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 56px;
+    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 182px : 154px);
+
+    // Callbacks — Custom Window Chrome
+    callback window-minimize;
+    callback window-toggle-maximize;
+    callback window-close;
+    callback cycle-theme;
+
+    // Callbacks — Navigation & Sidebar
+    callback select-page(int);
+    callback search-sessions(string);
+    callback select-workspace-sort(string);
+    callback open-project;
+    callback open-project-picker;
+    callback switch-draft-project(string);
+    callback add-project-for-draft;
+    callback open-project-settings(string);
+    callback new-chat-global;
+    callback new-chat-in-project(string);
+    callback toggle-project(string);
+    callback select-session(string);
+    callback request-rename-session(string, string);
+    callback delete-session(string);
+
+    // Callbacks — Chat, Composer & Popovers
+    callback composer-text-changed(string);
+    callback send-prompt(string);
+    callback abort-run;
+    callback clear-queue;
+    callback open-model-picker;
+    callback refresh-models;
+    callback model-search-changed(string);
+    callback toggle-model-provider(string);
+    callback focus-model-option(string, string, bool, int);
+    callback clear-model-focus;
+    callback select-model-with-effort(string, string, string);
+    callback attach-image;
+    callback remove-attachment(string);
+    callback apply-command(string);
+    callback toggle-thinking(string);
+    callback toggle-work-segment(string);
+    callback toggle-step-tools(string);
+    callback toggle-tool(string, string);
+    callback copy-text(string);
+    callback link-clicked(string);
+    callback load-older-turns;
+    callback compact-session;
+    callback export-session-html;
+    callback open-tree-modal;
+    callback tree-navigate(string);
+    callback tree-fork(string);
+    callback tree-clone;
+    callback quick-prompt(string);
+
+    // Callbacks — Analytics
+    callback analytics-range-changed(string);
+    callback analytics-refresh;
+
+    // Callbacks — Global Settings & Visual Model Manager
+    callback settings-tab-changed(int);
+    callback settings-theme-selected(string);
+    callback settings-default-provider-changed(string);
+    callback open-settings-model-picker(string);
+    callback settings-model-search-changed(string);
+    callback toggle-settings-model-provider(string);
+    callback select-settings-default-model(string, string, string);
+    callback settings-save-general;
+    callback settings-save-tools-context;
+    callback settings-toggle-tool(string, bool);
+    callback settings-toggle-builtin-ext(string, bool);
+    callback settings-add-package(string);
+    callback settings-remove-package(string);
+    callback settings-add-ext-path(string);
+    callback settings-remove-ext-path(string);
+
+    callback refresh-catalog;
+    callback select-catalog-provider(string);
+    callback start-add-provider;
+    callback save-provider;
+    callback delete-provider(string);
+    callback filter-provider-models(string);
+    callback toggle-catalog-model(string, string, bool);
+    callback set-provider-models-enabled(string, bool);
+    callback start-add-model;
+    callback open-model-editor(string, string);
+    callback close-model-editor;
+    callback update-effort-map-mode(string, string);
+    callback update-effort-map-value(string, string);
+    callback save-model-config;
+    callback reset-model-override(string, string);
+    callback delete-custom-model(string, string);
+
+    callback settings-toggle-status-module(string, bool);
+    callback settings-status-context-style-changed(string);
+    callback settings-save-status-config;
+    callback settings-reload-runtime;
+
+    // Callbacks — Per-Project Settings
+    callback project-settings-save-trust(string);
+    callback project-settings-provider-changed(string);
+    callback project-settings-save-general;
+    callback project-settings-save-context;
+    callback project-settings-toggle-builtin-ext(string, bool);
+    callback project-settings-add-package(string);
+    callback project-settings-remove-package(string);
+    callback project-settings-add-ext-path(string);
+    callback project-settings-remove-ext-path(string);
+    callback project-settings-save-mcp-json(string);
+
+    // Callbacks — Modals & Toasts
+    callback ext-dialog-value(string);
+    callback ext-dialog-confirm(bool);
+    callback ext-dialog-cancel;
+    callback input-modal-submit(string);
+    callback input-modal-close;
+    callback dismiss-toast(string);
+
+    public function scroll-chat-to-bottom() {
+        root.scroll-token += 1;
+    }
+
+    tooltip-timer := Timer {
+        interval: 380ms;
+        running: TooltipHub.active && !TooltipHub.shown;
+        triggered => {
+            TooltipHub.shown = true;
+        }
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg-canvas;
+        border-width: root.frame-inset;
+        border-color: Theme.border-strong;
+
+        VerticalLayout {
+            x: root.frame-inset;
+            y: root.frame-inset;
+            width: parent.width - (root.frame-inset * 2);
+            height: parent.height - (root.frame-inset * 2);
+            spacing: 0px;
+
+            TitleBar {
+                sidebar-collapsed: root.sidebar-collapsed;
+                search-open: root.sidebar-search-open;
+                active-page: root.active-page;
+                project-name: root.project-name;
+                project-settings-name: root.project-settings-name;
+                session-title: root.session-title;
+                is-streaming: root.is-streaming;
+                can-switch-project: root.can-switch-project;
+                window-maximized: root.window-maximized;
+
+                toggle-sidebar => { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                toggle-search => {
+                    root.sidebar-search-open = !root.sidebar-search-open;
+                    if (!root.sidebar-search-open && root.sidebar-search != "") {
+                        root.sidebar-search = "";
+                        root.search-sessions("");
+                    }
+                }
+                toggle-project-popover => {
+                    root.model-popover-open = false;
+                    root.context-popover-open = false;
+                    root.sort-popover-open = false;
+                    if (root.project-popover-open) {
+                        root.project-popover-open = false;
+                    } else {
+                        root.open-project-picker();
+                    }
+                }
+                window-minimize => { root.window-minimize(); }
+                window-toggle-maximize => { root.window-toggle-maximize(); }
+                window-close => { root.window-close(); }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                Sidebar {
+                    collapsed: root.sidebar-collapsed;
+                    search-open: root.sidebar-search-open;
+                    active-page: root.active-page;
+                    search-text <=> root.sidebar-search;
+                    standalone-conversations: root.standalone-conversations;
+                    projects: root.projects;
+                    project-settings-cwd: root.project-settings-cwd;
+                    sort-menu-open: root.sort-popover-open;
+
+                    select-page(p) => {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = false;
+                        root.active-page = p;
+                        root.select-page(p);
+                    }
+                    search-changed(q) => { root.search-sessions(q); }
+                    close-search => {
+                        root.sidebar-search-open = false;
+                        root.sidebar-search = "";
+                        root.search-sessions("");
+                    }
+                    toggle-sort-menu => {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = !root.sort-popover-open;
+                    }
+                    open-project => { root.open-project(); }
+                    open-project-settings(cwd) => {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = false;
+                        root.active-page = 3;
+                        root.open-project-settings(cwd);
+                    }
+                    new-chat-global => {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = false;
+                        root.active-page = 0;
+                        root.new-chat-global();
+                    }
+                    new-chat-in-project(cwd) => {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = false;
+                        root.active-page = 0;
+                        root.new-chat-in-project(cwd);
+                    }
+                    toggle-project(cwd) => { root.toggle-project(cwd); }
+                    select-session(k) => {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = false;
+                        root.active-page = 0;
+                        root.select-session(k);
+                    }
+                    rename-session(k, t) => { root.request-rename-session(k, t); }
+                    delete-session(p) => { root.delete-session(p); }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0px;
+
+                    if root.active-page == 0 : VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 0px;
+
+                        MessageList {
+                            vertical-stretch: 1;
+                            turns: root.turns;
+                            project-name: root.project-name;
+                            active-model-label: root.active-model-label;
+                            active-thinking-label: root.active-thinking-label;
+                            is-streaming: root.is-streaming;
+                            is-compacting: root.is-compacting;
+                            retry-note: root.retry-note;
+                            has-session: root.has-session;
+                            scroll-token: root.scroll-token;
+                            has-older-turns: root.has-older-turns;
+                            older-turns-count: root.older-turns-count;
+                            loading-older-turns: root.loading-older-turns;
+
+                            copy-text(t) => { root.copy-text(t); }
+                            link-clicked(u) => { root.link-clicked(u); }
+                            toggle-thinking(id) => { root.toggle-thinking(id); }
+                            toggle-work-segment(wid) => { root.toggle-work-segment(wid); }
+                            toggle-step-tools(sid) => { root.toggle-step-tools(sid); }
+                            toggle-tool(mid, tid) => { root.toggle-tool(mid, tid); }
+                            open-tree-modal => { root.open-tree-modal(); }
+                            quick-prompt(p) => { root.quick-prompt(p); }
+                            load-older-turns => { root.load-older-turns(); }
+                        }
+
+                        Composer {
+                            text <=> root.composer-text;
+                            has-session: root.has-session;
+                            is-streaming: root.is-streaming;
+                            model-label: root.active-model-label;
+                            thinking-display: root.active-thinking-display;
+                            model-supports-reasoning: root.model-supports-reasoning;
+                            model-popover-open: root.model-popover-open;
+                            context-popover-open: root.context-popover-open;
+                            can-switch-project: root.can-switch-project;
+                            project-popover-open: root.project-popover-open;
+                            context-percent: root.status-context-percent;
+                            context-tone: root.status-context-tone;
+                            top-left-chips: root.status-left-chips;
+                            top-right-chips: root.status-right-chips;
+                            attachments: root.attachments;
+                            steering-queue: root.steering-queue;
+                            follow-up-queue: root.follow-up-queue;
+                            widgets-above: root.widgets-above;
+                            widgets-below: root.widgets-below;
+                            command-suggestions: root.command-suggestions;
+                            show-commands: root.show-commands;
+
+                            text-changed(t) => { root.composer-text-changed(t); }
+                            send-prompt(b) => { root.send-prompt(b); }
+                            abort-run => { root.abort-run(); }
+                            clear-queue => { root.clear-queue(); }
+                            toggle-model-popover => {
+                                root.context-popover-open = false;
+                                root.project-popover-open = false;
+                                root.sort-popover-open = false;
+                                if (root.model-popover-open) {
+                                    root.model-popover-open = false;
+                                } else {
+                                    root.open-model-picker();
+                                }
+                            }
+                            toggle-context-popover => {
+                                root.model-popover-open = false;
+                                root.project-popover-open = false;
+                                root.sort-popover-open = false;
+                                root.context-popover-open = !root.context-popover-open;
+                            }
+                            toggle-project-popover => {
+                                root.model-popover-open = false;
+                                root.context-popover-open = false;
+                                root.sort-popover-open = false;
+                                if (root.project-popover-open) {
+                                    root.project-popover-open = false;
+                                } else {
+                                    root.open-project-picker();
+                                }
+                            }
+                            attach-image => { root.attach-image(); }
+                            remove-attachment(id) => { root.remove-attachment(id); }
+                            apply-command(name) => { root.apply-command(name); }
+                            open-tools-settings => {
+                                root.settings-tab = 1;
+                                root.active-page = 2;
+                                root.select-page(2);
+                            }
+                        }
+                    }
+
+                    if root.active-page == 1 : AnalyticsView {
+                        vertical-stretch: 1;
+                        selected-range: root.analytics-range;
+                        is-loading: root.analytics-loading;
+                        kpi-cost-value: root.kpi-cost-value;
+                        kpi-cost-sub: root.kpi-cost-sub;
+                        kpi-tokens-value: root.kpi-tokens-value;
+                        kpi-tokens-sub: root.kpi-tokens-sub;
+                        kpi-cache-value: root.kpi-cache-value;
+                        kpi-cache-sub: root.kpi-cache-sub;
+                        kpi-activity-value: root.kpi-activity-value;
+                        kpi-activity-sub: root.kpi-activity-sub;
+                        share-input: root.share-input;
+                        share-cache-read: root.share-cache-read;
+                        share-cache-write: root.share-cache-write;
+                        share-output: root.share-output;
+                        token-legend: root.token-legend;
+                        daily-bars: root.daily-bars;
+                        by-model: root.by-model;
+                        by-project: root.by-project;
+                        top-tools: root.top-tools;
+                        live-statuses: root.live-statuses;
+
+                        range-changed(r) => {
+                            root.analytics-range = r;
+                            root.analytics-range-changed(r);
+                        }
+                        refresh => { root.analytics-refresh(); }
+                    }
+
+                    if root.active-page == 2 : SettingsView {
+                        vertical-stretch: 1;
+                        tab <=> root.settings-tab;
+                        agent-dir: root.settings-agent-dir;
+                        theme-mode <=> root.theme-mode;
+                        default-model-display: root.settings-default-model-display;
+                        default-provider-display: root.settings-default-provider-display;
+                        default-model-popover-open: root.settings-model-popover-open && root.settings-model-popover-target == "global";
+                        default-thinking <=> root.settings-default-thinking;
+                        hide-thinking <=> root.settings-hide-thinking;
+                        steering-mode <=> root.settings-steering-mode;
+                        follow-up-mode <=> root.settings-follow-up-mode;
+                        cache-warming <=> root.settings-cache-warming;
+                        default-project-trust <=> root.settings-default-project-trust;
+                        max-idle-workers <=> root.settings-max-idle-workers;
+                        pi-path <=> root.settings-pi-path;
+                        tool-toggles: root.settings-tool-toggles;
+                        compaction-enabled <=> root.settings-compaction-enabled;
+                        compaction-reserve <=> root.settings-compaction-reserve;
+                        compaction-keep <=> root.settings-compaction-keep;
+                        retry-enabled <=> root.settings-retry-enabled;
+                        retry-max <=> root.settings-retry-max;
+                        transport-mode <=> root.settings-transport-mode;
+                        http-proxy <=> root.settings-http-proxy;
+                        builtin-ext-toggles: root.settings-builtin-ext-toggles;
+                        packages-list: root.settings-packages;
+                        extension-paths-list: root.settings-ext-paths;
+
+                        catalog-providers: root.catalog-providers;
+                        catalog-models: root.catalog-models;
+                        catalog-loading: root.catalog-loading;
+                        provider-models-filter <=> root.provider-models-filter;
+                        provider-is-new <=> root.provider-is-new;
+                        provider-is-custom <=> root.provider-is-custom;
+                        provider-has-json-config <=> root.provider-has-json-config;
+                        edit-provider-id <=> root.edit-provider-id;
+                        edit-provider-name <=> root.edit-provider-name;
+                        edit-provider-api <=> root.edit-provider-api;
+                        edit-provider-base-url <=> root.edit-provider-base-url;
+                        edit-provider-api-key <=> root.edit-provider-api-key;
+                        edit-provider-auth-header <=> root.edit-provider-auth-header;
+                        edit-provider-auth-status <=> root.edit-provider-auth-status;
+
+                        preview-left-chips: root.status-left-chips;
+                        preview-right-chips: root.status-right-chips;
+                        status-modules: root.settings-status-modules;
+                        ctx-style <=> root.settings-ctx-style;
+                        ctx-warn-at <=> root.settings-ctx-warn-at;
+                        ctx-crit-at <=> root.settings-ctx-crit-at;
+
+                        tab-changed(t) => { root.settings-tab = t; root.settings-tab-changed(t); }
+                        open-default-model-picker(ax, atop, abot) => {
+                            if (root.settings-model-popover-open && root.settings-model-popover-target == "global") {
+                                root.settings-model-popover-open = false;
+                            } else {
+                                root.settings-model-popover-x = ax;
+                                root.settings-model-popover-top-y = atop;
+                                root.settings-model-popover-bottom-y = abot;
+                                root.settings-model-popover-target = "global";
+                                root.open-settings-model-picker("global");
+                            }
+                        }
+                        theme-selected(m) => { root.settings-theme-selected(m); }
+                        save-general => { root.settings-save-general(); }
+                        save-tools-context => { root.settings-save-tools-context(); }
+                        toggle-tool(k, e) => { root.settings-toggle-tool(k, e); }
+                        toggle-builtin-ext(k, e) => { root.settings-toggle-builtin-ext(k, e); }
+                        add-package(p) => { root.settings-add-package(p); }
+                        remove-package(p) => { root.settings-remove-package(p); }
+                        add-ext-path(p) => { root.settings-add-ext-path(p); }
+                        remove-ext-path(p) => { root.settings-remove-ext-path(p); }
+
+                        refresh-catalog => { root.refresh-catalog(); }
+                        select-catalog-provider(id) => { root.select-catalog-provider(id); }
+                        start-add-provider => { root.start-add-provider(); }
+                        save-provider => { root.save-provider(); }
+                        delete-provider(id) => { root.delete-provider(id); }
+                        filter-provider-models(q) => { root.filter-provider-models(q); }
+                        toggle-catalog-model(p, id, e) => { root.toggle-catalog-model(p, id, e); }
+                        set-provider-models-enabled(p, e) => { root.set-provider-models-enabled(p, e); }
+                        start-add-model => { root.start-add-model(); }
+                        open-model-editor(p, id) => { root.open-model-editor(p, id); }
+
+                        toggle-status-module(k, e) => { root.settings-toggle-status-module(k, e); }
+                        status-context-style-changed(s) => { root.settings-status-context-style-changed(s); }
+                        save-status-config => { root.settings-save-status-config(); }
+                        reload-runtime => { root.settings-reload-runtime(); }
+                    }
+
+                    if root.active-page == 3 : ProjectSettingsView {
+                        vertical-stretch: 1;
+                        project-name: root.project-settings-name;
+                        project-cwd: root.project-settings-cwd;
+                        is-loading: root.project-settings-loading;
+                        trust-decision <=> root.project-settings-trust;
+                        default-model-display: root.project-settings-model-display;
+                        default-provider-display: root.project-settings-provider-display;
+                        default-model-popover-open: root.settings-model-popover-open && root.settings-model-popover-target == "project";
+                        default-thinking <=> root.project-settings-thinking;
+                        hide-thinking <=> root.project-settings-hide-thinking;
+                        steering-mode <=> root.project-settings-steering;
+                        follow-up-mode <=> root.project-settings-follow-up;
+                        compaction-enabled <=> root.project-settings-compaction-enabled;
+                        compaction-reserve <=> root.project-settings-compaction-reserve;
+                        compaction-keep <=> root.project-settings-compaction-keep;
+                        retry-enabled <=> root.project-settings-retry-enabled;
+                        retry-max <=> root.project-settings-retry-max;
+                        transport-mode <=> root.project-settings-transport;
+                        builtin-ext-toggles: root.project-settings-builtin-exts;
+                        packages-list: root.project-settings-packages;
+                        extension-paths-list: root.project-settings-ext-paths;
+                        project-mcp-json <=> root.project-settings-mcp-json;
+
+                        save-trust(d) => { root.project-settings-save-trust(d); }
+                        open-default-model-picker(ax, atop, abot) => {
+                            if (root.settings-model-popover-open && root.settings-model-popover-target == "project") {
+                                root.settings-model-popover-open = false;
+                            } else {
+                                root.settings-model-popover-x = ax;
+                                root.settings-model-popover-top-y = atop;
+                                root.settings-model-popover-bottom-y = abot;
+                                root.settings-model-popover-target = "project";
+                                root.open-settings-model-picker("project");
+                            }
+                        }
+                        save-general => { root.project-settings-save-general(); }
+                        save-context => { root.project-settings-save-context(); }
+                        toggle-builtin-ext(k, e) => { root.project-settings-toggle-builtin-ext(k, e); }
+                        add-package(p) => { root.project-settings-add-package(p); }
+                        remove-package(p) => { root.project-settings-remove-package(p); }
+                        add-ext-path(p) => { root.project-settings-add-ext-path(p); }
+                        remove-ext-path(p) => { root.project-settings-remove-ext-path(p); }
+                        save-mcp-json(j) => { root.project-settings-save-mcp-json(j); }
+                        reload-runtime => { root.settings-reload-runtime(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Anchored Popovers Layer
+    WorkspaceSortPopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.sort-popover-open && !root.sidebar-collapsed;
+        current-sort: root.workspace-sort;
+        anchor-y: root.sidebar-search-open ? 148px : 112px;
+        select-sort(s) => { root.select-workspace-sort(s); }
+        close => { root.sort-popover-open = false; }
+    }
+
+    ContextUsagePopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.context-popover-open && root.active-page == 0;
+        data: root.context-popover;
+        live-statuses: root.live-statuses;
+        anchor-right-x: root.composer-right-x - 42px;
+        anchor-bottom-y: root.composer-bottom-toolbar-y;
+        open-analytics => { root.active-page = 1; root.select-page(1); }
+        close => { root.context-popover-open = false; }
+    }
+
+    ModelEffortPopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.model-popover-open && root.active-page == 0;
+        query <=> root.model-picker-query;
+        models: root.model-options;
+        focused-provider: root.focused-model-provider;
+        focused-model-id: root.focused-model-id;
+        focused-supports-reasoning: root.focused-supports-reasoning;
+        focused-row-index <=> root.focused-model-row-index;
+        effort-options: root.effort-options;
+        anchor-left-x: root.composer-left-x + 42px;
+        anchor-bottom-y: root.composer-bottom-toolbar-y;
+        search-changed(q) => { root.model-search-changed(q); }
+        refresh-models => { root.refresh-models(); }
+        toggle-provider(p) => { root.toggle-model-provider(p); }
+        focus-model(p, id, reasoning, idx) => { root.focus-model-option(p, id, reasoning, idx); }
+        clear-model-focus => { root.clear-model-focus(); }
+        select-model-with-effort(p, id, lvl) => { root.select-model-with-effort(p, id, lvl); }
+        open-manage-models => {
+            root.settings-tab = 3;
+            root.active-page = 2;
+            root.select-page(2);
+        }
+        close => { root.model-popover-open = false; }
+    }
+
+    ProjectPickerPopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.project-popover-open && root.active-page == 0 && root.can-switch-project;
+        is-standalone: root.active-is-standalone;
+        options: root.project-picker-options;
+        anchor-left-x: root.composer-left-x + 8px;
+        anchor-bottom-y: root.composer-top-bar-y;
+        select-standalone => { root.switch-draft-project(""); }
+        select-project(cwd) => { root.switch-draft-project(cwd); }
+        add-project-folder => { root.add-project-for-draft(); }
+        close => { root.project-popover-open = false; }
+    }
+
+    SettingsModelPopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.settings-model-popover-open && (root.active-page == 2 || root.active-page == 3);
+        auto-option-label: root.settings-model-popover-target == "project" ? "Inherit global default" : "Automatic (Pi default)";
+        auto-option-selected: root.settings-model-auto-selected;
+        query <=> root.settings-model-picker-query;
+        models: root.settings-model-picker-options;
+        anchor-left-x: root.settings-model-popover-x;
+        anchor-top-y: root.settings-model-popover-top-y;
+        anchor-bottom-y: root.settings-model-popover-bottom-y;
+        search-changed(q) => { root.settings-model-search-changed(q); }
+        refresh-models => { root.refresh-catalog(); }
+        toggle-provider(p) => { root.toggle-settings-model-provider(p); }
+        select-auto => { root.select-settings-default-model(root.settings-model-popover-target, "", ""); }
+        select-model(p, id) => { root.select-settings-default-model(root.settings-model-popover-target, p, id); }
+        open-manage-models => {
+            root.settings-tab = 3;
+            root.active-page = 2;
+            root.select-page(2);
+        }
+        close => { root.settings-model-popover-open = false; }
+    }
+
+    ModelConfigModal {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.model-editor-open;
+        provider-id: root.edit-provider-id;
+        is-new: root.edit-model-is-new;
+        is-custom: root.edit-model-is-custom;
+        has-override: root.edit-model-has-override;
+        model-id <=> root.edit-model-id;
+        model-name <=> root.edit-model-name;
+        model-api <=> root.edit-model-api;
+        model-reasoning <=> root.edit-model-reasoning;
+        model-images <=> root.edit-model-images;
+        model-context <=> root.edit-model-context;
+        model-max-tokens <=> root.edit-model-max-tokens;
+        model-default-effort <=> root.edit-model-default-effort;
+        model-cost-in <=> root.edit-model-cost-in;
+        model-cost-out <=> root.edit-model-cost-out;
+        model-cost-cache-r <=> root.edit-model-cost-cache-r;
+        model-cost-cache-w <=> root.edit-model-cost-cache-w;
+        effort-map: root.edit-model-effort-map;
+        update-effort-map-mode(l, m) => { root.update-effort-map-mode(l, m); }
+        update-effort-map-value(l, v) => { root.update-effort-map-value(l, v); }
+        save => { root.save-model-config(); }
+        reset-override(p, id) => { root.reset-model-override(p, id); }
+        delete-model(p, id) => { root.delete-custom-model(p, id); }
+        close => { root.close-model-editor(); }
+    }
+
+    SessionTreeModal {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.tree-modal-open;
+        nodes: root.tree-nodes;
+        navigate-to(id) => { root.tree-navigate(id); }
+        fork-from(id) => { root.tree-fork(id); }
+        clone-session => { root.tree-clone(); }
+        close => { root.tree-modal-open = false; }
+    }
+
+    ExtensionDialogModal {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        dialog <=> root.ext-dialog;
+        input-text <=> root.ext-dialog-input;
+        respond-value(v) => { root.ext-dialog-value(v); }
+        respond-confirm(c) => { root.ext-dialog-confirm(c); }
+        respond-cancel => { root.ext-dialog-cancel(); }
+    }
+
+    TextInputModal {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.input-modal-open;
+        title: root.input-modal-title;
+        placeholder: root.input-modal-placeholder;
+        value <=> root.input-modal-value;
+        submit(v) => { root.input-modal-submit(v); }
+        close => { root.input-modal-close(); }
+    }
+
+    if root.toasts.length > 0 : ToastStack {
+        x: parent.width - self.width - 16px;
+        y: parent.height - self.height - 20px;
+        width: 340px;
+        toasts: root.toasts;
+        dismiss(id) => { root.dismiss-toast(id); }
+    }
+
+    TooltipOverlay {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+    }
+}

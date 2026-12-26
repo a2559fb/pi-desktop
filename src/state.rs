@@ -1,0 +1,1474 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
+
+use chrono::{Local, TimeZone, Utc};
+use serde_json::Value;
+
+use crate::status_bar::StatusBarConfig;
+use crate::protocol::{
+    BridgeAnalyticsData, BridgeConfigData, BridgeModelsCatalog, BridgeSessionSummary,
+    BridgeTelemetry, DiscoverableCommand, ExtensionUiRequest, ImageAttachment, ModelInfo,
+    SessionState, SessionStats,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivePage {
+    Conversations,
+    Analytics,
+    Settings,
+    ProjectSettings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolCallState {
+    pub id: String,
+    pub name: String,
+    pub args_json: String,
+    pub args_summary: String,
+    pub output: String,
+    pub is_error: bool,
+    pub is_running: bool,
+    pub duration_ms: Option<u64>,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessageState {
+    pub id: String,
+    pub role: String, // "user", "assistant", "bash", "compaction", "branch", "custom"
+    pub text: String,
+    pub thinking: String,
+    pub thinking_summary: String,
+    pub thinking_redacted: bool,
+    pub has_thinking_block: bool,
+    pub thinking_expanded: bool,
+    pub tool_calls: Vec<ToolCallState>,
+    pub model_label: String,
+    pub tokens_label: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub timestamp_ms: Option<i64>,
+    pub end_timestamp_ms: Option<i64>,
+    pub tools_start_ms: Option<i64>,
+    pub tools_end_ms: Option<i64>,
+    pub duration_ms: Option<u64>,
+    pub is_streaming: bool,
+    pub is_error: bool,
+    pub error_message: String,
+    pub meta_line: String,
+    pub image_count: usize,
+    pub entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingAttachment {
+    pub id: String,
+    pub name: String,
+    pub attachment: ImageAttachment,
+}
+
+#[derive(Debug, Clone)]
+pub struct WidgetState {
+    pub key: String,
+    pub lines: Vec<String>,
+    pub placement: String, // "aboveEditor" | "belowEditor"
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamingBlock {
+    pub kind: String, // "text" | "thinking" | "toolCall"
+    pub text: String,
+    pub tool_id: String,
+    pub tool_name: String,
+    pub tool_args_partial: String,
+}
+
+pub const INITIAL_VISIBLE_TURNS: usize = 8;
+pub const LOAD_OLDER_BATCH_TURNS: usize = 8;
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionViewState {
+    pub session_key: String,
+    pub session_path: Option<String>,
+    pub cwd: String,
+    pub state: SessionState,
+    pub stats: SessionStats,
+    pub telemetry: BridgeTelemetry,
+    pub messages: Vec<ChatMessageState>,
+    pub visible_turn_limit: usize,
+    pub last_models_signature: String,
+    pub streaming_msg_idx: Option<usize>,
+    pub stream_msg_started: Option<Instant>,
+    pub streaming_blocks: BTreeMap<usize, StreamingBlock>,
+    pub expanded_work_segments: HashSet<String>,
+    pub expanded_step_tools: HashSet<String>,
+    pub tool_lookup: HashMap<String, (usize, usize)>, // toolCallId -> (msg_idx, tc_idx)
+    pub available_models: Vec<ModelInfo>,
+    pub available_thinking_levels: Vec<String>,
+    pub commands: Vec<DiscoverableCommand>,
+    pub steering_queue: Vec<String>,
+    pub follow_up_queue: Vec<String>,
+    pub statuses: HashMap<String, String>,
+    pub widgets: BTreeMap<String, WidgetState>,
+    pub pending_dialogs: Vec<ExtensionUiRequest>,
+    pub is_streaming: bool,
+    pub is_compacting: bool,
+    pub has_sent_message: bool,
+    pub retry_note: Option<String>,
+    pub draft_text: String,
+    pub attachments: Vec<PendingAttachment>,
+}
+
+impl SessionViewState {
+    pub fn new(session_key: String, cwd: String, session_path: Option<String>) -> Self {
+        Self {
+            session_key,
+            session_path,
+            cwd,
+            visible_turn_limit: INITIAL_VISIBLE_TURNS,
+            ..Default::default()
+        }
+    }
+
+    pub fn load_messages_from_rpc(&mut self, raw_messages: &[Value]) {
+        self.messages.clear();
+        self.tool_lookup.clear();
+        self.streaming_msg_idx = None;
+        self.streaming_blocks.clear();
+        self.visible_turn_limit = INITIAL_VISIBLE_TURNS;
+        self.has_sent_message = raw_messages.iter().any(|m| {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            role == "user" || role == "assistant"
+        });
+
+        let mut pending_tool_results: HashMap<String, (String, bool, Option<u64>, Option<i64>)> =
+            HashMap::new();
+        for msg in raw_messages {
+            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role == "toolResult"
+                && let Some(id) = msg.get("toolCallId").and_then(|v| v.as_str())
+            {
+                let text = extract_content_text(msg.get("content"));
+                let is_err = msg
+                    .get("isError")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let dur = msg.get("durationMs").and_then(|v| v.as_u64());
+                let ts = msg
+                    .get("timestamp")
+                    .and_then(|v| v.as_i64())
+                    .filter(|t| *t > 0);
+                pending_tool_results.insert(id.to_string(), (text, is_err, dur, ts));
+            }
+        }
+
+        for (idx, msg) in raw_messages.iter().enumerate() {
+            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let msg_ts = msg.get("timestamp").and_then(|v| v.as_i64()).filter(|t| *t > 0);
+            match role {
+                "system" => continue,
+                "user" => {
+                    let (text, img_count) = extract_user_content(msg.get("content"));
+                    self.messages.push(ChatMessageState {
+                        id: format!("msg-{idx}"),
+                        role: "user".to_string(),
+                        text,
+                        thinking: String::new(),
+                        thinking_summary: String::new(),
+                        thinking_redacted: false,
+                        has_thinking_block: false,
+                        thinking_expanded: false,
+                        tool_calls: Vec::new(),
+                        model_label: String::new(),
+                        tokens_label: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        timestamp_ms: msg_ts,
+                        end_timestamp_ms: None,
+                        tools_start_ms: None,
+                        tools_end_ms: None,
+                        duration_ms: None,
+                        is_streaming: false,
+                        is_error: false,
+                        error_message: String::new(),
+                        meta_line: String::new(),
+                        image_count: img_count,
+                        entry_id: None,
+                    });
+                }
+                "assistant" => {
+                    let parsed =
+                        parse_assistant_message(msg, format!("msg-{idx}"), &pending_tool_results);
+                    let msg_idx = self.messages.len();
+                    for (tc_idx, tc) in parsed.tool_calls.iter().enumerate() {
+                        self.tool_lookup.insert(tc.id.clone(), (msg_idx, tc_idx));
+                    }
+                    self.messages.push(parsed);
+                }
+                "toolResult" => {}
+                "bashExecution" => {
+                    let cmd = msg.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                    let output = msg.get("output").and_then(|v| v.as_str()).unwrap_or("");
+                    let exit = msg.get("exitCode").and_then(|v| v.as_i64());
+                    let is_err = exit.is_some_and(|c| c != 0);
+                    let meta = match exit {
+                        Some(c) => format!("exit {c}"),
+                        None => "shell".to_string(),
+                    };
+                    self.messages.push(ChatMessageState {
+                        id: format!("msg-{idx}"),
+                        role: "bash".to_string(),
+                        text: format!("$ {cmd}\n{output}"),
+                        thinking: String::new(),
+                        thinking_summary: String::new(),
+                        thinking_redacted: false,
+                        has_thinking_block: false,
+                        thinking_expanded: false,
+                        tool_calls: Vec::new(),
+                        model_label: "Shell".to_string(),
+                        tokens_label: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        timestamp_ms: msg_ts,
+                        end_timestamp_ms: None,
+                        tools_start_ms: None,
+                        tools_end_ms: None,
+                        duration_ms: None,
+                        is_streaming: false,
+                        is_error: is_err,
+                        error_message: String::new(),
+                        meta_line: meta,
+                        image_count: 0,
+                        entry_id: None,
+                    });
+                }
+                "compactionSummary" => {
+                    let summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let before = msg.get("tokensBefore").and_then(|v| v.as_u64()).unwrap_or(0);
+                    self.messages.push(ChatMessageState {
+                        id: format!("msg-{idx}"),
+                        role: "compaction".to_string(),
+                        text: summary.to_string(),
+                        thinking: String::new(),
+                        thinking_summary: String::new(),
+                        thinking_redacted: false,
+                        has_thinking_block: false,
+                        thinking_expanded: false,
+                        tool_calls: Vec::new(),
+                        model_label: "Context compacted".to_string(),
+                        tokens_label: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        timestamp_ms: msg_ts,
+                        end_timestamp_ms: None,
+                        tools_start_ms: None,
+                        tools_end_ms: None,
+                        duration_ms: None,
+                        is_streaming: false,
+                        is_error: false,
+                        error_message: String::new(),
+                        meta_line: if before > 0 {
+                            format!("{before} tokens summarized")
+                        } else {
+                            String::new()
+                        },
+                        image_count: 0,
+                        entry_id: None,
+                    });
+                }
+                "branchSummary" => {
+                    let summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    self.messages.push(ChatMessageState {
+                        id: format!("msg-{idx}"),
+                        role: "branch".to_string(),
+                        text: summary.to_string(),
+                        thinking: String::new(),
+                        thinking_summary: String::new(),
+                        thinking_redacted: false,
+                        has_thinking_block: false,
+                        thinking_expanded: false,
+                        tool_calls: Vec::new(),
+                        model_label: "Branch summary".to_string(),
+                        tokens_label: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        timestamp_ms: msg_ts,
+                        end_timestamp_ms: None,
+                        tools_start_ms: None,
+                        tools_end_ms: None,
+                        duration_ms: None,
+                        is_streaming: false,
+                        is_error: false,
+                        error_message: String::new(),
+                        meta_line: String::new(),
+                        image_count: 0,
+                        entry_id: None,
+                    });
+                }
+                "custom" => {
+                    let display = msg
+                        .get("display")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !display {
+                        continue;
+                    }
+                    let ctype = msg
+                        .get("customType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("extension");
+                    let text = extract_content_text(msg.get("content"));
+                    self.messages.push(ChatMessageState {
+                        id: format!("msg-{idx}"),
+                        role: "custom".to_string(),
+                        text,
+                        thinking: String::new(),
+                        thinking_summary: String::new(),
+                        thinking_redacted: false,
+                        has_thinking_block: false,
+                        thinking_expanded: false,
+                        tool_calls: Vec::new(),
+                        model_label: ctype.to_string(),
+                        tokens_label: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        timestamp_ms: msg_ts,
+                        end_timestamp_ms: None,
+                        tools_start_ms: None,
+                        tools_end_ms: None,
+                        duration_ms: None,
+                        is_streaming: false,
+                        is_error: false,
+                        error_message: String::new(),
+                        meta_line: String::new(),
+                        image_count: 0,
+                        entry_id: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        // Compute realistic per-step durations from each assistant message's start timestamp
+        // to the next assistant message (within the same turn) or the last toolResult timestamp.
+        let len = self.messages.len();
+        for i in 0..len {
+            if self.messages[i].role != "assistant" {
+                continue;
+            }
+            let mut next_assistant_ts: Option<i64> = None;
+            for j in (i + 1)..len {
+                match self.messages[j].role.as_str() {
+                    "user" => break,
+                    "assistant" => {
+                        next_assistant_ts = self.messages[j].timestamp_ms;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let end_ts = next_assistant_ts.or(self.messages[i].tools_end_ms);
+            self.messages[i].end_timestamp_ms = end_ts;
+            if let (Some(start), Some(end)) = (self.messages[i].timestamp_ms, end_ts)
+                && end > start
+                && (end - start) < 86_400_000
+            {
+                self.messages[i].duration_ms = Some((end - start) as u64);
+            }
+        }
+    }
+
+    /// Apply one Pi RPC session event. Returns `true` if UI should re-render.
+    pub fn apply_event(&mut self, event: &Value) -> bool {
+        let etype = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match etype {
+            "agent_start" => {
+                self.is_streaming = true;
+                self.retry_note = None;
+                true
+            }
+            "agent_end" => {
+                let will_retry = event
+                    .get("willRetry")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !will_retry {
+                    self.retry_note = None;
+                }
+                true
+            }
+            "agent_settled" => {
+                self.is_streaming = false;
+                self.retry_note = None;
+                if let Some(idx) = self.streaming_msg_idx.take()
+                    && let Some(msg) = self.messages.get_mut(idx)
+                {
+                    msg.is_streaming = false;
+                }
+                self.streaming_blocks.clear();
+                true
+            }
+            "message_start" => {
+                if let Some(msg) = event.get("message") {
+                    let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                    match role {
+                        "user" => {
+                            let (text, img_count) = extract_user_content(msg.get("content"));
+                            let ts = Utc::now().timestamp_millis();
+                            self.messages.push(ChatMessageState {
+                                id: format!("live-u-{}", self.messages.len()),
+                                role: "user".to_string(),
+                                text,
+                                thinking: String::new(),
+                                thinking_summary: String::new(),
+                                thinking_redacted: false,
+                                has_thinking_block: false,
+                                thinking_expanded: false,
+                                tool_calls: Vec::new(),
+                                model_label: String::new(),
+                                tokens_label: String::new(),
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                total_tokens: 0,
+                                timestamp_ms: Some(ts),
+                                end_timestamp_ms: None,
+                                tools_start_ms: None,
+                                tools_end_ms: None,
+                                duration_ms: None,
+                                is_streaming: false,
+                                is_error: false,
+                                error_message: String::new(),
+                                meta_line: String::new(),
+                                image_count: img_count,
+                                entry_id: None,
+                            });
+                            true
+                        }
+                        "assistant" => {
+                            self.streaming_blocks.clear();
+                            self.stream_msg_started = Some(Instant::now());
+                            let model = msg
+                                .get("model")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let ts = Utc::now().timestamp_millis();
+                            let idx = self.messages.len();
+                            self.messages.push(ChatMessageState {
+                                id: format!("live-a-{idx}"),
+                                role: "assistant".to_string(),
+                                text: String::new(),
+                                thinking: String::new(),
+                                thinking_summary: String::new(),
+                                thinking_redacted: false,
+                                has_thinking_block: false,
+                                thinking_expanded: false,
+                                tool_calls: Vec::new(),
+                                model_label: model,
+                                tokens_label: String::new(),
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                total_tokens: 0,
+                                timestamp_ms: Some(ts),
+                                end_timestamp_ms: None,
+                                tools_start_ms: None,
+                                tools_end_ms: None,
+                                duration_ms: None,
+                                is_streaming: true,
+                                is_error: false,
+                                error_message: String::new(),
+                                meta_line: String::new(),
+                                image_count: 0,
+                                entry_id: None,
+                            });
+                            self.streaming_msg_idx = Some(idx);
+                            true
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            "message_update" => {
+                let Some(idx) = self.streaming_msg_idx else {
+                    return false;
+                };
+                if let Some(usage) = event.get("usage")
+                    && let Some(out) = usage.get("output").and_then(|v| v.as_u64())
+                    && let Some(msg) = self.messages.get_mut(idx)
+                    && out > 0
+                {
+                    msg.tokens_label = format!("{out} tok");
+                }
+                let Some(ame) = event.get("assistantMessageEvent") else {
+                    return false;
+                };
+                let atype = ame.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let cidx = ame
+                    .get("contentIndex")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                match atype {
+                    "text_start" => {
+                        self.streaming_blocks.insert(
+                            cidx,
+                            StreamingBlock {
+                                kind: "text".to_string(),
+                                text: String::new(),
+                                tool_id: String::new(),
+                                tool_name: String::new(),
+                                tool_args_partial: String::new(),
+                            },
+                        );
+                    }
+                    "text_delta" => {
+                        let delta = ame.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                        let entry = self
+                            .streaming_blocks
+                            .entry(cidx)
+                            .or_insert_with(|| StreamingBlock {
+                                kind: "text".to_string(),
+                                text: String::new(),
+                                tool_id: String::new(),
+                                tool_name: String::new(),
+                                tool_args_partial: String::new(),
+                            });
+                        entry.text.push_str(delta);
+                    }
+                    "text_end" => {
+                        if let Some(content) = ame.get("content").and_then(|v| v.as_str())
+                            && let Some(entry) = self.streaming_blocks.get_mut(&cidx)
+                        {
+                            entry.text = content.to_string();
+                        }
+                    }
+                    "thinking_start" => {
+                        if let Some(m) = self.messages.get_mut(idx) {
+                            m.has_thinking_block = true;
+                        }
+                        self.streaming_blocks.insert(
+                            cidx,
+                            StreamingBlock {
+                                kind: "thinking".to_string(),
+                                text: String::new(),
+                                tool_id: String::new(),
+                                tool_name: String::new(),
+                                tool_args_partial: String::new(),
+                            },
+                        );
+                    }
+                    "thinking_delta" => {
+                        let delta = ame.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                        let entry = self
+                            .streaming_blocks
+                            .entry(cidx)
+                            .or_insert_with(|| StreamingBlock {
+                                kind: "thinking".to_string(),
+                                text: String::new(),
+                                tool_id: String::new(),
+                                tool_name: String::new(),
+                                tool_args_partial: String::new(),
+                            });
+                        entry.text.push_str(delta);
+                    }
+                    "thinking_end" => {
+                        if let Some(content) = ame.get("content").and_then(|v| v.as_str())
+                            && let Some(entry) = self.streaming_blocks.get_mut(&cidx)
+                        {
+                            entry.text = content.to_string();
+                        }
+                    }
+                    "toolcall_start" => {
+                        let id = ame.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let name = ame
+                            .get("toolName")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        self.streaming_blocks.insert(
+                            cidx,
+                            StreamingBlock {
+                                kind: "toolCall".to_string(),
+                                text: String::new(),
+                                tool_id: id,
+                                tool_name: name,
+                                tool_args_partial: String::new(),
+                            },
+                        );
+                    }
+                    "toolcall_delta" => {
+                        let delta = ame.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                        if let Some(entry) = self.streaming_blocks.get_mut(&cidx) {
+                            entry.tool_args_partial.push_str(delta);
+                        }
+                    }
+                    "toolcall_end" => {
+                        if let Some(tc) = ame.get("toolCall")
+                            && let Some(entry) = self.streaming_blocks.get_mut(&cidx)
+                        {
+                            entry.tool_id = tc
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&entry.tool_id)
+                                .to_string();
+                            entry.tool_name = tc
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&entry.tool_name)
+                                .to_string();
+                            if let Some(args) = tc.get("arguments") {
+                                entry.tool_args_partial =
+                                    serde_json::to_string_pretty(args).unwrap_or_default();
+                            }
+                        }
+                    }
+                    _ => return false,
+                }
+                self.rebuild_streaming_message(idx);
+                true
+            }
+            "message_end" => {
+                let Some(msg) = event.get("message") else {
+                    return false;
+                };
+                let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                if role == "assistant" {
+                    let mut parsed = parse_assistant_message(
+                        msg,
+                        format!("live-a-{}", self.streaming_msg_idx.unwrap_or(self.messages.len())),
+                        &HashMap::new(),
+                    );
+                    if let Some(started) = self.stream_msg_started.take() {
+                        parsed.duration_ms = Some(started.elapsed().as_millis() as u64);
+                    }
+                    let now_ms = Utc::now().timestamp_millis();
+                    parsed.end_timestamp_ms = Some(now_ms);
+                    if parsed.timestamp_ms.is_none() {
+                        parsed.timestamp_ms = Some(now_ms);
+                    }
+                    let target_idx = if let Some(idx) = self.streaming_msg_idx.take() {
+                        if idx < self.messages.len() {
+                            self.messages[idx] = parsed;
+                            idx
+                        } else {
+                            self.messages.push(parsed);
+                            self.messages.len() - 1
+                        }
+                    } else {
+                        self.messages.push(parsed);
+                        self.messages.len() - 1
+                    };
+                    if let Some(m) = self.messages.get(target_idx) {
+                        for (tc_idx, tc) in m.tool_calls.iter().enumerate() {
+                            self.tool_lookup.insert(tc.id.clone(), (target_idx, tc_idx));
+                        }
+                    }
+                    self.streaming_blocks.clear();
+                    return true;
+                }
+                false
+            }
+            "tool_execution_start" => {
+                let id = event
+                    .get("toolCallId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let name = event
+                    .get("toolName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let args = event.get("args");
+                let args_json = args
+                    .and_then(|a| serde_json::to_string_pretty(a).ok())
+                    .unwrap_or_default();
+                let summary = summarize_tool_args(name, args);
+                if let Some(&(m_idx, tc_idx)) = self.tool_lookup.get(id)
+                    && let Some(msg) = self.messages.get_mut(m_idx)
+                    && let Some(tc) = msg.tool_calls.get_mut(tc_idx)
+                {
+                    let now_ms = Utc::now().timestamp_millis();
+                    msg.tools_start_ms.get_or_insert(now_ms);
+                    tc.is_running = true;
+                    tc.args_json = args_json;
+                    tc.args_summary = summary;
+                    return true;
+                }
+                // Attach to latest assistant message if not yet present
+                if let Some(last_idx) = self.messages.iter().rposition(|m| m.role == "assistant") {
+                    let tc_idx = self.messages[last_idx].tool_calls.len();
+                    let now_ms = Utc::now().timestamp_millis();
+                    self.messages[last_idx].tools_start_ms.get_or_insert(now_ms);
+                    self.messages[last_idx].tool_calls.push(ToolCallState {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        args_json,
+                        args_summary: summary,
+                        output: String::new(),
+                        is_error: false,
+                        is_running: true,
+                        duration_ms: None,
+                        expanded: false,
+                    });
+                    self.tool_lookup.insert(id.to_string(), (last_idx, tc_idx));
+                    return true;
+                }
+                false
+            }
+            "tool_execution_update" => {
+                let id = event
+                    .get("toolCallId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if let Some(&(m_idx, tc_idx)) = self.tool_lookup.get(id)
+                    && let Some(tc) = self
+                        .messages
+                        .get_mut(m_idx)
+                        .and_then(|m| m.tool_calls.get_mut(tc_idx))
+                {
+                    if let Some(partial) = event.get("partialResult") {
+                        tc.output = extract_content_text(partial.get("content"));
+                    }
+                    return true;
+                }
+                false
+            }
+            "tool_execution_end" => {
+                let id = event
+                    .get("toolCallId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let is_err = event
+                    .get("isError")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let duration_ms = event.get("durationMs").and_then(|v| v.as_u64());
+                if let Some(&(m_idx, tc_idx)) = self.tool_lookup.get(id)
+                    && let Some(msg) = self.messages.get_mut(m_idx)
+                    && let Some(tc) = msg.tool_calls.get_mut(tc_idx)
+                {
+                    let now_ms = Utc::now().timestamp_millis();
+                    msg.tools_end_ms = Some(now_ms);
+                    msg.end_timestamp_ms = Some(now_ms);
+                    tc.is_running = false;
+                    tc.is_error = is_err;
+                    tc.duration_ms = duration_ms;
+                    if let Some(res) = event.get("result") {
+                        tc.output = extract_content_text(res.get("content"));
+                    }
+                    return true;
+                }
+                false
+            }
+            "queue_update" => {
+                self.steering_queue = event
+                    .get("steering")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|i| i.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.follow_up_queue = event
+                    .get("followUp")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|i| i.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                true
+            }
+            "session_info_changed" => {
+                self.state.session_name = event
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                true
+            }
+            "thinking_level_changed" => {
+                if let Some(lvl) = event.get("level").and_then(|v| v.as_str()) {
+                    self.state.thinking_level = lvl.to_string();
+                    self.telemetry.thinking_level = Some(lvl.to_string());
+                }
+                true
+            }
+            "compaction_start" => {
+                self.is_compacting = true;
+                true
+            }
+            "compaction_end" => {
+                self.is_compacting = false;
+                if let Some(res) = event.get("result") {
+                    let summary = res.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let before = res
+                        .get("tokensBefore")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    self.messages.push(ChatMessageState {
+                        id: format!("compact-{}", self.messages.len()),
+                        role: "compaction".to_string(),
+                        text: summary.to_string(),
+                        thinking: String::new(),
+                        thinking_summary: String::new(),
+                        thinking_redacted: false,
+                        has_thinking_block: false,
+                        thinking_expanded: false,
+                        tool_calls: Vec::new(),
+                        model_label: "Context compacted".to_string(),
+                        tokens_label: String::new(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        timestamp_ms: Some(Utc::now().timestamp_millis()),
+                        end_timestamp_ms: None,
+                        tools_start_ms: None,
+                        tools_end_ms: None,
+                        duration_ms: None,
+                        is_streaming: false,
+                        is_error: false,
+                        error_message: String::new(),
+                        meta_line: format!("{before} tokens summarized"),
+                        image_count: 0,
+                        entry_id: None,
+                    });
+                }
+                true
+            }
+            "auto_retry_start" => {
+                let attempt = event.get("attempt").and_then(|v| v.as_u64()).unwrap_or(1);
+                let max = event.get("maxAttempts").and_then(|v| v.as_u64()).unwrap_or(3);
+                let err = event
+                    .get("errorMessage")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                self.retry_note = Some(format!("Retrying ({attempt}/{max}): {err}"));
+                true
+            }
+            "auto_retry_end" => {
+                self.retry_note = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn rebuild_streaming_message(&mut self, msg_idx: usize) {
+        let mut text = String::new();
+        let mut thinking = String::new();
+        let mut tool_calls = Vec::new();
+        for block in self.streaming_blocks.values() {
+            match block.kind.as_str() {
+                "text" => {
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(&block.text);
+                }
+                "thinking" => {
+                    if !thinking.is_empty() {
+                        thinking.push('\n');
+                    }
+                    thinking.push_str(&block.text);
+                }
+                "toolCall" => {
+                    tool_calls.push(ToolCallState {
+                        id: block.tool_id.clone(),
+                        name: block.tool_name.clone(),
+                        args_json: block.tool_args_partial.clone(),
+                        args_summary: block.tool_args_partial.chars().take(60).collect(),
+                        output: String::new(),
+                        is_error: false,
+                        is_running: true,
+                        duration_ms: None,
+                        expanded: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if let Some(msg) = self.messages.get_mut(msg_idx) {
+            msg.text = text;
+            msg.thinking = thinking;
+            msg.tool_calls = tool_calls;
+            msg.is_streaming = true;
+        }
+    }
+}
+
+fn extract_content_text(content: Option<&Value>) -> String {
+    let Some(c) = content else {
+        return String::new();
+    };
+    if let Some(s) = c.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = c.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                parts.push(t.to_string());
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+fn extract_user_content(content: Option<&Value>) -> (String, usize) {
+    let Some(c) = content else {
+        return (String::new(), 0);
+    };
+    if let Some(s) = c.as_str() {
+        return (s.to_string(), 0);
+    }
+    if let Some(arr) = c.as_array() {
+        let mut parts = Vec::new();
+        let mut imgs = 0;
+        for item in arr {
+            match item.get("type").and_then(|v| v.as_str()) {
+                Some("text") => {
+                    if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                        parts.push(t.to_string());
+                    }
+                }
+                Some("image") => imgs += 1,
+                _ => {}
+            }
+        }
+        return (parts.join("\n"), imgs);
+    }
+    (String::new(), 0)
+}
+
+fn summarize_tool_args(name: &str, args: Option<&Value>) -> String {
+    let Some(obj) = args.and_then(|v| v.as_object()) else {
+        return String::new();
+    };
+    for key in ["path", "file_path", "command", "query", "pattern", "url"] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            let one_line = s.lines().next().unwrap_or(s);
+            let truncated: String = one_line.chars().take(72).collect();
+            return if one_line.chars().count() > 72 {
+                format!("{truncated}…")
+            } else {
+                truncated
+            };
+        }
+    }
+    if name == "edit"
+        && let Some(p) = obj.get("Path").and_then(|v| v.as_str())
+    {
+        return p.to_string();
+    }
+    String::new()
+}
+
+fn parse_assistant_message(
+    msg: &Value,
+    id: String,
+    pending_results: &HashMap<String, (String, bool, Option<u64>, Option<i64>)>,
+) -> ChatMessageState {
+    let mut text = String::new();
+    let mut thinking = String::new();
+    let mut thinking_summary = String::new();
+    let mut thinking_redacted = false;
+    let mut has_thinking_block = false;
+    let mut tool_calls = Vec::new();
+    let mut tools_start_ms: Option<i64> = None;
+    let mut tools_end_ms: Option<i64> = None;
+
+    if let Some(arr) = msg.get("content").and_then(|v| v.as_array()) {
+        for block in arr {
+            let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match btype {
+                "text" => {
+                    if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(t);
+                    }
+                }
+                "thinking" => {
+                    has_thinking_block = true;
+                    if block.get("redacted").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        thinking_redacted = true;
+                    }
+                    if let Some(s) = block
+                        .get("thinkingSummary")
+                        .or_else(|| block.get("summary"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        if !thinking_summary.is_empty() {
+                            thinking_summary.push(' ');
+                        }
+                        thinking_summary.push_str(s.trim());
+                    }
+                    if let Some(t) = block.get("thinking").and_then(|v| v.as_str())
+                        && !t.is_empty()
+                    {
+                        if !thinking.is_empty() {
+                            thinking.push('\n');
+                        }
+                        thinking.push_str(t);
+                    }
+                }
+                "toolCall" => {
+                    let tc_id = block
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let name = block
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let args = block.get("arguments");
+                    let args_json = args
+                        .and_then(|a| serde_json::to_string_pretty(a).ok())
+                        .unwrap_or_default();
+                    let args_summary = summarize_tool_args(&name, args);
+                    let (output, is_error, duration_ms, res_ts) = pending_results
+                        .get(&tc_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(rt) = res_ts {
+                        tools_end_ms = Some(tools_end_ms.map_or(rt, |prev| prev.max(rt)));
+                        if let Some(d) = duration_ms {
+                            let st_est = rt.saturating_sub(d as i64);
+                            tools_start_ms = Some(tools_start_ms.map_or(st_est, |prev| prev.min(st_est)));
+                        } else {
+                            tools_start_ms = Some(tools_start_ms.map_or(rt, |prev| prev.min(rt)));
+                        }
+                    }
+                    tool_calls.push(ToolCallState {
+                        id: tc_id,
+                        name,
+                        args_json,
+                        args_summary,
+                        output,
+                        is_error,
+                        is_running: false,
+                        duration_ms,
+                        expanded: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let model = msg
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let stop_reason = msg.get("stopReason").and_then(|v| v.as_str()).unwrap_or("");
+    let is_error = stop_reason == "error" || stop_reason == "aborted";
+    let error_message = msg
+        .get("errorMessage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let usage = msg.get("usage");
+    let input_tokens = usage
+        .and_then(|u| u.get("input"))
+        .and_then(|t| t.as_u64())
+        .unwrap_or(0);
+    let output_tokens = usage
+        .and_then(|u| u.get("output"))
+        .and_then(|t| t.as_u64())
+        .unwrap_or(0);
+    let total_tokens = usage
+        .and_then(|u| u.get("totalTokens"))
+        .and_then(|t| t.as_u64())
+        .unwrap_or(0);
+    let tokens_label = if total_tokens > 0 {
+        format!("{} tok", crate::status_bar::format_compact_tokens(total_tokens))
+    } else {
+        String::new()
+    };
+    let timestamp_ms = msg.get("timestamp").and_then(|v| v.as_i64()).filter(|t| *t > 0);
+
+    ChatMessageState {
+        id,
+        role: "assistant".to_string(),
+        text,
+        thinking,
+        thinking_summary,
+        thinking_redacted,
+        has_thinking_block,
+        thinking_expanded: false,
+        tool_calls,
+        model_label: model,
+        tokens_label,
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        timestamp_ms,
+        end_timestamp_ms: None,
+        tools_start_ms,
+        tools_end_ms,
+        duration_ms: None,
+        is_streaming: false,
+        is_error,
+        error_message,
+        meta_line: if is_error && !stop_reason.is_empty() {
+            stop_reason.to_string()
+        } else {
+            String::new()
+        },
+        image_count: 0,
+        entry_id: None,
+    }
+}
+
+pub fn format_duration_short(ms: u64) -> String {
+    if ms >= 60_000 {
+        let mins = ms / 60_000;
+        let secs = (ms % 60_000) / 1000;
+        if secs > 0 {
+            format!("{mins}m {secs}s")
+        } else {
+            format!("{mins}m")
+        }
+    } else if ms >= 1000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+pub fn format_duration_human(ms: u64) -> String {
+    if ms < 1000 {
+        "<1s".to_string()
+    } else if ms < 60_000 {
+        let secs = (ms + 500) / 1000;
+        format!("{secs}s")
+    } else if ms < 3_600_000 {
+        let mins = ms / 60_000;
+        let secs = (ms % 60_000) / 1000;
+        if secs > 0 {
+            format!("{mins}m {secs}s")
+        } else {
+            format!("{mins}m")
+        }
+    } else {
+        let hours = ms / 3_600_000;
+        let mins = (ms % 3_600_000) / 60_000;
+        format!("{hours}h {mins}m")
+    }
+}
+
+pub fn format_turn_time(ts_ms: i64, now_ms: i64) -> String {
+    let diff_secs = ((now_ms - ts_ms) / 1000).max(0);
+    if diff_secs < 60 {
+        "just now".to_string()
+    } else if diff_secs < 3600 {
+        format!("{}m ago", diff_secs / 60)
+    } else if diff_secs < 86_400 {
+        format!("{}h ago", diff_secs / 3600)
+    } else if diff_secs < 7 * 86_400 {
+        format!("{}d ago", diff_secs / 86_400)
+    } else {
+        let Some(dt) = Local.timestamp_millis_opt(ts_ms).single() else {
+            return String::new();
+        };
+        let same_year = Local
+            .timestamp_millis_opt(now_ms)
+            .single()
+            .is_some_and(|now_dt| now_dt.format("%Y").to_string() == dt.format("%Y").to_string());
+        if same_year {
+            dt.format("%m-%d %H:%M").to_string()
+        } else {
+            dt.format("%Y-%m-%d %H:%M").to_string()
+        }
+    }
+}
+
+pub fn format_clock_time(ts_ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ts_ms)
+        .single()
+        .map(|dt| dt.format("%H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// Exact 3-tier fallback for thinking header preview:
+/// 1) thinking summary -> 2) first line of raw thinking (expandable) -> 3) "Thinking…" / "Thought"
+pub fn format_thinking_preview(msg: &ChatMessageState) -> (String, bool) {
+    let summary = msg.thinking_summary.trim();
+    if !summary.is_empty() {
+        return (summary.to_string(), !msg.thinking.trim().is_empty());
+    }
+    let raw = msg.thinking.trim();
+    if !raw.is_empty() {
+        let first_line = raw
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(raw);
+        let truncated: String = first_line.chars().take(96).collect();
+        let preview = if first_line.chars().count() > 96 {
+            format!("{truncated}…")
+        } else {
+            truncated
+        };
+        return (preview, true);
+    }
+    if msg.is_streaming && msg.has_thinking_block {
+        return ("Thinking…".to_string(), false);
+    }
+    if msg.thinking_redacted || msg.has_thinking_block {
+        return ("Thought".to_string(), false);
+    }
+    (String::new(), false)
+}
+
+pub fn summarize_tool_calls(tools: &[ToolCallState]) -> String {
+    if tools.is_empty() {
+        return String::new();
+    }
+    let mut cmds = 0usize;
+    let mut reads = 0usize;
+    let mut edits = 0usize;
+    let mut searches = 0usize;
+    let mut other = 0usize;
+    for tc in tools {
+        match tc.name.as_str() {
+            "bash" | "powershell" => cmds += 1,
+            "read" | "ls" => reads += 1,
+            "edit" | "write" => edits += 1,
+            "grep" | "find" => searches += 1,
+            _ => other += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if cmds > 0 {
+        parts.push(if cmds == 1 { "ran 1 command".into() } else { format!("ran {cmds} commands") });
+    }
+    if reads > 0 {
+        parts.push(if reads == 1 { "read 1 file".into() } else { format!("read {reads} files") });
+    }
+    if edits > 0 {
+        parts.push(if edits == 1 { "edited 1 file".into() } else { format!("edited {edits} files") });
+    }
+    if searches > 0 {
+        parts.push(if searches == 1 { "1 search".into() } else { format!("{searches} searches") });
+    }
+    if other > 0 {
+        parts.push(if other == 1 { "1 tool".into() } else { format!("{other} tools") });
+    }
+    let mut out = parts.join(", ");
+    if let Some(first) = out.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    out
+}
+
+pub fn format_step_stats(msg: &ChatMessageState) -> String {
+    let mut parts = Vec::new();
+    if !msg.model_label.is_empty() {
+        parts.push(msg.model_label.clone());
+    }
+    if let Some(ts) = msg.timestamp_ms {
+        let clock = format_clock_time(ts);
+        if !clock.is_empty() {
+            parts.push(clock);
+        }
+    }
+    if let Some(ms) = msg.duration_ms
+        && ms > 0
+    {
+        parts.push(format_duration_short(ms));
+    }
+    if msg.input_tokens > 0 || msg.output_tokens > 0 {
+        parts.push(format!(
+            "↑{} ↓{}",
+            crate::status_bar::format_compact_tokens(msg.input_tokens),
+            crate::status_bar::format_compact_tokens(msg.output_tokens)
+        ));
+    }
+    if msg.total_tokens > 0 {
+        parts.push(format!(
+            "{} tok",
+            crate::status_bar::format_compact_tokens(msg.total_tokens)
+        ));
+    }
+    parts.join(" · ")
+}
+
+#[derive(Debug, Clone)]
+pub struct EffortMapEntry {
+    pub level: String,
+    pub label: String,
+    pub mode: String, // "default" | "hidden" | "custom"
+    pub custom_value: String,
+}
+
+pub struct AppState {
+    pub active_page: ActivePage,
+    pub sidebar_search: String,
+    pub workspace_sort: String, // "recent" | "name" | "sessions"
+    pub model_picker_query: String,
+    pub model_popover_focused: Option<(String, String)>,
+    pub expanded_model_providers: HashSet<String>,
+    pub settings_model_picker_query: String,
+    pub settings_model_picker_target: String, // "global" | "project"
+    pub expanded_settings_model_providers: HashSet<String>,
+    pub models_catalog: BridgeModelsCatalog,
+    pub selected_catalog_provider: String,
+    pub editing_model_id: String,
+    pub editing_model_is_new: bool,
+    pub editing_effort_map: Vec<EffortMapEntry>,
+    pub editing_provider_had_literal_key: bool,
+    pub adding_custom_provider: bool,
+    pub provider_models_filter: String,
+    pub theme_mode: String, // "system" | "dark" | "light"
+    pub sessions_list: Vec<BridgeSessionSummary>,
+    pub branches: HashMap<String, String>,
+    pub extra_projects: Vec<String>,
+    pub collapsed_projects: HashMap<String, bool>,
+    pub active_session_key: Option<String>,
+    pub sessions: HashMap<String, SessionViewState>,
+    pub control_dialogs: Vec<ExtensionUiRequest>,
+    pub analytics: BridgeAnalyticsData,
+    pub analytics_range: String,
+    pub analytics_cwd: String,
+    pub analytics_cache: HashMap<(String, String), (std::time::Instant, BridgeAnalyticsData)>,
+    pub analytics_req_seq: u64,
+    pub analytics_loading: bool,
+    pub config: BridgeConfigData,
+    pub project_settings_cwd: String,
+    pub project_config: BridgeConfigData,
+    pub status_bar_config: StatusBarConfig,
+    pub settings_tab: i32,
+    pub active_worker_count: usize,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            active_page: ActivePage::Conversations,
+            sidebar_search: String::new(),
+            workspace_sort: "recent".to_string(),
+            model_picker_query: String::new(),
+            model_popover_focused: None,
+            expanded_model_providers: HashSet::new(),
+            settings_model_picker_query: String::new(),
+            settings_model_picker_target: "global".to_string(),
+            expanded_settings_model_providers: HashSet::new(),
+            models_catalog: BridgeModelsCatalog::default(),
+            selected_catalog_provider: String::new(),
+            editing_model_id: String::new(),
+            editing_model_is_new: false,
+            editing_effort_map: Vec::new(),
+            editing_provider_had_literal_key: false,
+            adding_custom_provider: false,
+            provider_models_filter: String::new(),
+            theme_mode: "system".to_string(),
+            sessions_list: Vec::new(),
+            branches: HashMap::new(),
+            extra_projects: Vec::new(),
+            collapsed_projects: HashMap::new(),
+            active_session_key: None,
+            sessions: HashMap::new(),
+            control_dialogs: Vec::new(),
+            analytics: BridgeAnalyticsData::default(),
+            analytics_range: "30d".to_string(),
+            analytics_cwd: String::new(),
+            analytics_cache: HashMap::new(),
+            analytics_req_seq: 0,
+            analytics_loading: false,
+            config: BridgeConfigData::default(),
+            project_settings_cwd: String::new(),
+            project_config: BridgeConfigData::default(),
+            status_bar_config: StatusBarConfig::default(),
+            settings_tab: 0,
+            active_worker_count: 0,
+        }
+    }
+}
+
+impl AppState {
+    pub fn active_session(&self) -> Option<&SessionViewState> {
+        self.active_session_key
+            .as_ref()
+            .and_then(|k| self.sessions.get(k))
+    }
+
+    pub fn active_session_mut(&mut self) -> Option<&mut SessionViewState> {
+        let key = self.active_session_key.clone()?;
+        self.sessions.get_mut(&key)
+    }
+
+    pub fn active_cwd(&self) -> Option<String> {
+        self.active_session().map(|s| s.cwd.clone()).filter(|s| !s.is_empty())
+    }
+
+    pub fn conversations_dir(&self) -> std::path::PathBuf {
+        let base = if !self.config.agent_dir.trim().is_empty() {
+            std::path::PathBuf::from(self.config.agent_dir.trim())
+        } else {
+            dirs::home_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join(".pi")
+                .join("agent")
+        };
+        base.join("pi-desktop-conversations")
+    }
+
+    pub fn is_conversations_cwd(&self, cwd: &str) -> bool {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let conv = self.conversations_dir();
+        let norm = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
+        if norm(trimmed) == norm(&conv.to_string_lossy()) {
+            return true;
+        }
+        if let (Ok(c1), Ok(c2)) = (
+            std::fs::canonicalize(trimmed),
+            std::fs::canonicalize(&conv),
+        ) {
+            return c1 == c2;
+        }
+        false
+    }
+
+    pub fn hide_thinking_block(&self) -> bool {
+        self.config
+            .global_settings
+            .get("hideThinkingBlock")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    pub fn sync_desktop_config(&mut self) {
+        if let Some(sb_val) = self.config.desktop.get("statusBar") {
+            self.status_bar_config = StatusBarConfig::from_json_value(sb_val);
+        } else {
+            self.status_bar_config = StatusBarConfig::default();
+        }
+        if let Some(theme) = self.config.desktop.get("theme").and_then(|v| v.as_str()) {
+            self.theme_mode = theme.to_string();
+        }
+        if let Some(sort) = self.config.desktop.get("workspaceSort").and_then(|v| v.as_str())
+            && matches!(sort, "recent" | "name" | "sessions")
+        {
+            self.workspace_sort = sort.to_string();
+        }
+    }
+}
