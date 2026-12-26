@@ -924,3 +924,6 @@ msgstr "显示窗口"
 
 msgid "Quit"
 msgstr "退出"
+
+msgid "Loading conversation…"
+msgstr "正在加载对话…"

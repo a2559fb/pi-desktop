@@ -76,6 +76,7 @@ pub enum UiCommand {
     NewChatInProject(String),
     ProjectAction(String, String),
     SelectSession(String),
+    ChatReady(i32),
     RequestRenameSession(String, String),
     DeleteSession(String),
 
@@ -352,6 +353,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_new_chat_in_project, cwd => UiCommand::NewChatInProject(cwd.to_string()));
     bind!(on_project_action, cwd, action => UiCommand::ProjectAction(cwd.to_string(), action.to_string()));
     bind!(on_select_session, k => UiCommand::SelectSession(k.to_string()));
+    bind!(on_chat_ready, seq => UiCommand::ChatReady(seq));
     bind!(on_request_rename_session, k, t_old => UiCommand::RequestRenameSession(k.to_string(), t_old.to_string()));
     bind!(on_delete_session, p => UiCommand::DeleteSession(p.to_string()));
 
@@ -1363,6 +1365,7 @@ async fn handle_ui_command(
             if added {
                 save_projects(ui, pool, state, toasts).await;
             }
+            cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
             let pool_c = pool.clone();
@@ -1457,6 +1460,7 @@ async fn handle_ui_command(
                 st.active_page = ActivePage::Conversations;
                 cwd
             };
+            cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
             let pool_c = pool.clone();
@@ -1514,6 +1518,7 @@ async fn handle_ui_command(
                 st.select_request_seq = st.select_request_seq.wrapping_add(1);
                 st.active_page = ActivePage::Conversations;
             }
+            cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
             let pool_c = pool.clone();
@@ -1773,6 +1778,21 @@ async fn handle_ui_command(
                 }
             };
 
+            let load_seq = if switching {
+                let mut st = state.lock().await;
+                st.chat_load_seq = st.chat_load_seq.wrapping_add(1);
+                if st.chat_load_seq == 0 {
+                    st.chat_load_seq = 1;
+                }
+                st.chat_loading = true;
+                let seq = st.chat_load_seq;
+                drop(st);
+                sync_chat_load_state(ui, state).await;
+                Some(seq)
+            } else {
+                None
+            };
+
             match plan {
                 SelectPlan::Immediate { cwd, session_path } => {
                     if switching {
@@ -1780,12 +1800,16 @@ async fn handle_ui_command(
                     }
                     sync_all(ui, state).await;
                     sync_composer_from_active(ui, state).await;
-                    let ui_s0 = ui.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(u) = ui_s0.upgrade() {
-                            u.invoke_scroll_chat_to_bottom();
-                        }
-                    });
+                    if let Some(seq) = load_seq {
+                        reveal_chat_content(ui, seq).await;
+                    } else {
+                        let ui_s0 = ui.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_s0.upgrade() {
+                                u.invoke_scroll_chat_to_bottom();
+                            }
+                        });
+                    }
                     let pool_c = pool.clone();
                     let state_c = state.clone();
                     let ui_c = ui.clone();
@@ -1849,6 +1873,7 @@ async fn handle_ui_command(
                     let toasts_c = toasts.clone();
                     let key_c = key.clone();
                     let prev = prev_key.clone();
+                    let load_seq_c = load_seq;
                     tokio::spawn(async move {
                         let sp = Some(PathBuf::from(&session_path));
                         match pool_c
@@ -1934,12 +1959,16 @@ async fn handle_ui_command(
                                         if committed {
                                             sync_all(&ui_c, &state_c).await;
                                             sync_composer_from_active(&ui_c, &state_c).await;
-                                            let ui_s = ui_c.clone();
-                                            let _ = slint::invoke_from_event_loop(move || {
-                                                if let Some(u) = ui_s.upgrade() {
-                                                    u.invoke_scroll_chat_to_bottom();
-                                                }
-                                            });
+                                            if let Some(seq) = load_seq_c {
+                                                reveal_chat_content(&ui_c, seq).await;
+                                            } else {
+                                                let ui_s = ui_c.clone();
+                                                let _ = slint::invoke_from_event_loop(move || {
+                                                    if let Some(u) = ui_s.upgrade() {
+                                                        u.invoke_scroll_chat_to_bottom();
+                                                    }
+                                                });
+                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -1951,6 +1980,9 @@ async fn handle_ui_command(
                                             "error",
                                         )
                                         .await;
+                                        if let Some(seq) = load_seq_c {
+                                            clear_chat_loading_with_seq(&ui_c, &state_c, seq).await;
+                                        }
                                     }
                                 }
                             }
@@ -1963,11 +1995,17 @@ async fn handle_ui_command(
                                     "error",
                                 )
                                 .await;
+                                if let Some(seq) = load_seq_c {
+                                    clear_chat_loading_with_seq(&ui_c, &state_c, seq).await;
+                                }
                             }
                         }
                     });
                 }
             }
+        }
+        UiCommand::ChatReady(seq) => {
+            clear_chat_loading_with_seq(ui, state, seq).await;
         }
         UiCommand::RequestRenameSession(key, current_title) => {
             *input_mode.lock().await = Some(InputModalMode::RenameSession { session_key: key });
@@ -1993,14 +2031,29 @@ async fn handle_ui_command(
                 pool_c.remove_worker(&path).await;
                 match pool_c.delete_session(&path).await {
                     Ok(()) => {
-                        {
+                        let active_deleted = {
                             let mut st = state_c.lock().await;
                             st.sessions.remove(&path);
                             st.sessions_list.retain(|s| s.path != path);
                             if st.active_session_key.as_deref() == Some(&path) {
                                 st.active_session_key =
                                     st.sessions_list.first().map(|s| s.path.clone());
+                                st.chat_loading = false;
+                                st.chat_load_seq = st.chat_load_seq.wrapping_add(1);
+                                true
+                            } else {
+                                false
                             }
+                        };
+                        if active_deleted {
+                            let _ = slint::invoke_from_event_loop({
+                                let ui = ui_c.clone();
+                                move || {
+                                    if let Some(u) = ui.upgrade() {
+                                        u.set_chat_loading(false);
+                                    }
+                                }
+                            });
                         }
                         sync_all(&ui_c, &state_c).await;
                         push_toast(&ui_c, &toasts_c, "Session deleted", "info").await;
@@ -9270,6 +9323,80 @@ async fn maybe_rekey_ephemeral(
         st.active_session_key = Some(real_path.clone());
     }
     real_path
+}
+
+async fn sync_chat_load_state(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let (loading, seq) = {
+        let st = state.lock().await;
+        (st.chat_loading, st.chat_load_seq)
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_chat_loading(loading);
+                u.set_chat_load_seq(seq);
+            }
+        }
+    });
+}
+
+async fn clear_chat_loading_with_seq(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    seq: i32,
+) {
+    let cleared = {
+        let mut st = state.lock().await;
+        if st.chat_loading && st.chat_load_seq == seq {
+            st.chat_loading = false;
+            true
+        } else {
+            false
+        }
+    };
+    if cleared {
+        let _ = slint::invoke_from_event_loop({
+            let ui = ui.clone();
+            move || {
+                if let Some(u) = ui.upgrade() {
+                    u.set_chat_loading(false);
+                }
+            }
+        });
+    }
+}
+
+async fn cancel_chat_loading(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let was_loading = {
+        let mut st = state.lock().await;
+        let was = st.chat_loading;
+        st.chat_loading = false;
+        st.chat_load_seq = st.chat_load_seq.wrapping_add(1);
+        was
+    };
+    if was_loading {
+        let _ = slint::invoke_from_event_loop({
+            let ui = ui.clone();
+            move || {
+                if let Some(u) = ui.upgrade() {
+                    u.set_chat_loading(false);
+                }
+            }
+        });
+    }
+}
+
+async fn reveal_chat_content(ui: &Weak<MainWindow>, seq: i32) {
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.invoke_scroll_chat_to_bottom();
+                u.set_chat_content_token(seq);
+            }
+        }
+    });
 }
 
 async fn sync_composer_from_active(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {

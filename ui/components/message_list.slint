@@ -808,6 +808,9 @@ export component MessageList inherits Rectangle {
     in property <bool> is-compacting: false;
     in property <string> retry-note: "";
     in property <bool> has-session: false;
+    in property <bool> loading: false;
+    in property <int> load-seq: 0;
+    in property <int> content-token: 0;
     in property <int> scroll-token: 0;
     in property <int> follow-token: 0;
     in property <bool> has-older-turns: false;
@@ -823,6 +826,7 @@ export component MessageList inherits Rectangle {
     callback open-tree-modal;
     callback quick-prompt(string);
     callback load-older-turns;
+    callback chat-ready(int);
 
     property <bool> at-bottom: true;
     private property <bool> user-scrolling: false;
@@ -831,6 +835,38 @@ export component MessageList inherits Rectangle {
     private property <length> saved-content-height: 0px;
     private property <length> saved-content-y: 0px;
     private property <int> preserve-ticks: 0;
+    private property <int> ready-countdown: 0;
+
+    changed load-seq => {
+        root.ready-countdown = 0;
+    }
+
+    changed loading => {
+        if (!root.loading) {
+            root.ready-countdown = 0;
+        }
+    }
+
+    changed content-token => {
+        if (root.loading) {
+            root.ready-countdown = 6;
+        }
+    }
+
+    ready-timer := Timer {
+        interval: 16ms;
+        running: root.loading && root.ready-countdown > 0;
+        triggered => {
+            if (root.pending-scroll-bottom == 0 && !root.pending-preserve-scroll && root.at-bottom) {
+                root.ready-countdown -= 1;
+                if (root.ready-countdown <= 0) {
+                    root.chat-ready(root.load-seq);
+                }
+            } else {
+                root.ready-countdown = 6;
+            }
+        }
+    }
 
     changed scroll-token => {
         root.pending-preserve-scroll = false;
@@ -1245,7 +1281,7 @@ export component MessageList inherits Rectangle {
     }
 
     // Floating Jump-to-Bottom Pill
-    if !root.at-bottom && turns.length > 0 : Rectangle {
+    if !root.loading && !root.at-bottom && turns.length > 0 : Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - 42px;
         width: 132px;
@@ -1270,6 +1306,30 @@ export component MessageList inherits Rectangle {
             changed pressed => { Interaction.pointer-down = self.pressed; }
             mouse-cursor: pointer;
             clicked => { root.scroll-to-bottom(); }
+        }
+    }
+
+    // Opaque loading overlay: shown until the conversation is fully laid out and scrolled to bottom
+    if root.loading : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg-canvas;
+
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+            Text {
+                text: @tr("Loading conversation…");
+                font-size: Theme.text-sm;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+            }
         }
     }
 }

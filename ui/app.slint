@@ -95,6 +95,9 @@ export component MainWindow inherits Window {
 
     // Active Chat Session State (Turn-grouped)
     in-out property <bool> has-session: false;
+    in-out property <bool> chat-loading: false;
+    in-out property <int> chat-load-seq: 0;
+    in-out property <int> chat-content-token: 0;
     in-out property <bool> can-switch-project: false;
     in-out property <bool> active-is-standalone: false;
     pure callback breadcrumb(string, int) -> string;
@@ -329,6 +332,7 @@ export component MainWindow inherits Window {
     callback pointer-down-changed(bool);
     callback send-prompt(string);
     callback abort-run;
+    callback chat-ready(int);
     callback clear-queue;
     callback open-model-picker;
     callback refresh-models;
@@ -579,6 +583,9 @@ export component MainWindow inherits Window {
                             is-compacting: root.is-compacting;
                             retry-note: root.retry-note;
                             has-session: root.has-session;
+                            loading: root.chat-loading;
+                            load-seq: root.chat-load-seq;
+                            content-token: root.chat-content-token;
                             scroll-token: root.scroll-token;
                             follow-token: root.follow-token;
                             has-older-turns: root.has-older-turns;
@@ -594,6 +601,7 @@ export component MainWindow inherits Window {
                             open-tree-modal => { root.open-tree-modal(); }
                             quick-prompt(p) => { root.quick-prompt(p); }
                             load-older-turns => { root.load-older-turns(); }
+                            chat-ready(seq) => { root.chat-ready(seq); }
                         }
 
                         Composer {

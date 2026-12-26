@@ -1399,6 +1399,16 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     )
     .expect("write light.ppm");
 
+    ui.set_chat_loading(true);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("loading.ppm"),
+    )
+    .expect("write loading.ppm");
+    ui.set_chat_loading(false);
+
     // Exercise both the growing editor and its capped, scrollable viewport.
     for (name, lines) in [("composer_grow.ppm", 5), ("composer_scroll.ppm", 18)] {
         ui.set_composer_text(
