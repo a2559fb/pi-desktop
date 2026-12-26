@@ -5516,8 +5516,9 @@ mod window_tests {
         assert!(!work.work_expanded);
         assert!(work.work_is_live);
         let turn = ui.get_turns().row_data(0).unwrap();
+        assert!(work.work_summary.contains("Working") || work.work_summary.contains("处理中"));
         let live_items = turn.live_items;
-        assert!(live_items.row_count() >= 2);
+        assert!(live_items.row_count() >= 1);
         let preparing = live_items
             .iter()
             .find(|i| i.kind == "preparing")
@@ -5526,8 +5527,7 @@ mod window_tests {
         assert!(
             preparing_text.contains("准备") || preparing_text.to_lowercase().contains("prepar")
         );
-        let status = live_items.iter().last().unwrap();
-        assert_eq!(status.kind, "status");
+        assert!(live_items.iter().all(|i| i.kind != "status"));
         let entry = work.work_entries.row_data(0).unwrap();
         assert!(!entry.expanded);
         let tc = entry.tool_calls.row_data(0).unwrap();
@@ -5564,6 +5564,48 @@ mod window_tests {
                 .unwrap()
                 .is_preparing
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_text_ends_activity_above_message() {
+        use super::*;
+        use slint::Model;
+        use slint::platform::software_renderer::*;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(crate::SoftwarePreviewPlatform { window })).unwrap();
+        let ui = crate::create_window().unwrap();
+        let mut st = AppState::default();
+        let mut sv = SessionViewState::new("test".into(), String::new(), None);
+        sv.apply_event(&json!({"type":"agent_start"}));
+        sv.apply_event(&json!({"type":"message_start","message":{"role":"assistant"}}));
+        sv.apply_event(&json!({"type":"message_update","assistantMessageEvent":{
+            "type":"thinking_start","contentIndex":0
+        }}));
+        sv.apply_event(&json!({"type":"message_update","assistantMessageEvent":{
+            "type":"thinking_delta","delta":"检查实现细节","contentIndex":0
+        }}));
+        sv.apply_event(&json!({"type":"message_update","assistantMessageEvent":{
+            "type":"text_start","contentIndex":1
+        }}));
+        sv.apply_event(&json!({"type":"message_update","assistantMessageEvent":{
+            "type":"text_delta","delta":"正在输出答复","contentIndex":1
+        }}));
+        if let Some(msg) = sv.messages.iter_mut().rev().find(|m| m.role == "assistant") {
+            msg.timestamp_ms = Some(Utc::now().timestamp_millis() - 1500);
+        }
+        st.active_session_key = Some("test".into());
+        st.sessions.insert("test".into(), sv);
+        let state = Arc::new(Mutex::new(st));
+        let weak = ui.as_weak();
+        (prepare_chat_update(&weak, &state, false).await)();
+        let turn = ui.get_turns().row_data(0).unwrap();
+        assert_eq!(turn.segments.row_count(), 2);
+        let work = turn.segments.row_data(0).unwrap();
+        assert_eq!(work.kind, "work");
+        assert!(!work.work_is_live);
+        assert!(work.work_summary.contains("Worked for") || work.work_summary.contains("用时"));
+        assert_eq!(turn.segments.row_data(1).unwrap().kind, "message");
+        assert_eq!(turn.live_items.row_count(), 0);
     }
 
     #[test]
@@ -7026,10 +7068,14 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                         }
                     })
                     .collect();
-                u.set_standalone_conversations(ModelRc::from(Rc::new(VecModel::from(
-                    ui_standalone,
-                ))));
-                u.set_projects(ModelRc::from(Rc::new(VecModel::from(ui_projects))));
+                if let Some(model) =
+                    update_vec_model_in_place(&u.get_standalone_conversations(), ui_standalone)
+                {
+                    u.set_standalone_conversations(model);
+                }
+                if let Some(model) = update_projects_model(&u.get_projects(), ui_projects) {
+                    u.set_projects(model);
+                }
                 u.set_active_workers(workers);
                 u.set_workspace_sort(SharedString::from(workspace_sort));
                 u.set_show_archived(show_archived);
@@ -7361,7 +7407,7 @@ async fn prepare_chat_update(
                 let dur_ms = wall_ms.max(w.tool_dur_sum_ms);
                 let has_tools = w.entries.iter().any(|e| !e.tools.is_empty());
                 let work_summary = if w.is_live {
-                    tr("Process", "过程").to_string()
+                    tr("Working…", "处理中…").to_string()
                 } else if dur_ms > 0 {
                     format!(
                         "{} {}",
@@ -7514,9 +7560,21 @@ async fn prepare_chat_update(
                         }
                     }
 
-                    // 2. Visible assistant prose always stays in main body (flushes preceding Work)
+                    // 2. Visible assistant prose always stays in main body (flushes preceding Work).
+                    // When the model starts streaming this message, the previous activity flow
+                    // enters its ended state ("用时 …") above the streaming message.
                     if !m.text.trim().is_empty() {
-                        flush_work(&mut pending, m.timestamp_ms, &mut segments);
+                        if running && m.is_streaming {
+                            if let Some(work) = &mut pending {
+                                work.is_live = false;
+                            }
+                        }
+                        let closing_ts = if running && m.is_streaming {
+                            Some(now_ms)
+                        } else {
+                            m.timestamp_ms
+                        };
+                        flush_work(&mut pending, closing_ts, &mut segments);
                         let blocks = build_blocks(&m.text);
                         segments.push(TurnSegmentItem {
                             id: SharedString::from(format!("msg-{}", m.id)),
@@ -7616,7 +7674,7 @@ async fn prepare_chat_update(
                                     (
                                         tr("Preparing tool call", "正在准备工具调用"),
                                         "preparing",
-                                        "preparing",
+                                        "muted",
                                     )
                                 } else if tc.is_running {
                                     (tr("Running tool", "正在执行工具"), "tool", "running")
@@ -7653,34 +7711,6 @@ async fn prepare_chat_update(
                             }
                         }
                     }
-                    if let Some(last) = tb.assistants.last()
-                        && last.is_streaming
-                        && !last.text.trim().is_empty()
-                    {
-                        let line = last
-                            .text
-                            .lines()
-                            .rev()
-                            .find(|l| !l.trim().is_empty())
-                            .unwrap_or("")
-                            .trim();
-                        let detail: String = line.chars().take(96).collect();
-                        live_items.push(LiveActivityItem {
-                            kind: SharedString::from("preparing"),
-                            text: slint::StyledText::from_plain_text(tr(
-                                "Generating output…",
-                                "正在生成输出…",
-                            )),
-                            detail: SharedString::from(detail),
-                            tone: SharedString::from("preparing"),
-                        });
-                    }
-                    live_items.push(LiveActivityItem {
-                        kind: SharedString::from("status"),
-                        text: slint::StyledText::from_plain_text(tr("Working…", "处理中…")),
-                        detail: SharedString::from(""),
-                        tone: SharedString::from("muted"),
-                    });
                     const MAX_LIVE_ITEMS: usize = 12;
                     if live_items.len() > MAX_LIVE_ITEMS {
                         live_items = live_items.split_off(live_items.len() - MAX_LIVE_ITEMS);
@@ -7690,7 +7720,11 @@ async fn prepare_chat_update(
                     work.is_live = true;
                 }
                 flush_work(&mut pending, None, &mut segments);
-                if running && !segments.iter().any(|s| s.work_is_live) && !live_items.is_empty() {
+                let streaming_visible_text = tb
+                    .assistants
+                    .last()
+                    .is_some_and(|m| m.is_streaming && !m.text.trim().is_empty());
+                if running && !streaming_visible_text && !segments.iter().any(|s| s.work_is_live) {
                     let live_id = format!("work-live-{}", tb.id);
                     let live_expanded = snap
                         .expanded_work_segments
@@ -7700,7 +7734,7 @@ async fn prepare_chat_update(
                     segments.push(TurnSegmentItem {
                         id: SharedString::from(live_id),
                         kind: SharedString::from("work"),
-                        work_summary: SharedString::from(tr("Process", "过程")),
+                        work_summary: SharedString::from(tr("Working…", "处理中…")),
                         work_expanded: live_expanded,
                         work_is_live: true,
                         work_entries: ModelRc::default(),
@@ -7917,14 +7951,22 @@ fn update_vec_model_in_place<T: Clone + PartialEq + 'static>(
     items: Vec<T>,
 ) -> Option<ModelRc<T>> {
     if let Some(vm) = current.as_any().downcast_ref::<VecModel<T>>() {
-        if vm.row_count() == items.len() {
-            for (i, item) in items.into_iter().enumerate() {
-                if vm.row_data(i).as_ref() != Some(&item) {
-                    vm.set_row_data(i, item);
-                }
+        let old_count = vm.row_count();
+        let common = old_count.min(items.len());
+        for i in 0..common {
+            if vm.row_data(i).as_ref() != Some(&items[i]) {
+                vm.set_row_data(i, items[i].clone());
             }
-        } else {
-            vm.set_vec(items);
+        }
+        if items.len() > old_count {
+            for item in items.into_iter().skip(old_count) {
+                vm.push(item);
+            }
+        } else if items.len() < old_count {
+            while vm.row_count() > items.len() {
+                let last = vm.row_count() - 1;
+                vm.remove(last);
+            }
         }
         None
     } else {
@@ -7932,20 +7974,94 @@ fn update_vec_model_in_place<T: Clone + PartialEq + 'static>(
     }
 }
 
-fn merge_turn_segments(old: &ChatTurnItem, new: &mut ChatTurnItem) {
+fn update_projects_model(
+    current: &ModelRc<ProjectGroupItem>,
+    mut items: Vec<ProjectGroupItem>,
+) -> Option<ModelRc<ProjectGroupItem>> {
+    if let Some(vm) = current
+        .as_any()
+        .downcast_ref::<VecModel<ProjectGroupItem>>()
+    {
+        let old_count = vm.row_count();
+        let common = old_count.min(items.len());
+        for i in 0..common {
+            let Some(old) = vm.row_data(i) else {
+                continue;
+            };
+            if old.cwd != items[i].cwd {
+                continue;
+            }
+            let new_folders: Vec<SharedString> = (0..items[i].folders.row_count())
+                .filter_map(|j| items[i].folders.row_data(j))
+                .collect();
+            if let Some(model) = update_vec_model_in_place(&old.folders, new_folders) {
+                items[i].folders = model;
+            } else {
+                items[i].folders = old.folders.clone();
+            }
+            let new_sessions: Vec<SessionListItem> = (0..items[i].sessions.row_count())
+                .filter_map(|j| items[i].sessions.row_data(j))
+                .collect();
+            if let Some(model) = update_vec_model_in_place(&old.sessions, new_sessions) {
+                items[i].sessions = model;
+            } else {
+                items[i].sessions = old.sessions.clone();
+            }
+        }
+        update_vec_model_in_place(current, items)
+    } else {
+        Some(ModelRc::from(Rc::new(VecModel::from(items))))
+    }
+}
+
+fn merge_work_entry_content(old_entry: &WorkEntryItem, new_entry: &mut WorkEntryItem) {
+    let new_tcs: Vec<ToolCallViewItem> = (0..new_entry.tool_calls.row_count())
+        .filter_map(|j| new_entry.tool_calls.row_data(j))
+        .collect();
+    if let Some(model) = update_vec_model_in_place(&old_entry.tool_calls, new_tcs) {
+        new_entry.tool_calls = model;
+    } else {
+        new_entry.tool_calls = old_entry.tool_calls.clone();
+    }
+    let new_blocks: Vec<MarkdownBlockItem> = (0..new_entry.thinking_blocks.row_count())
+        .filter_map(|j| new_entry.thinking_blocks.row_data(j))
+        .collect();
+    if let Some(model) = update_vec_model_in_place(&old_entry.thinking_blocks, new_blocks) {
+        new_entry.thinking_blocks = model;
+    } else {
+        new_entry.thinking_blocks = old_entry.thinking_blocks.clone();
+    }
+}
+
+fn merge_segment_row(
+    old_vm: &VecModel<TurnSegmentItem>,
+    new_vm: &VecModel<TurnSegmentItem>,
+    index: usize,
+) {
+    let (Some(old_seg), Some(mut new_seg)) = (old_vm.row_data(index), new_vm.row_data(index))
+    else {
+        return;
+    };
+    let nested_reused = merge_segment_models(&old_seg, &mut new_seg);
+    if old_seg.revision != new_seg.revision || !nested_reused {
+        old_vm.set_row_data(index, new_seg);
+    }
+}
+
+fn merge_turn_segments(old: &ChatTurnItem, new: &mut ChatTurnItem) -> bool {
     let Some(old_vm) = old
         .segments
         .as_any()
         .downcast_ref::<VecModel<TurnSegmentItem>>()
     else {
-        return;
+        return false;
     };
     let Some(new_vm) = new
         .segments
         .as_any()
         .downcast_ref::<VecModel<TurnSegmentItem>>()
     else {
-        return;
+        return false;
     };
     let old_count = old_vm.row_count();
     let new_count = new_vm.row_count();
@@ -7956,43 +8072,27 @@ fn merge_turn_segments(old: &ChatTurnItem, new: &mut ChatTurnItem) {
         .filter_map(|i| new_vm.row_data(i).map(|s| s.id))
         .collect();
     if old_ids.len() != old_count || new_ids.len() != new_count {
-        return;
+        return false;
     }
     if old_count == new_count && old_ids == new_ids {
         for i in 0..new_count {
-            let Some(old_seg) = old_vm.row_data(i) else {
-                continue;
-            };
-            let Some(mut new_seg) = new_vm.row_data(i) else {
-                continue;
-            };
-            if old_seg.revision == new_seg.revision {
-                continue;
-            }
-            merge_segment_models(&old_seg, &mut new_seg);
-            old_vm.set_row_data(i, new_seg);
+            merge_segment_row(old_vm, new_vm, i);
         }
         new.segments = old.segments.clone();
+        true
     } else if new_count > old_count && old_ids[..] == new_ids[..old_count] {
+        for i in 0..old_count {
+            merge_segment_row(old_vm, new_vm, i);
+        }
         for i in old_count..new_count {
             if let Some(seg) = new_vm.row_data(i) {
                 old_vm.push(seg);
             }
         }
         new.segments = old.segments.clone();
-    }
-    // Reuse the live activity model in place to keep its viewport stable.
-    let new_live: Vec<LiveActivityItem> = (0..new.live_items.row_count())
-        .filter_map(|i| new.live_items.row_data(i))
-        .collect();
-    if old
-        .live_items
-        .as_any()
-        .downcast_ref::<VecModel<LiveActivityItem>>()
-        .is_some()
-    {
-        update_vec_model_in_place(&old.live_items, new_live);
-        new.live_items = old.live_items.clone();
+        true
+    } else {
+        false
     }
 }
 
@@ -8002,85 +8102,78 @@ fn hash_work_entry_value(e: &WorkEntryItem) -> u64 {
     h
 }
 
-fn merge_segment_models(old: &TurnSegmentItem, new: &mut TurnSegmentItem) {
-    if let (Some(old_vm), Some(new_vm)) = (
-        old.work_entries
+fn merge_segment_models(old: &TurnSegmentItem, new: &mut TurnSegmentItem) -> bool {
+    let mut reusable = true;
+    if let Some(old_vm) = old
+        .work_entries
+        .as_any()
+        .downcast_ref::<VecModel<WorkEntryItem>>()
+    {
+        if let Some(new_vm) = new
+            .work_entries
             .as_any()
-            .downcast_ref::<VecModel<WorkEntryItem>>(),
-        new.work_entries
-            .as_any()
-            .downcast_ref::<VecModel<WorkEntryItem>>(),
-    ) {
-        let old_count = old_vm.row_count();
-        let new_count = new_vm.row_count();
-        let old_ids: Vec<SharedString> = (0..old_count)
-            .filter_map(|i| old_vm.row_data(i).map(|e| e.id))
-            .collect();
-        let new_ids: Vec<SharedString> = (0..new_count)
-            .filter_map(|i| new_vm.row_data(i).map(|e| e.id))
-            .collect();
-        if old_ids.len() == old_count
-            && new_ids.len() == new_count
-            && old_count == new_count
-            && old_ids == new_ids
+            .downcast_ref::<VecModel<WorkEntryItem>>()
         {
-            for i in 0..new_count {
-                let Some(old_entry) = old_vm.row_data(i) else {
-                    continue;
-                };
-                let Some(mut new_entry) = new_vm.row_data(i) else {
-                    continue;
-                };
-                if hash_work_entry_value(&old_entry) == hash_work_entry_value(&new_entry) {
-                    continue;
+            let old_count = old_vm.row_count();
+            let new_count = new_vm.row_count();
+            let old_ids: Vec<SharedString> = (0..old_count)
+                .filter_map(|i| old_vm.row_data(i).map(|e| e.id))
+                .collect();
+            let new_ids: Vec<SharedString> = (0..new_count)
+                .filter_map(|i| new_vm.row_data(i).map(|e| e.id))
+                .collect();
+            if old_ids.len() == old_count
+                && new_ids.len() == new_count
+                && new_count >= old_count
+                && old_ids[..] == new_ids[..old_count]
+            {
+                for i in 0..old_count {
+                    let Some(old_entry) = old_vm.row_data(i) else {
+                        continue;
+                    };
+                    let Some(mut new_entry) = new_vm.row_data(i) else {
+                        continue;
+                    };
+                    if hash_work_entry_value(&old_entry) != hash_work_entry_value(&new_entry) {
+                        merge_work_entry_content(&old_entry, &mut new_entry);
+                        old_vm.set_row_data(i, new_entry);
+                    }
                 }
-                let new_tcs: Vec<ToolCallViewItem> = (0..new_entry.tool_calls.row_count())
-                    .filter_map(|j| new_entry.tool_calls.row_data(j))
-                    .collect();
-                if let Some(model) = update_vec_model_in_place(&old_entry.tool_calls, new_tcs) {
-                    new_entry.tool_calls = model;
-                } else {
-                    new_entry.tool_calls = old_entry.tool_calls.clone();
+                for i in old_count..new_count {
+                    if let Some(entry) = new_vm.row_data(i) {
+                        old_vm.push(entry);
+                    }
                 }
-                let new_blocks: Vec<MarkdownBlockItem> = (0..new_entry.thinking_blocks.row_count())
-                    .filter_map(|j| new_entry.thinking_blocks.row_data(j))
-                    .collect();
-                if let Some(model) =
-                    update_vec_model_in_place(&old_entry.thinking_blocks, new_blocks)
-                {
-                    new_entry.thinking_blocks = model;
-                } else {
-                    new_entry.thinking_blocks = old_entry.thinking_blocks.clone();
-                }
-                old_vm.set_row_data(i, new_entry);
+                new.work_entries = old.work_entries.clone();
+            } else {
+                let new_items: Vec<WorkEntryItem> =
+                    (0..new_count).filter_map(|i| new_vm.row_data(i)).collect();
+                update_vec_model_in_place(&old.work_entries, new_items);
+                new.work_entries = old.work_entries.clone();
             }
-            new.work_entries = old.work_entries.clone();
-        } else if new_count > old_count && old_ids[..] == new_ids[..old_count] {
-            for i in old_count..new_count {
-                if let Some(entry) = new_vm.row_data(i) {
-                    old_vm.push(entry);
-                }
-            }
-            new.work_entries = old.work_entries.clone();
-        }
-    }
-    if let (Some(_), Some(new_vm)) = (
-        old.blocks
-            .as_any()
-            .downcast_ref::<VecModel<MarkdownBlockItem>>(),
-        new.blocks
-            .as_any()
-            .downcast_ref::<VecModel<MarkdownBlockItem>>(),
-    ) {
-        let new_blocks: Vec<MarkdownBlockItem> = (0..new_vm.row_count())
-            .filter_map(|i| new_vm.row_data(i))
-            .collect();
-        if let Some(model) = update_vec_model_in_place(&old.blocks, new_blocks) {
-            new.blocks = model;
         } else {
-            new.blocks = old.blocks.clone();
+            update_vec_model_in_place(&old.work_entries, Vec::new());
+            new.work_entries = old.work_entries.clone();
         }
+    } else if new.work_entries.row_count() > 0 {
+        reusable = false;
     }
+    if old
+        .blocks
+        .as_any()
+        .downcast_ref::<VecModel<MarkdownBlockItem>>()
+        .is_some()
+    {
+        let new_count = new.blocks.row_count();
+        let new_blocks: Vec<MarkdownBlockItem> = (0..new_count)
+            .filter_map(|i| new.blocks.row_data(i))
+            .collect();
+        update_vec_model_in_place(&old.blocks, new_blocks);
+        new.blocks = old.blocks.clone();
+    } else if new.blocks.row_count() > 0 {
+        reusable = false;
+    }
+    reusable
 }
 
 fn apply_turns_model(ui: &MainWindow, mut turns: Vec<ChatTurnItem>) {
@@ -8104,23 +8197,25 @@ fn apply_turns_model(ui: &MainWindow, mut turns: Vec<ChatTurnItem>) {
             let Some(old_turn) = vm.row_data(i) else {
                 continue;
             };
-            let new_live: Vec<LiveActivityItem> = (0..turns[i].live_items.row_count())
-                .filter_map(|j| turns[i].live_items.row_data(j))
-                .collect();
+            let mut live_reusable = true;
             if old_turn
                 .live_items
                 .as_any()
                 .downcast_ref::<VecModel<LiveActivityItem>>()
                 .is_some()
             {
+                let new_live: Vec<LiveActivityItem> = (0..turns[i].live_items.row_count())
+                    .filter_map(|j| turns[i].live_items.row_data(j))
+                    .collect();
                 update_vec_model_in_place(&old_turn.live_items, new_live);
                 turns[i].live_items = old_turn.live_items.clone();
+            } else if turns[i].live_items.row_count() > 0 {
+                live_reusable = false;
             }
-            if old_turn.revision == turns[i].revision {
-                continue;
+            let segments_reused = merge_turn_segments(&old_turn, &mut turns[i]);
+            if old_turn.revision != turns[i].revision || !segments_reused || !live_reusable {
+                vm.set_row_data(i, turns[i].clone());
             }
-            merge_turn_segments(&old_turn, &mut turns[i]);
-            vm.set_row_data(i, turns[i].clone());
         }
     } else if new_count > old_count && old_ids[..] == new_ids[..old_count] {
         for turn in turns.into_iter().skip(old_count) {
@@ -8226,13 +8321,6 @@ fn hash_segment(s: &TurnSegmentItem) -> u64 {
     hash_str(&mut h, s.work_summary.as_str());
     hash_bool(&mut h, s.work_expanded);
     hash_bool(&mut h, s.work_is_live);
-    hash_u64(&mut h, s.work_entries.row_count() as u64);
-    for i in 0..s.work_entries.row_count() {
-        if let Some(e) = s.work_entries.row_data(i) {
-            hash_work_entry(&mut h, &e);
-        }
-    }
-    hash_markdown_blocks(&mut h, &s.blocks);
     hash_str(&mut h, s.error_message.as_str());
     h
 }
@@ -8252,13 +8340,6 @@ fn hash_turn(t: &ChatTurnItem) -> u64 {
     hash_str(&mut h, t.standalone_meta.as_str());
     hash_str(&mut h, t.standalone_text.as_str());
     hash_bool(&mut h, t.standalone_is_error);
-    hash_u64(&mut h, t.segments.row_count() as u64);
-    for i in 0..t.segments.row_count() {
-        if let Some(s) = t.segments.row_data(i) {
-            hash_str(&mut h, s.id.as_str());
-            hash_str(&mut h, s.revision.as_str());
-        }
-    }
     h
 }
 

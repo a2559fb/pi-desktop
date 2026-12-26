@@ -224,7 +224,10 @@ fn thinking_preview_three_tier_fallback_and_tool_summary() {
     t2.thinking = "\n  Checking existing integration test layout.\nSecond line.".into();
     assert_eq!(
         format_thinking_preview(&t2),
-        ("Checking existing integration test layout.".to_string(), true)
+        (
+            "Checking existing integration test layout.Second line.".to_string(),
+            true
+        )
     );
 
     // Tier 3a: streaming with thinking block and no content yet -> "Thinking…"

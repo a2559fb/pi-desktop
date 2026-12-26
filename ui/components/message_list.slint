@@ -13,6 +13,7 @@ import { ActionButton, IconButton, StatusDot, TagBadge } from "common.slint";
 component CodeCard inherits Rectangle {
     in property <string> lang;
     in property <string> code;
+    in property <bool> compact: false;
     callback copy-code(string);
 
     background: Theme.bg-code;
@@ -74,7 +75,7 @@ component CodeCard inherits Rectangle {
                     width: parent.width;
                     text: root.code;
                     font-family: Theme.font-mono;
-                    font-size: 12.5px * Theme.font-scale;
+                    font-size: root.compact ? 12px : 12.5px * Theme.font-scale;
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
@@ -114,7 +115,7 @@ component ToolCallRow inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    if tc.is-running || tc.is-preparing : StatusDot { size: 5px; dot-color: tc.is-preparing ? Theme.warning : Theme.text-secondary; }
+                    if tc.is-running || tc.is-preparing : StatusDot { size: 5px; dot-color: Theme.text-secondary; }
                     if !tc.is-running && !tc.is-preparing && !tc.is-error : Image {
                         width: 12px;
                         height: 12px;
@@ -250,6 +251,7 @@ component ToolCallRow inherits Rectangle {
 
 component MarkdownBlockView inherits VerticalLayout {
     in property <MarkdownBlockItem> blk;
+    in property <bool> compact: false;
     callback copy-code(string);
     callback link-clicked(string);
 
@@ -265,7 +267,9 @@ component MarkdownBlockView inherits VerticalLayout {
             min-width: 0px;
             text: blk.styled;
             default-color: Theme.text-primary;
-            default-font-size: blk.level == 1 ? Theme.text-xl : (blk.level == 2 ? Theme.text-lg : (blk.level == 3 ? Theme.text-md : Theme.text-base));
+            default-font-size: root.compact
+                ? (blk.level == 1 ? 13px : 12px)
+                : (blk.level == 1 ? Theme.text-xl : (blk.level == 2 ? Theme.text-lg : (blk.level == 3 ? Theme.text-md : Theme.text-base)));
             link-color: Theme.accent;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
@@ -280,7 +284,7 @@ component MarkdownBlockView inherits VerticalLayout {
             min-width: 0px;
             text: blk.styled;
             default-color: Theme.text-primary;
-            default-font-size: Theme.text-base;
+            default-font-size: root.compact ? 12px : Theme.text-base;
             link-color: Theme.accent;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
@@ -321,7 +325,7 @@ component MarkdownBlockView inherits VerticalLayout {
             if row.task-state == 0 : Text {
                 text: row.marker;
                 width: row.marker == "•" ? 10px : 18px;
-                font-size: Theme.text-base;
+                font-size: root.compact ? 12px : Theme.text-base;
                 color: Theme.text-secondary;
                 horizontal-alignment: right;
             }
@@ -330,7 +334,7 @@ component MarkdownBlockView inherits VerticalLayout {
                 min-width: 0px;
                 text: row.styled;
                 default-color: Theme.text-primary;
-                default-font-size: Theme.text-base;
+                default-font-size: root.compact ? 12px : Theme.text-base;
                 link-color: Theme.accent;
                 selectable: true;
                 link-clicked(url) => { root.link-clicked(url); }
@@ -342,7 +346,7 @@ component MarkdownBlockView inherits VerticalLayout {
         min-width: 0px;
         text: blk.styled;
         default-color: Theme.text-primary;
-        default-font-size: Theme.text-base;
+        default-font-size: root.compact ? 12px : Theme.text-base;
         link-color: Theme.accent;
         selectable: true;
         link-clicked(url) => { root.link-clicked(url); }
@@ -366,7 +370,7 @@ component MarkdownBlockView inherits VerticalLayout {
                     min-width: 0px;
                     text: blk.styled;
                     default-color: Theme.text-secondary;
-                    default-font-size: Theme.text-base;
+                    default-font-size: root.compact ? 12px : Theme.text-base;
                     link-color: Theme.accent;
                     selectable: true;
                     link-clicked(url) => { root.link-clicked(url); }
@@ -380,6 +384,7 @@ component MarkdownBlockView inherits VerticalLayout {
         padding-bottom: 3px;
         CodeCard {
             horizontal-stretch: 1;
+            compact: root.compact;
             lang: blk.lang;
             code: blk.code;
             copy-code(c) => { root.copy-code(c); }
@@ -423,7 +428,7 @@ component MarkdownBlockView inherits VerticalLayout {
                             y: 0;
                             width: parent.width;
                             text: cell;
-                            font-size: Theme.text-sm;
+                            font-size: root.compact ? 12px : Theme.text-sm;
                             font-weight: r.is-header ? 600 : 400;
                             color: r.is-header ? Theme.text-primary : Theme.text-secondary;
                             wrap: word-wrap;
@@ -457,7 +462,7 @@ component MarkdownBlockView inherits VerticalLayout {
                     width: parent.width;
                     text: blk.table-text;
                     font-family: Theme.font-mono;
-                    font-size: 12px * Theme.font-scale;
+                    font-size: root.compact ? 11.5px : 12px * Theme.font-scale;
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
@@ -577,13 +582,9 @@ component WorkSegmentView inherits VerticalLayout {
                         alignment: center;
                         StatusDot {
                             size: 4px;
-                            dot-color: item.kind == "preparing"
-                                ? Theme.warning
-                                : (item.kind == "status"
-                                    ? Theme.text-secondary
-                                    : (item.kind == "tool"
-                                        ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
-                                        : Theme.text-muted));
+                            dot-color: item.kind == "tool"
+                                ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
+                                : Theme.text-muted;
                         }
                     }
 
@@ -592,13 +593,9 @@ component WorkSegmentView inherits VerticalLayout {
                         default-font-size: 11.5px;
                         default-color: item.kind == "thinking"
                             ? Theme.text-muted
-                            : (item.kind == "preparing"
-                                ? Theme.warning
-                                : (item.kind == "status"
-                                    ? Theme.text-secondary
-                                    : (item.tone == "error"
-                                        ? Theme.error
-                                        : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary))));
+                            : (item.tone == "error"
+                                ? Theme.error
+                                : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary));
                         link-color: Theme.accent;
                         min-width: 0px;
                         max-lines: 1;
@@ -719,6 +716,7 @@ component WorkSegmentView inherits VerticalLayout {
                     spacing: 4px;
                     for block in entry.thinking-blocks : MarkdownBlockView {
                         blk: block;
+                        compact: true;
                         copy-code(t) => { root.copy-text(t); }
                         link-clicked(url) => { root.link-clicked(url); }
                     }
@@ -756,13 +754,9 @@ component WorkSegmentView inherits VerticalLayout {
                 alignment: center;
                 StatusDot {
                     size: 4px;
-                    dot-color: item.kind == "preparing"
-                        ? Theme.warning
-                        : (item.kind == "status"
-                            ? Theme.text-secondary
-                            : (item.kind == "tool"
-                                ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
-                                : Theme.text-muted));
+                    dot-color: item.kind == "tool"
+                        ? (item.tone == "error" ? Theme.error : (item.tone == "running" ? Theme.text-secondary : Theme.text-muted))
+                        : Theme.text-muted;
                 }
             }
 
@@ -771,13 +765,9 @@ component WorkSegmentView inherits VerticalLayout {
                 default-font-size: 11.5px;
                 default-color: item.kind == "thinking"
                     ? Theme.text-muted
-                    : (item.kind == "preparing"
-                        ? Theme.warning
-                        : (item.kind == "status"
-                            ? Theme.text-secondary
-                            : (item.tone == "error"
-                                ? Theme.error
-                                : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary))));
+                    : (item.tone == "error"
+                        ? Theme.error
+                        : (item.tone == "running" ? Theme.text-primary : Theme.text-secondary));
                 link-color: Theme.accent;
                 min-width: 0px;
                 max-lines: 1;

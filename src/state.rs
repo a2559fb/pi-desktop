@@ -1272,13 +1272,14 @@ pub fn format_thinking_preview(msg: &ChatMessageState) -> (String, bool) {
     }
     let raw = msg.thinking.trim();
     if !raw.is_empty() {
-        let first_line = raw
-            .lines()
+        let compact: String = raw
+            .split(['\r', '\n', '\u{2028}', '\u{2029}'])
             .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or(raw);
-        let truncated: String = first_line.chars().take(96).collect();
-        let preview = if first_line.chars().count() > 96 {
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("");
+        let truncated: String = compact.chars().take(96).collect();
+        let preview = if compact.chars().count() > 96 {
             format!("{truncated}…")
         } else {
             truncated

@@ -1798,12 +1798,6 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
             detail: "cargo test --offline".into(),
             tone: "running".into(),
         },
-        LiveActivityItem {
-            kind: "status".into(),
-            text: slint::StyledText::from_plain_text("处理中…"),
-            detail: "".into(),
-            tone: "muted".into(),
-        },
     ];
     let live_turn = vec![ChatTurnItem {
         id: "turn-live".into(),
@@ -1836,7 +1830,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
             TurnSegmentItem {
                 id: "seg-live-work".into(),
                 kind: "work".into(),
-                work_summary: "过程".into(),
+                work_summary: "处理中…".into(),
                 work_expanded: false,
                 work_is_live: true,
                 work_entries: ModelRc::default(),
