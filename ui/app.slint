@@ -14,6 +14,7 @@ import {
     ExtensionDialogState,
     ModelOptionItem,
     EditorChange,
+    ProjectFolderItem,
     ProjectGroupItem,
     ProjectPickerOption,
     SessionListItem,
@@ -82,7 +83,6 @@ export component MainWindow inherits Window {
 
     // Window & Global State
     in-out property <string> window-title: "Pi";
-    in-out property <bool> window-maximized: false;
     in-out property <string> theme-mode <=> Theme.mode;
     in-out property <int> active-page: 0; // 0=Conversations, 1=Analytics, 2=Global Settings, 3=Project Settings
     in-out property <bool> sidebar-collapsed: false;
@@ -253,7 +253,9 @@ export component MainWindow inherits Window {
 
     // Dedicated Per-Project Settings State (active-page == 3)
     in-out property <string> project-settings-cwd: "";
+    in-out property <string> project-settings-root: "";
     in-out property <string> project-settings-name: "";
+    in-out property <[ProjectFolderItem]> project-settings-folders;
     in-out property <bool> project-settings-loading: false;
     in-out property <string> project-settings-trust: "ask";
     in-out property <[string]> project-settings-provider-options;
@@ -290,7 +292,7 @@ export component MainWindow inherits Window {
     in-out property <[ToastItem]> toasts;
 
     // Geometry helpers anchored directly above the bottom composer toolbar buttons
-    property <length> frame-inset: root.window-maximized ? 0px : 1px;
+    property <length> frame-inset: root.maximized ? 0px : 1px;
     property <length> pane-x: root.frame-inset + (root.sidebar-collapsed ? 52px : 260px);
     property <length> pane-w: Math.max(0px, root.width - root.pane-x - root.frame-inset);
     property <length> composer-left-x: root.pane-x + Math.max(28px, (root.pane-w - 780px) / 2);
@@ -409,6 +411,9 @@ export component MainWindow inherits Window {
     callback project-settings-add-ext-path(string);
     callback project-settings-remove-ext-path(string);
     callback project-settings-save-mcp-json(string);
+    callback project-settings-add-folder;
+    callback project-settings-remove-folder(string);
+    callback project-settings-delete-project;
 
     // Callbacks — Modals & Toasts
     callback ext-dialog-value(string);
@@ -457,7 +462,7 @@ export component MainWindow inherits Window {
                 session-title: root.breadcrumb(root.session-title, 32);
                 is-streaming: root.is-streaming;
                 can-switch-project: root.can-switch-project;
-                window-maximized: root.window-maximized;
+                window-maximized: root.maximized;
 
                 toggle-sidebar => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                 toggle-search => {
@@ -783,6 +788,8 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                         project-name: root.project-settings-name;
                         project-cwd: root.project-settings-cwd;
+                        project-root: root.project-settings-root;
+                        project-folders: root.project-settings-folders;
                         is-loading: root.project-settings-loading;
                         trust-decision <=> root.project-settings-trust;
                         default-model-display: root.project-settings-model-display;
@@ -824,6 +831,9 @@ export component MainWindow inherits Window {
                         add-ext-path(p) => { root.project-settings-add-ext-path(p); }
                         remove-ext-path(p) => { root.project-settings-remove-ext-path(p); }
                         save-mcp-json(j) => { root.project-settings-save-mcp-json(j); }
+                        add-folder => { root.project-settings-add-folder(); }
+                        remove-folder(p) => { root.project-settings-remove-folder(p); }
+                        delete-project => { root.project-settings-delete-project(); }
                         reload-runtime => { root.settings-reload-runtime(); }
                     }
                 }
@@ -991,5 +1001,33 @@ export component MainWindow inherits Window {
         y: 0;
         width: parent.width;
         height: parent.height;
+    }
+}
+
+export component AppTray inherits SystemTrayIcon {
+    icon: @image-url("../assets/icons/pi-logo.svg");
+    tooltip: "Pi Desktop";
+    title: "Pi Desktop";
+
+    callback show-window;
+    callback new-conversation;
+    callback quit;
+
+    clicked => { root.show-window(); }
+
+    Menu {
+        MenuItem {
+            title: @tr("Show Window");
+            activated => { root.show-window(); }
+        }
+        MenuItem {
+            title: @tr("New Conversation");
+            activated => { root.new-conversation(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: @tr("Quit");
+            activated => { root.quit(); }
+        }
     }
 }

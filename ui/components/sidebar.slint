@@ -86,6 +86,26 @@ component SessionRow inherits Rectangle {
             }
         }
     }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("Open");
+                activated => { root.select-session(sess.key); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: @tr("Rename");
+                enabled: !sess.is-ephemeral;
+                activated => { root.rename-session(sess.key, sess.title); }
+            }
+            MenuItem {
+                title: @tr("Delete");
+                enabled: !sess.is-ephemeral;
+                activated => { root.delete-session(sess.path); }
+            }
+        }
+    }
 }
 
 export component Sidebar inherits Rectangle {
@@ -369,15 +389,6 @@ export component Sidebar inherits Rectangle {
                                         alignment: center;
                                         IconButton {
                                             size: 20px; icon-size: 12px;
-                                            icon: @image-url("../../assets/icons/folder-plus.svg");
-                                            tooltip: @tr("Add folder to project");
-                                            clicked => { root.project-action(proj.cwd, "add"); }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        IconButton {
-                                            size: 20px; icon-size: 12px;
                                             icon: @image-url("../../assets/icons/pin.svg");
                                             active: proj.pinned;
                                             tooltip: proj.pinned ? @tr("Unpin project") : @tr("Pin project");
@@ -415,6 +426,33 @@ export component Sidebar inherits Rectangle {
                                             clicked => { root.new-chat-in-project(proj.cwd); }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        ContextMenuArea {
+                            Menu {
+                                MenuItem {
+                                    title: @tr("New conversation in workspace");
+                                    activated => { root.new-chat-in-project(proj.cwd); }
+                                }
+                                MenuItem {
+                                    title: @tr("Project settings");
+                                    activated => { root.open-project-settings(proj.cwd); }
+                                }
+                                MenuSeparator {}
+                                MenuItem {
+                                    title: proj.pinned ? @tr("Unpin project") : @tr("Pin project");
+                                    activated => { root.project-action(proj.cwd, "pin"); }
+                                }
+                                MenuItem {
+                                    title: proj.archived ? @tr("Restore project") : @tr("Archive project");
+                                    activated => { root.project-action(proj.cwd, "archive"); }
+                                }
+                                MenuSeparator {}
+                                MenuItem {
+                                    title: @tr("Delete project");
+                                    activated => { root.project-action(proj.cwd, "delete"); }
                                 }
                             }
                         }

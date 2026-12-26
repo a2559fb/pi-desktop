@@ -1043,6 +1043,16 @@ export component MessageList inherits Rectangle {
                             wrap: word-wrap;
                         }
                     }
+
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: @tr("Copy message");
+                                enabled: turn.standalone-text != "";
+                                activated => { root.copy-text(turn.standalone-text); }
+                            }
+                        }
+                    }
                 }
 
                 // Full Integrated Turn: User Bubble + Process Disclosure + Steps + Turn Action Bar
@@ -1082,6 +1092,21 @@ export component MessageList inherits Rectangle {
                                     }
                                 }
                             }
+
+                            ContextMenuArea {
+                                Menu {
+                                    MenuItem {
+                                        title: @tr("Copy message");
+                                        enabled: turn.user-text != "";
+                                        activated => { root.copy-text(turn.user-text); }
+                                    }
+                                    MenuSeparator {}
+                                    MenuItem {
+                                        title: @tr("Fork or navigate tree");
+                                        activated => { root.open-tree-modal(); }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1104,13 +1129,37 @@ export component MessageList inherits Rectangle {
                                 copy-text(t) => { root.copy-text(t); }
                             }
 
-                            if seg.kind == "message" && seg.blocks.length > 0 : VerticalLayout {
-                                spacing: 11px;
+                            if seg.kind == "message" && seg.blocks.length > 0 : Rectangle {
+                                background: transparent;
+                                min-width: 0px;
                                 vertical-stretch: 0;
-                                for blk in seg.blocks : MarkdownBlockView {
-                                    blk: blk;
-                                    copy-code(c) => { root.copy-text(c); }
-                                    link-clicked(u) => { root.link-clicked(u); }
+                                height: seg-body.preferred-height;
+
+                                seg-body := VerticalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    spacing: 11px;
+                                    for blk in seg.blocks : MarkdownBlockView {
+                                        blk: blk;
+                                        copy-code(c) => { root.copy-text(c); }
+                                        link-clicked(u) => { root.link-clicked(u); }
+                                    }
+                                }
+
+                                ContextMenuArea {
+                                    Menu {
+                                        MenuItem {
+                                            title: @tr("Copy response");
+                                            enabled: turn.turn-copy-text != "";
+                                            activated => { root.copy-text(turn.turn-copy-text); }
+                                        }
+                                        MenuSeparator {}
+                                        MenuItem {
+                                            title: @tr("Fork or navigate tree");
+                                            activated => { root.open-tree-modal(); }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1132,7 +1181,7 @@ export component MessageList inherits Rectangle {
                         }
                     }
 
-                    // Turn-level Action Bar & Final Summary Stats (model · toks · relative time)
+                    // Turn-level Action Bar & Final Summary Stats (model · relative time)
                     if !turn.is-streaming && turn.segments.length > 0 : HorizontalLayout {
                         height: 24px;
                         vertical-stretch: 0;

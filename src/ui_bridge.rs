@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::tr;
@@ -17,14 +18,16 @@ use crate::{
     AttachmentChipItem, BreakdownRowItem, CatalogModelItem, CatalogProviderItem, ChatTurnItem,
     CommandSuggestionItem, ContextPopoverData, DailyMetricBar, EffortMapRow, ExtensionDialogState,
     LiveActivityItem, MainWindow, MarkdownBlockItem, MarkdownListRow, ModelOptionItem,
-    ProjectGroupItem, ProjectPickerOption, SessionListItem, SettingToggleItem, StatusBarModuleItem,
-    StatusChipItem, StatusKvItem, StringEntryItem, TableRowItem, ThinkingLevelOptionItem,
-    ToastItem, ToolCallViewItem, TreeNodeItem, TurnSegmentItem, WidgetCardItem, WorkEntryItem,
+    ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, SessionListItem, SettingToggleItem,
+    StatusBarModuleItem, StatusChipItem, StatusKvItem, StringEntryItem, TableRowItem,
+    ThinkingLevelOptionItem, ToastItem, ToolCallViewItem, TreeNodeItem, TurnSegmentItem,
+    WidgetCardItem, WorkEntryItem,
 };
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
     FolderPickResult, copy_to_clipboard, load_image_attachment, open_external_url,
-    pick_folder_dialog, pick_image_files_dialog, resolve_bridge_extension, resolve_pi_binary,
+    pick_folders_dialog, pick_image_files_dialog, resolve_bridge_extension, resolve_pi_binary,
+    send_system_notification,
 };
 use pi_desktop::protocol::{BridgeModelsCatalog, ExtensionUiRequest, ModelInfo};
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
@@ -40,6 +43,18 @@ use pi_desktop::status_bar::{
 
 static POINTER_DOWN: AtomicBool = AtomicBool::new(false);
 
+fn shutdown_signal() -> &'static (StdMutex<bool>, Condvar) {
+    static SIGNAL: OnceLock<(StdMutex<bool>, Condvar)> = OnceLock::new();
+    SIGNAL.get_or_init(|| (StdMutex::new(false), Condvar::new()))
+}
+
+/// Blocks until the controller has finished shutting down child processes (or timeout).
+pub fn wait_for_shutdown(timeout: Duration) {
+    let (lock, cv) = shutdown_signal();
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = cv.wait_timeout_while(guard, timeout, |done| !*done);
+}
+
 #[derive(Debug, Clone)]
 enum InputModalMode {
     OpenProject(Option<String>),
@@ -52,7 +67,7 @@ pub enum UiCommand {
     SearchSessions(String),
     SelectWorkspaceSort(String),
     OpenProject(Option<String>),
-    FolderChosen(Option<String>, String),
+    FoldersChosen(Option<String>, Vec<String>),
     OpenProjectPicker,
     SwitchDraftProject(String),
     AddProjectForDraft,
@@ -204,6 +219,9 @@ pub enum UiCommand {
     ProjectSettingsAddExtPath(String),
     ProjectSettingsRemoveExtPath(String),
     ProjectSettingsSaveMcpJson(String),
+    ProjectSettingsAddFolder,
+    ProjectSettingsRemoveFolder(String),
+    ProjectSettingsDeleteProject,
 
     ExtDialogValue(String),
     ExtDialogConfirm(bool),
@@ -424,6 +442,9 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_project_settings_add_ext_path, p => UiCommand::ProjectSettingsAddExtPath(p.to_string()));
     bind!(on_project_settings_remove_ext_path, p => UiCommand::ProjectSettingsRemoveExtPath(p.to_string()));
     bind!(on_project_settings_save_mcp_json, j => UiCommand::ProjectSettingsSaveMcpJson(j.to_string()));
+    bind!(on_project_settings_add_folder, => UiCommand::ProjectSettingsAddFolder);
+    bind!(on_project_settings_remove_folder, p => UiCommand::ProjectSettingsRemoveFolder(p.to_string()));
+    bind!(on_project_settings_delete_project, => UiCommand::ProjectSettingsDeleteProject);
 
     bind!(on_ext_dialog_value, v => UiCommand::ExtDialogValue(v.to_string()));
     bind!(on_ext_dialog_confirm, c => UiCommand::ExtDialogConfirm(c));
@@ -557,6 +578,54 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     }
 }
 
+fn session_notification(st: &AppState, sv: &SessionViewState) -> (String, String) {
+    let title = sv
+        .state
+        .session_name
+        .as_deref()
+        .map(|n| default_session_title(n, 64))
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            sv.messages
+                .iter()
+                .find(|m| m.role == "user")
+                .map(|m| default_session_title(&m.text, 64))
+                .filter(|t| !t.is_empty())
+        })
+        .unwrap_or_else(|| {
+            if st.is_conversations_cwd(&sv.cwd) {
+                "Pi Desktop".to_string()
+            } else {
+                folder_display_name(&sv.cwd)
+            }
+        });
+    let body = match sv.messages.iter().rev().find(|m| m.role == "assistant") {
+        Some(m) if m.is_error || !m.error_message.trim().is_empty() => {
+            let detail = if !m.error_message.trim().is_empty() {
+                m.error_message.trim()
+            } else {
+                m.text.trim()
+            };
+            let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!(
+                "{}: {}",
+                tr("Task failed", "任务失败"),
+                detail.chars().take(160).collect::<String>()
+            )
+        }
+        Some(m) => {
+            let text = m.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                tr("Response ready", "回复已完成").to_string()
+            } else {
+                text.chars().take(180).collect()
+            }
+        }
+        None => tr("Task completed", "任务已完成").to_string(),
+    };
+    (title, body)
+}
+
 async fn push_toast(
     ui: &Weak<MainWindow>,
     toasts: &Arc<Mutex<Vec<ToastRecord>>>,
@@ -672,7 +741,7 @@ async fn run_event_loop(
                     } else {
                         st.sessions_list
                             .iter()
-                            .find(|s| !st.projects.archived(&s.cwd))
+                            .find(|s| !st.projects.archived(&s.cwd) && !st.projects.hidden(&s.cwd))
                             .map(|s| s.path.clone())
                     }
                 };
@@ -767,17 +836,34 @@ async fn run_event_loop(
                             });
                         }
 
-                        let mut st = state.lock().await;
-                        let is_active = st.active_session_key.as_deref() == Some(&session_key);
-                        if let Some(sv) = st.sessions.get_mut(&session_key) {
-                            let changed = sv.apply_event(&event);
-                            if changed && is_active {
-                                dirty_chat = true;
-                                dirty_footer = true;
+                        let notification = {
+                            let mut st = state.lock().await;
+                            let is_active = st.active_session_key.as_deref() == Some(&session_key);
+                            let mut settled = false;
+                            if let Some(sv) = st.sessions.get_mut(&session_key) {
+                                let was_streaming = sv.is_streaming;
+                                let changed = sv.apply_event(&event);
+                                if changed && is_active {
+                                    dirty_chat = true;
+                                    dirty_footer = true;
+                                }
+                                if matches!(etype, "session_info_changed" | "message_start" | "message_end") {
+                                    dirty_sidebar = true;
+                                }
+                                if etype == "agent_settled" && was_streaming {
+                                    settled = true;
+                                }
                             }
-                            if matches!(etype, "session_info_changed" | "message_start" | "message_end") {
-                                dirty_sidebar = true;
+                            if settled {
+                                st.sessions
+                                    .get(&session_key)
+                                    .map(|sv| session_notification(&st, sv))
+                            } else {
+                                None
                             }
+                        };
+                        if let Some((title, body)) = notification {
+                            send_system_notification(&title, &body);
                         }
                     }
                     PoolEvent::Telemetry { session_key, telemetry } => {
@@ -822,12 +908,13 @@ async fn run_event_loop(
                         // A stale exit must not terminate a replacement session. Never log raw stderr.
                         if pool.get_worker(&session_key).await.is_some() { continue; }
                         let count = pool.active_count().await;
+                        let mut interrupted = false;
                         {
                             let mut st = state.lock().await;
                             st.active_worker_count = count;
                             if session_key == "__control__" { st.control_dialogs.clear(); }
                             if let Some(sv) = st.sessions.get_mut(&session_key) {
-                                let interrupted = sv.is_streaming || sv.is_compacting;
+                                interrupted = sv.is_streaming || sv.is_compacting;
                                 sv.disconnected();
                                 if st.active_session_key.as_deref() == Some(&session_key) {
                                     dirty_chat = true;
@@ -838,6 +925,25 @@ async fn run_event_loop(
                                         push_toast(&ui, &toasts, tr("Session interrupted. Reopen it to reconnect.", "会话已中断，请重新打开会话以连接。"), "warning").await;
                                     }
                                 }
+                            }
+                        }
+                        if interrupted {
+                            let payload = {
+                                let st = state.lock().await;
+                                st.sessions.get(&session_key).map(|sv| {
+                                    let (title, _) = session_notification(&st, sv);
+                                    (
+                                        title,
+                                        tr(
+                                            "Session interrupted. Reopen it to reconnect.",
+                                            "会话已中断，请重新打开会话以连接。",
+                                        )
+                                        .to_string(),
+                                    )
+                                })
+                            };
+                            if let Some((title, body)) = payload {
+                                send_system_notification(&title, &body);
                             }
                         }
                         sync_dialog(&ui, &state).await;
@@ -893,6 +999,11 @@ async fn run_event_loop(
     }
 
     pool.shutdown_all().await;
+    let (lock, cv) = shutdown_signal();
+    if let Ok(mut done) = lock.lock() {
+        *done = true;
+        cv.notify_all();
+    }
 }
 
 async fn handle_extension_ui(
@@ -907,6 +1018,14 @@ async fn handle_extension_ui(
         "notify" => {
             let kind = req.notify_type.as_deref().unwrap_or("info");
             let msg = req.message.unwrap_or_default();
+            if !msg.trim().is_empty() {
+                let title = if kind == "error" {
+                    tr("Pi Desktop — Error", "Pi Desktop — 错误")
+                } else {
+                    "Pi Desktop"
+                };
+                send_system_notification(title, &msg);
+            }
             push_toast(ui, toasts, msg, kind).await;
         }
         "setStatus" => {
@@ -1068,10 +1187,13 @@ async fn handle_ui_command(
             let input_c = input_mode.clone();
             let cmd_tx_c = cmd_tx.clone();
             tokio::spawn(async move {
-                match pick_folder_dialog().await {
-                    FolderPickResult::Selected(path) => {
-                        let p_str = path.to_string_lossy().to_string();
-                        let _ = cmd_tx_c.send(UiCommand::FolderChosen(parent, p_str));
+                match pick_folders_dialog().await {
+                    FolderPickResult::Selected(paths) => {
+                        let list: Vec<String> = paths
+                            .into_iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect();
+                        let _ = cmd_tx_c.send(UiCommand::FoldersChosen(parent, list));
                     }
                     FolderPickResult::Cancelled => {}
                     FolderPickResult::Unavailable => {
@@ -1086,9 +1208,10 @@ async fn handle_ui_command(
                                     "Open Project Folder",
                                     "打开项目文件夹",
                                 )));
-                                u.set_input_modal_placeholder(SharedString::from(
-                                    "/path/to/project",
-                                ));
+                                u.set_input_modal_placeholder(SharedString::from(tr(
+                                    "/path/to/project (one path per line for multiple folders)",
+                                    "/path/to/project（多行可添加多个文件夹）",
+                                )));
                                 u.set_input_modal_value(SharedString::from(default_val));
                                 u.set_input_modal_open(true);
                             }
@@ -1105,7 +1228,10 @@ async fn handle_ui_command(
 
                 let mut seen: BTreeMap<String, (i64, usize)> = BTreeMap::new();
                 for p in st.projects.0.keys() {
-                    if !st.is_conversations_cwd(p) && !st.projects.archived(p) {
+                    if !st.is_conversations_cwd(p)
+                        && !st.projects.archived(p)
+                        && !st.projects.hidden(p)
+                    {
                         seen.entry(p.clone()).or_insert((0, 0));
                     }
                 }
@@ -1113,6 +1239,7 @@ async fn handle_ui_command(
                     if s.cwd.is_empty()
                         || st.is_conversations_cwd(&s.cwd)
                         || st.projects.archived(&s.cwd)
+                        || st.projects.hidden(&s.cwd)
                     {
                         continue;
                     }
@@ -1213,6 +1340,7 @@ async fn handle_ui_command(
                     new_sv.attachments = attachments;
                     st.sessions.insert(new_key.clone(), new_sv);
                     st.active_session_key = Some(new_key.clone());
+                    st.select_request_seq = st.select_request_seq.wrapping_add(1);
                     st.active_page = ActivePage::Conversations;
                     Some((old_key, new_key, next_cwd))
                 }
@@ -1281,10 +1409,12 @@ async fn handle_ui_command(
             let input_c = input_mode.clone();
             let cmd_tx_c = cmd_tx.clone();
             tokio::spawn(async move {
-                match pick_folder_dialog().await {
-                    FolderPickResult::Selected(path) => {
-                        let p_str = path.to_string_lossy().to_string();
-                        let _ = cmd_tx_c.send(UiCommand::SwitchDraftProject(p_str));
+                match pick_folders_dialog().await {
+                    FolderPickResult::Selected(paths) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let p_str = path.to_string_lossy().to_string();
+                            let _ = cmd_tx_c.send(UiCommand::SwitchDraftProject(p_str));
+                        }
                     }
                     FolderPickResult::Cancelled => {}
                     FolderPickResult::Unavailable => {
@@ -1323,6 +1453,7 @@ async fn handle_ui_command(
                     SessionViewState::new(key.clone(), cwd.clone(), None),
                 );
                 st.active_session_key = Some(key.clone());
+                st.select_request_seq = st.select_request_seq.wrapping_add(1);
                 st.active_page = ActivePage::Conversations;
                 cwd
             };
@@ -1380,6 +1511,7 @@ async fn handle_ui_command(
                     SessionViewState::new(key.clone(), cwd.clone(), None),
                 );
                 st.active_session_key = Some(key.clone());
+                st.select_request_seq = st.select_request_seq.wrapping_add(1);
                 st.active_page = ActivePage::Conversations;
             }
             sync_all(ui, state).await;
@@ -1422,8 +1554,19 @@ async fn handle_ui_command(
                 }
             });
         }
-        UiCommand::FolderChosen(parent, path) => {
-            let Ok(folder) = tokio::fs::canonicalize(&path).await else {
+        UiCommand::FoldersChosen(parent, paths) => {
+            if paths.is_empty() {
+                return;
+            }
+            let mut folders = Vec::new();
+            for path in paths {
+                if let Ok(folder) = tokio::fs::canonicalize(&path).await
+                    && tokio::fs::metadata(&folder).await.is_ok_and(|m| m.is_dir())
+                {
+                    folders.push(folder.to_string_lossy().into_owned());
+                }
+            }
+            if folders.is_empty() {
                 push_toast(
                     ui,
                     toasts,
@@ -1432,36 +1575,80 @@ async fn handle_ui_command(
                 )
                 .await;
                 return;
-            };
-            let cwd = folder.to_string_lossy().into_owned();
-            let is_dir = tokio::fs::metadata(&folder).await.is_ok_and(|m| m.is_dir());
-            let mut st = state.lock().await;
-            if !is_dir
-                || st.is_conversations_cwd(&cwd)
-                || parent
-                    .as_ref()
-                    .is_some_and(|p| !st.projects.attach(p, &cwd))
-            {
-                drop(st);
-                push_toast(
-                    ui,
-                    toasts,
-                    tr(
-                        "Choose a separate project folder",
-                        "请选择尚未分组的独立项目文件夹",
-                    ),
-                    "warning",
-                )
-                .await;
-                return;
             }
-            if parent.is_none() {
-                let root = st.projects.root(&cwd).to_string();
-                st.projects.0.entry(root).or_default().archived = false;
+            let (main_cwd, settings_active) = {
+                let mut st = state.lock().await;
+                let valid: Vec<String> = folders
+                    .into_iter()
+                    .filter(|cwd| !st.is_conversations_cwd(cwd))
+                    .collect();
+                if valid.is_empty() {
+                    drop(st);
+                    push_toast(
+                        ui,
+                        toasts,
+                        tr(
+                            "Choose a separate project folder",
+                            "请选择尚未分组的独立项目文件夹",
+                        ),
+                        "warning",
+                    )
+                    .await;
+                    return;
+                }
+                match parent {
+                    Some(root_hint) => {
+                        let root = st.projects.root(&root_hint).to_string();
+                        let mut attached = false;
+                        for cwd in &valid {
+                            if cwd == &root || st.projects.root(cwd) == root {
+                                continue;
+                            }
+                            if st.projects.attach(&root, cwd) {
+                                attached = true;
+                            }
+                        }
+                        if !attached {
+                            drop(st);
+                            push_toast(
+                                ui,
+                                toasts,
+                                tr(
+                                    "Choose a separate project folder",
+                                    "请选择尚未分组的独立项目文件夹",
+                                ),
+                                "warning",
+                            )
+                            .await;
+                            return;
+                        }
+                        (None, matches!(st.active_page, ActivePage::ProjectSettings))
+                    }
+                    None => {
+                        let first = valid[0].clone();
+                        let root = st.projects.root(&first).to_string();
+                        let entry = st.projects.0.entry(root.clone()).or_default();
+                        entry.archived = false;
+                        entry.hidden = false;
+                        for cwd in valid.iter().skip(1) {
+                            if cwd != &root && st.projects.root(cwd) == cwd {
+                                st.projects.attach(&root, cwd);
+                            }
+                        }
+                        (
+                            Some(first),
+                            matches!(st.active_page, ActivePage::ProjectSettings),
+                        )
+                    }
+                }
+            };
+            save_projects(ui, pool, state, toasts).await;
+            if settings_active {
+                sync_project_settings(ui, state).await;
+            }
+            if let Some(cwd) = main_cwd {
                 let _ = cmd_tx.send(UiCommand::NewChatInProject(cwd));
             }
-            drop(st);
-            save_projects(ui, pool, state, toasts).await;
         }
         UiCommand::ProjectAction(cwd, action) => {
             if action == "add" {
@@ -1475,6 +1662,21 @@ async fn handle_ui_command(
                 sync_sidebar(ui, state).await;
                 return;
             }
+            if action == "delete" {
+                let root = st.projects.root(&cwd).to_string();
+                st.projects.delete_project(&cwd);
+                let leave_settings = matches!(st.active_page, ActivePage::ProjectSettings)
+                    && st.projects.root(&st.project_settings_cwd) == root;
+                if leave_settings {
+                    st.active_page = ActivePage::Conversations;
+                }
+                drop(st);
+                save_projects(ui, pool, state, toasts).await;
+                if leave_settings {
+                    sync_all(ui, state).await;
+                }
+                return;
+            }
             let project = st.projects.0.entry(cwd).or_default();
             match action.as_str() {
                 "pin" => project.pinned = !project.pinned,
@@ -1483,99 +1685,289 @@ async fn handle_ui_command(
                 "expand" | "collapse" => project.collapsed = Some(action == "collapse"),
                 _ => return,
             }
+            let settings_active = matches!(st.active_page, ActivePage::ProjectSettings);
             drop(st);
             save_projects(ui, pool, state, toasts).await;
+            if settings_active {
+                sync_project_settings(ui, state).await;
+            }
         }
         UiCommand::SelectSession(key) => {
-            if state.lock().await.active_session_key.as_deref() != Some(&key) {
-                cleanup_abandoned_draft(pool, state).await;
+            let prev_key = state.lock().await.active_session_key.clone();
+            let switching = prev_key.as_deref() != Some(&key);
+            enum SelectPlan {
+                Immediate {
+                    cwd: String,
+                    session_path: Option<String>,
+                },
+                Deferred {
+                    cwd: String,
+                    session_path: String,
+                    req_seq: u64,
+                },
             }
-            let (cwd, session_path) = {
+            let plan = {
                 let mut st = state.lock().await;
-                st.active_session_key = Some(key.clone());
-                st.active_page = ActivePage::Conversations;
-                if let Some(sv) = st.sessions.get_mut(&key) {
-                    sv.visible_turn_limit = pi_desktop::state::INITIAL_VISIBLE_TURNS;
-                    let path = sv.session_path.clone().or_else(|| {
-                        // A first run may disconnect after Pi has persisted it but before re-keying.
-                        sv.state
-                            .session_file
+                st.select_request_seq = st.select_request_seq.wrapping_add(1);
+                let req_seq = st.select_request_seq;
+                if let Some(sv) = st.sessions.get(&key) {
+                    let is_ephemeral = key.starts_with("ephemeral:");
+                    let in_list = st
+                        .sessions_list
+                        .iter()
+                        .any(|s| s.path == key || s.id == key);
+                    let loaded = sv.history_loaded
+                        || is_ephemeral
+                        || sv.is_streaming
+                        || sv.has_sent_message
+                        || (!in_list && sv.session_path.is_none());
+                    if loaded {
+                        st.active_session_key = Some(key.clone());
+                        st.active_page = ActivePage::Conversations;
+                        if let Some(sv) = st.sessions.get_mut(&key) {
+                            sv.visible_turn_limit = pi_desktop::state::INITIAL_VISIBLE_TURNS;
+                            let path = sv.session_path.clone().or_else(|| {
+                                // A first run may disconnect after Pi has persisted it but before re-keying.
+                                sv.state
+                                    .session_file
+                                    .clone()
+                                    .filter(|p| sv.has_sent_message && !p.is_empty())
+                            });
+                            SelectPlan::Immediate {
+                                cwd: sv.cwd.clone(),
+                                session_path: path,
+                            }
+                        } else {
+                            return;
+                        }
+                    } else {
+                        let summary_path = st
+                            .sessions_list
+                            .iter()
+                            .find(|s| s.path == key || s.id == key)
+                            .map(|s| s.path.clone());
+                        let path = sv
+                            .session_path
                             .clone()
-                            .filter(|p| sv.has_sent_message && !p.is_empty())
-                    });
-                    (sv.cwd.clone(), path)
+                            .or_else(|| sv.state.session_file.clone().filter(|p| !p.is_empty()))
+                            .or(summary_path)
+                            .unwrap_or_else(|| key.clone());
+                        SelectPlan::Deferred {
+                            cwd: sv.cwd.clone(),
+                            session_path: path,
+                            req_seq,
+                        }
+                    }
                 } else if let Some(summary) = st
                     .sessions_list
                     .iter()
                     .find(|s| s.path == key || s.id == key)
                 {
-                    let cwd = summary.cwd.clone();
-                    let p = summary.path.clone();
-                    st.sessions.insert(
-                        key.clone(),
-                        SessionViewState::new(key.clone(), cwd.clone(), Some(p.clone())),
-                    );
-                    (cwd, Some(p))
+                    SelectPlan::Deferred {
+                        cwd: summary.cwd.clone(),
+                        session_path: summary.path.clone(),
+                        req_seq,
+                    }
                 } else {
                     return;
                 }
             };
-            sync_all(ui, state).await;
-            sync_composer_from_active(ui, state).await;
-            let ui_s0 = ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(u) = ui_s0.upgrade() {
-                    u.invoke_scroll_chat_to_bottom();
-                }
-            });
-            let pool_c = pool.clone();
-            let state_c = state.clone();
-            let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
-            tokio::spawn(async move {
-                let sp = session_path.map(PathBuf::from);
-                match pool_c
-                    .ensure_session_worker(&key, PathBuf::from(&cwd), sp)
-                    .await
-                {
-                    Ok((worker, is_new)) => {
-                        let count = pool_c.active_count().await;
-                        state_c.lock().await.active_worker_count = count;
-                        if is_new && let Ok(hs) = pool_c.handshake(&worker).await {
-                            let mut st = state_c.lock().await;
-                            if let Some(sv) = st.sessions.get_mut(&key) {
-                                sv.state = hs.state;
-                                sv.stats = hs.stats;
-                                sv.last_models_signature = compute_models_signature(&hs.models);
-                                sv.available_models = hs.models;
-                                sv.available_thinking_levels = hs.thinking_levels;
-                                sv.commands = hs.commands;
-                                if !sv.is_streaming {
-                                    sv.load_messages_from_rpc(&hs.messages);
+
+            match plan {
+                SelectPlan::Immediate { cwd, session_path } => {
+                    if switching {
+                        cleanup_draft_key(pool, state, prev_key.clone()).await;
+                    }
+                    sync_all(ui, state).await;
+                    sync_composer_from_active(ui, state).await;
+                    let ui_s0 = ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = ui_s0.upgrade() {
+                            u.invoke_scroll_chat_to_bottom();
+                        }
+                    });
+                    let pool_c = pool.clone();
+                    let state_c = state.clone();
+                    let ui_c = ui.clone();
+                    let toasts_c = toasts.clone();
+                    tokio::spawn(async move {
+                        let sp = session_path.map(PathBuf::from);
+                        match pool_c
+                            .ensure_session_worker(&key, PathBuf::from(&cwd), sp)
+                            .await
+                        {
+                            Ok((worker, is_new)) => {
+                                let count = pool_c.active_count().await;
+                                state_c.lock().await.active_worker_count = count;
+                                if is_new && let Ok(hs) = pool_c.handshake(&worker).await {
+                                    let mut st = state_c.lock().await;
+                                    if let Some(sv) = st.sessions.get_mut(&key) {
+                                        sv.state = hs.state;
+                                        sv.stats = hs.stats;
+                                        sv.last_models_signature =
+                                            compute_models_signature(&hs.models);
+                                        sv.available_models = hs.models;
+                                        sv.available_thinking_levels = hs.thinking_levels;
+                                        sv.commands = hs.commands;
+                                        if !sv.is_streaming {
+                                            sv.load_messages_from_rpc(&hs.messages);
+                                        }
+                                    }
+                                    drop(st);
+                                    sync_all(&ui_c, &state_c).await;
+                                    let ui_s = ui_c.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(u) = ui_s.upgrade() {
+                                            u.invoke_scroll_chat_to_bottom();
+                                        }
+                                    });
                                 }
                             }
-                            drop(st);
-                            sync_all(&ui_c, &state_c).await;
-                            let ui_s = ui_c.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(u) = ui_s.upgrade() {
-                                    u.invoke_scroll_chat_to_bottom();
-                                }
-                            });
+                            Err(e) => {
+                                error!("Failed to open session {key}: {e}");
+                                push_toast(
+                                    &ui_c,
+                                    &toasts_c,
+                                    format!("Failed to open session: {e}"),
+                                    "error",
+                                )
+                                .await;
+                            }
                         }
-                    }
-                    Err(e) => {
-                        error!("Failed to open session {key}: {e}");
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("Failed to open session: {e}"),
-                            "error",
-                        )
-                        .await;
-                    }
+                    });
                 }
-            });
+                SelectPlan::Deferred {
+                    cwd,
+                    session_path,
+                    req_seq,
+                } => {
+                    // Keep the current conversation rendered while the target history loads,
+                    // then swap directly to the new content in one frame.
+                    let pool_c = pool.clone();
+                    let state_c = state.clone();
+                    let ui_c = ui.clone();
+                    let toasts_c = toasts.clone();
+                    let key_c = key.clone();
+                    let prev = prev_key.clone();
+                    tokio::spawn(async move {
+                        let sp = Some(PathBuf::from(&session_path));
+                        match pool_c
+                            .ensure_session_worker(&key_c, PathBuf::from(&cwd), sp)
+                            .await
+                        {
+                            Ok((worker, _is_new)) => {
+                                let count = pool_c.active_count().await;
+                                match pool_c.handshake(&worker).await {
+                                    Ok(hs) => {
+                                        let (committed, abandoned_old) = {
+                                            let mut st = state_c.lock().await;
+                                            st.active_worker_count = count;
+                                            if st.select_request_seq != req_seq {
+                                                // A newer selection superseded this request; cache
+                                                // the loaded history without changing the view.
+                                                if let Some(sv) = st.sessions.get_mut(&key_c) {
+                                                    sv.state = hs.state;
+                                                    sv.stats = hs.stats;
+                                                    sv.last_models_signature =
+                                                        compute_models_signature(&hs.models);
+                                                    sv.available_models = hs.models;
+                                                    sv.available_thinking_levels =
+                                                        hs.thinking_levels;
+                                                    sv.commands = hs.commands;
+                                                    if !sv.is_streaming {
+                                                        sv.load_messages_from_rpc(&hs.messages);
+                                                    }
+                                                }
+                                                (false, None)
+                                            } else {
+                                                let mut sv = st
+                                                    .sessions
+                                                    .remove(&key_c)
+                                                    .unwrap_or_else(|| {
+                                                        SessionViewState::new(
+                                                            key_c.clone(),
+                                                            cwd.clone(),
+                                                            Some(session_path.clone()),
+                                                        )
+                                                    });
+                                                sv.state = hs.state;
+                                                sv.stats = hs.stats;
+                                                sv.last_models_signature =
+                                                    compute_models_signature(&hs.models);
+                                                sv.available_models = hs.models;
+                                                sv.available_thinking_levels = hs.thinking_levels;
+                                                sv.commands = hs.commands;
+                                                if !sv.is_streaming {
+                                                    sv.load_messages_from_rpc(&hs.messages);
+                                                }
+                                                sv.visible_turn_limit =
+                                                    pi_desktop::state::INITIAL_VISIBLE_TURNS;
+                                                st.sessions.insert(key_c.clone(), sv);
+                                                st.active_session_key = Some(key_c.clone());
+                                                st.active_page = ActivePage::Conversations;
+                                                let abandoned_old = prev
+                                                    .as_deref()
+                                                    .filter(|k| *k != key_c.as_str())
+                                                    .and_then(|old| {
+                                                        let is_draft = old
+                                                            .starts_with("ephemeral:")
+                                                            && st.sessions.get(old).is_some_and(
+                                                                |sv| {
+                                                                    !sv.has_sent_message
+                                                                        && sv.messages.is_empty()
+                                                                        && !sv.is_streaming
+                                                                },
+                                                            );
+                                                        if is_draft {
+                                                            st.sessions.remove(old);
+                                                            Some(old.to_string())
+                                                        } else {
+                                                            None
+                                                        }
+                                                    });
+                                                (true, abandoned_old)
+                                            }
+                                        };
+                                        if let Some(old) = abandoned_old {
+                                            pool_c.remove_worker(&old).await;
+                                        }
+                                        if committed {
+                                            sync_all(&ui_c, &state_c).await;
+                                            sync_composer_from_active(&ui_c, &state_c).await;
+                                            let ui_s = ui_c.clone();
+                                            let _ = slint::invoke_from_event_loop(move || {
+                                                if let Some(u) = ui_s.upgrade() {
+                                                    u.invoke_scroll_chat_to_bottom();
+                                                }
+                                            });
+                                        }
+                                    }
+                                    Err(e) => {
+                                        error!("Failed to handshake session {key_c}: {e}");
+                                        push_toast(
+                                            &ui_c,
+                                            &toasts_c,
+                                            format!("Failed to open session: {e}"),
+                                            "error",
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                error!("Failed to open session {key_c}: {e}");
+                                push_toast(
+                                    &ui_c,
+                                    &toasts_c,
+                                    format!("Failed to open session: {e}"),
+                                    "error",
+                                )
+                                .await;
+                            }
+                        }
+                    });
+                }
+            }
         }
         UiCommand::RequestRenameSession(key, current_title) => {
             *input_mode.lock().await = Some(InputModalMode::RenameSession { session_key: key });
@@ -4117,6 +4509,59 @@ async fn handle_ui_command(
                 });
             }
         }
+        UiCommand::ProjectSettingsAddFolder => {
+            let root = {
+                let st = state.lock().await;
+                let cwd = st.project_settings_cwd.trim();
+                if cwd.is_empty() {
+                    return;
+                }
+                st.projects.root(cwd).to_string()
+            };
+            let _ = cmd_tx.send(UiCommand::OpenProject(Some(root)));
+        }
+        UiCommand::ProjectSettingsRemoveFolder(path) => {
+            let removed = {
+                let mut st = state.lock().await;
+                let cwd = st.project_settings_cwd.trim().to_string();
+                let root = st.projects.root(&cwd).to_string();
+                let path = path.trim().to_string();
+                if cwd.is_empty()
+                    || path.is_empty()
+                    || path == root
+                    || st.projects.0.get(&path).and_then(|p| p.parent.as_deref())
+                        != Some(root.as_str())
+                {
+                    false
+                } else {
+                    if let Some(p) = st.projects.0.get_mut(&path) {
+                        p.parent = None;
+                    }
+                    true
+                }
+            };
+            if removed {
+                save_projects(ui, pool, state, toasts).await;
+                sync_project_settings(ui, state).await;
+            }
+        }
+        UiCommand::ProjectSettingsDeleteProject => {
+            let deleted = {
+                let mut st = state.lock().await;
+                let cwd = st.project_settings_cwd.trim().to_string();
+                if cwd.is_empty() {
+                    false
+                } else {
+                    st.projects.delete_project(&cwd);
+                    st.active_page = ActivePage::Conversations;
+                    true
+                }
+            };
+            if deleted {
+                save_projects(ui, pool, state, toasts).await;
+                sync_all(ui, state).await;
+            }
+        }
         UiCommand::ProjectSettingsSaveTrust(decision) => {
             let cwd = state.lock().await.project_settings_cwd.clone();
             if cwd.is_empty() {
@@ -4328,7 +4773,15 @@ async fn handle_ui_command(
             });
             match mode {
                 Some(InputModalMode::OpenProject(parent)) => {
-                    let _ = cmd_tx.send(UiCommand::FolderChosen(parent, val.trim().into()));
+                    let paths: Vec<String> = val
+                        .lines()
+                        .map(|l| l.trim())
+                        .filter(|l| !l.is_empty())
+                        .map(String::from)
+                        .collect();
+                    if !paths.is_empty() {
+                        let _ = cmd_tx.send(UiCommand::FoldersChosen(parent, paths));
+                    }
                 }
                 Some(InputModalMode::SwitchDraftProject) => {
                     let trimmed = val.trim().to_string();
@@ -4777,6 +5230,38 @@ mod window_tests {
             "details"
         );
         assert!(reopened.tool_calls.row_data(0).unwrap().expanded);
+    }
+
+    #[tokio::test]
+    async fn turn_meta_omits_per_message_tokens() {
+        use super::*;
+        use slint::platform::software_renderer::*;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(crate::SoftwarePreviewPlatform { window })).unwrap();
+        let ui = crate::create_window().unwrap();
+        let mut st = AppState::default();
+        let mut sv = SessionViewState::new("test".into(), String::new(), None);
+        sv.load_messages_from_rpc(&[
+            json!({"role":"user", "content":"question", "timestamp": 1000}),
+            json!({"role":"assistant", "content":"answer", "model":"test-model",
+                   "usage":{"totalTokens":9876}, "timestamp": 2000}),
+        ]);
+        st.active_session_key = Some("test".into());
+        st.sessions.insert("test".into(), sv);
+        let state = Arc::new(Mutex::new(st));
+        let weak = ui.as_weak();
+        (prepare_chat_update(&weak, &state, false).await)();
+        let meta = ui.get_turns().row_data(0).unwrap().turn_meta;
+        assert!(!meta.contains("tok"), "unexpected token meta: {meta}");
+        assert!(!meta.contains("9876"));
+        let payload = {
+            let st = state.lock().await;
+            st.sessions
+                .get("test")
+                .map(|sv| session_notification(&st, sv))
+        };
+        assert!(payload.is_some());
+        assert!(!payload.unwrap().1.is_empty());
     }
 
     #[test]
@@ -6153,9 +6638,18 @@ async fn sync_all(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 }
 
 async fn cleanup_abandoned_draft(pool: &Arc<SessionPool>, state: &Arc<Mutex<AppState>>) {
+    let key = state.lock().await.active_session_key.clone();
+    cleanup_draft_key(pool, state, key).await;
+}
+
+async fn cleanup_draft_key(
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    key: Option<String>,
+) {
     let old_key = {
         let mut st = state.lock().await;
-        let Some(k) = st.active_session_key.clone() else {
+        let Some(k) = key else {
             return;
         };
         let is_abandoned = k.starts_with("ephemeral:")
@@ -6251,7 +6745,7 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         };
         let mut pending_paths = HashSet::new();
         for p in st.projects.0.keys() {
-            if !standalone(p) {
+            if !standalone(p) && !st.projects.hidden(p) {
                 let root = st.projects.root(p);
                 if root != p {
                     members.entry(root.into()).or_default().push(p.clone());
@@ -6299,6 +6793,9 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 pending_paths.insert(path);
             }
             let is_standalone = standalone(&sv.cwd);
+            if !is_standalone && st.projects.hidden(&sv.cwd) {
+                continue;
+            }
             let root = st.projects.root(&sv.cwd);
             let (sort_ms, activity) = times(Some(sv), 0, 0, 0);
             if !q.is_empty()
@@ -6334,6 +6831,9 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 
         for s in &st.sessions_list {
             if pending_paths.contains(s.path.as_str()) {
+                continue;
+            }
+            if st.projects.hidden(&s.cwd) {
                 continue;
             }
             let title = s
@@ -6385,7 +6885,9 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 
         let mut list: Vec<ProjectGroupSnap> = grouped
             .into_iter()
-            .filter(|(cwd, _)| st.show_archived || !st.projects.archived(cwd))
+            .filter(|(cwd, _)| {
+                !st.projects.hidden(cwd) && (st.show_archived || !st.projects.archived(cwd))
+            })
             .map(|(cwd, mut sessions)| {
                 let branch = st.branches.get(&cwd).cloned().unwrap_or_default();
                 let activity = sessions.iter().map(|s| s.activity).max().unwrap_or(0);
@@ -7163,7 +7665,7 @@ async fn prepare_chat_update(
                     .collect::<Vec<_>>()
                     .join("\n\n");
 
-                // Single turn-level summary stats: model · total toks · relative time
+                // Single turn-level summary stats: model · relative time
                 let last_model = tb
                     .assistants
                     .iter()
@@ -7171,17 +7673,6 @@ async fn prepare_chat_update(
                     .map(|m| m.model_label.trim())
                     .find(|s| !s.is_empty())
                     .unwrap_or("");
-                let total_tokens: u64 = tb
-                    .assistants
-                    .iter()
-                    .map(|m| {
-                        if m.total_tokens > 0 {
-                            m.total_tokens
-                        } else {
-                            m.input_tokens + m.output_tokens
-                        }
-                    })
-                    .sum();
                 let last_ts = tb
                     .assistants
                     .iter()
@@ -7190,9 +7681,6 @@ async fn prepare_chat_update(
                 let mut meta_parts = Vec::new();
                 if !last_model.is_empty() {
                     meta_parts.push(last_model.to_string());
-                }
-                if total_tokens > 0 {
-                    meta_parts.push(format!("{} tok", format_compact_tokens(total_tokens)));
                 }
                 if let Some(lt) = last_ts {
                     let rel = format_turn_time(lt, now_ms);
@@ -8630,6 +9118,29 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
         .collect();
     let mcp_json = serde_json::to_string_pretty(&st.project_config.project_mcp)
         .unwrap_or_else(|_| "{}".to_string());
+    let project_root = if cwd.is_empty() {
+        String::new()
+    } else {
+        st.projects.root(&cwd).to_string()
+    };
+    let project_folders: Vec<ProjectFolderItem> = if project_root.is_empty() {
+        Vec::new()
+    } else {
+        let mut paths = vec![project_root.clone()];
+        for member in st.projects.members(&project_root) {
+            if !paths.contains(&member) {
+                paths.push(member);
+            }
+        }
+        paths
+            .into_iter()
+            .map(|path| ProjectFolderItem {
+                is_main: path == project_root,
+                name: SharedString::from(folder_display_name(&path)),
+                path: SharedString::from(path),
+            })
+            .collect()
+    };
     drop(st);
 
     let _ = slint::invoke_from_event_loop({
@@ -8638,6 +9149,10 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
             if let Some(u) = ui.upgrade() {
                 u.set_project_settings_cwd(SharedString::from(cwd));
                 u.set_project_settings_name(SharedString::from(proj_name));
+                u.set_project_settings_root(SharedString::from(project_root));
+                u.set_project_settings_folders(ModelRc::from(Rc::new(VecModel::from(
+                    project_folders,
+                ))));
                 u.set_project_settings_trust(SharedString::from(trust));
                 u.set_project_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(
                     proj_provider_options,
@@ -8748,6 +9263,7 @@ async fn maybe_rekey_ephemeral(
     if let Some(mut sv) = st.sessions.remove(old_key) {
         sv.session_key = real_path.clone();
         sv.session_path = Some(real_path.clone());
+        sv.history_loaded = true;
         st.sessions.insert(real_path.clone(), sv);
     }
     if st.active_session_key.as_deref() == Some(old_key) {

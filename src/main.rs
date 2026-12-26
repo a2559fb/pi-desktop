@@ -60,6 +60,32 @@ fn main() -> Result<(), slint::PlatformError> {
     spawn_system_theme_watcher(ui.as_weak());
     let cmd_tx = ui_bridge::start_controller(&ui);
 
+    let tray = AppTray::new()?;
+    {
+        let w = ui.as_weak();
+        let show = move || {
+            if let Some(u) = w.upgrade() {
+                u.window().set_minimized(false);
+                let _ = u.show();
+            }
+        };
+        let show_tray = show.clone();
+        tray.on_show_window(move || show_tray());
+        let w_new = ui.as_weak();
+        tray.on_new_conversation(move || {
+            if let Some(u) = w_new.upgrade() {
+                u.window().set_minimized(false);
+                let _ = u.show();
+                u.invoke_new_chat_global();
+            }
+        });
+        let tx = cmd_tx.clone();
+        tray.on_quit(move || {
+            let _ = tx.send(ui_bridge::UiCommand::Shutdown);
+            let _ = slint::quit_event_loop();
+        });
+    }
+
     // Wire custom frameless window controls
     {
         let w = ui.as_weak();
@@ -73,33 +99,27 @@ fn main() -> Result<(), slint::PlatformError> {
         let w = ui.as_weak();
         ui.on_window_toggle_maximize(move || {
             if let Some(u) = w.upgrade() {
-                let next = !u.get_window_maximized();
+                let next = !u.window().is_maximized();
                 u.window().set_maximized(next);
-                u.set_window_maximized(next);
             }
         });
     }
     {
         let w = ui.as_weak();
-        let tx = cmd_tx.clone();
         ui.on_window_close(move || {
-            let _ = tx.send(ui_bridge::UiCommand::Shutdown);
             if let Some(u) = w.upgrade() {
                 let _ = u.window().hide();
             }
-            let _ = slint::quit_event_loop();
         });
     }
-    {
-        let tx = cmd_tx.clone();
-        ui.window().on_close_requested(move || {
-            let _ = tx.send(ui_bridge::UiCommand::Shutdown);
-            let _ = slint::quit_event_loop();
-            slint::CloseRequestResponse::HideWindow
-        });
-    }
+    ui.window()
+        .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
 
-    ui.run()
+    ui.show()?;
+    tray.show()?;
+    let result = slint::run_event_loop_until_quit();
+    ui_bridge::wait_for_shutdown(std::time::Duration::from_secs(3));
+    result
 }
 
 fn run_command_timeout(program: &str, args: &[&str], timeout_ms: u64) -> Option<String> {
@@ -671,7 +691,7 @@ fn populate_preview_data(ui: &MainWindow) {
         segments: ModelRc::from(Rc::new(VecModel::from(segments))),
         live_items: ModelRc::default(),
         turn_copy_text: "已提交并推送至 main（提交 33dc7c1）".into(),
-        turn_meta: "Kimi-K3.1-Pro · 184k tok · 5m ago".into(),
+        turn_meta: "Kimi-K3.1-Pro · 5m ago".into(),
         is_streaming: false,
         standalone_role: "".into(),
         standalone_title: "".into(),
@@ -1302,7 +1322,20 @@ fn populate_preview_data(ui: &MainWindow) {
 
     // Sample project settings
     ui.set_project_settings_cwd("/home/dev/taskgraph".into());
+    ui.set_project_settings_root("/home/dev/taskgraph".into());
     ui.set_project_settings_name("taskgraph".into());
+    ui.set_project_settings_folders(ModelRc::from(Rc::new(VecModel::from(vec![
+        ProjectFolderItem {
+            path: "/home/dev/taskgraph".into(),
+            name: "taskgraph".into(),
+            is_main: true,
+        },
+        ProjectFolderItem {
+            path: "/home/dev/taskgraph-web".into(),
+            name: "taskgraph-web".into(),
+            is_main: false,
+        },
+    ]))));
     ui.set_project_settings_trust("trusted".into());
     ui.set_project_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(vec![
         "inherit".into(),
@@ -1714,7 +1747,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         }]))),
         live_items: ModelRc::default(),
         turn_copy_text: "ok".into(),
-        turn_meta: "Kimi-K3.1-Pro · 1.9M tok · 13m ago".into(),
+        turn_meta: "Kimi-K3.1-Pro · 13m ago".into(),
         is_streaming: false,
         standalone_role: "".into(),
         standalone_title: "".into(),

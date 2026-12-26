@@ -888,3 +888,39 @@ msgstr "已调用工具"
 
 msgid "Tool failed"
 msgstr "工具调用失败"
+
+msgid "Open"
+msgstr "打开"
+
+msgid "Delete project"
+msgstr "删除项目"
+
+msgid "Copy message"
+msgstr "复制消息"
+
+msgid "Copy response"
+msgstr "复制回复"
+
+msgid "Project Folders"
+msgstr "项目文件夹"
+
+msgid "Folders grouped under this project. Removing a folder does not delete files on disk"
+msgstr "此项目包含的文件夹。移除文件夹不会删除磁盘上的文件"
+
+msgid "Main"
+msgstr "主文件夹"
+
+msgid "No folders"
+msgstr "暂无文件夹"
+
+msgid "Add Folder…"
+msgstr "添加文件夹…"
+
+msgid "Delete Project"
+msgstr "删除项目"
+
+msgid "Show Window"
+msgstr "显示窗口"
+
+msgid "Quit"
+msgstr "退出"

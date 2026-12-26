@@ -9,6 +9,7 @@ pub struct Project {
     pub collapsed: Option<bool>,
     pub pinned: bool,
     pub archived: bool,
+    pub hidden: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -53,6 +54,26 @@ impl Projects {
 
     pub fn archived(&self, path: &str) -> bool {
         self.0.get(self.root(path)).is_some_and(|p| p.archived)
+    }
+
+    pub fn hidden(&self, path: &str) -> bool {
+        self.0.get(self.root(path)).is_some_and(|p| p.hidden)
+    }
+
+    pub fn members(&self, root: &str) -> Vec<String> {
+        let root = self.root(root);
+        self.0
+            .iter()
+            .filter(|(path, p)| p.parent.as_deref() == Some(root) && path.as_str() != root)
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    pub fn delete_project(&mut self, path: &str) {
+        let root = self.root(path).to_string();
+        let entry = self.0.entry(root).or_default();
+        entry.hidden = true;
+        entry.archived = false;
     }
 
     // Do not silently move another project's children or create nested groups.
@@ -111,6 +132,18 @@ mod tests {
         assert!(!restored.archived("b"));
         assert_eq!(restored.root("c"), "a");
     }
+    #[test]
+    fn hidden_project_and_members_are_tracked() {
+        let mut groups = Projects::default();
+        assert!(groups.attach("a", "b"));
+        assert!(groups.attach("a", "c"));
+        assert_eq!(groups.members("a"), vec!["b".to_string(), "c".to_string()]);
+        groups.delete_project("b");
+        assert!(groups.hidden("a"));
+        assert!(groups.hidden("c"));
+        assert!(!groups.archived("a"));
+    }
+
     #[test]
     fn explicit_unpin_overrides_legacy_pins_and_bad_rows_are_isolated() {
         let groups = Projects::from_config(&serde_json::json!({

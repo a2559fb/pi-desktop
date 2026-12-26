@@ -33,7 +33,7 @@
 1. [main.rs](src/main.rs) 在 Linux 且未设置 `SLINT_BACKEND` 时优先选择 `skia-opengl` 渲染器，创建 `MainWindow`，绑定最小化/最大化/关闭回调并启动后台控制器。
 2. [ui_bridge.rs](src/ui_bridge.rs) 在独立线程创建 Tokio 多线程运行时，Slint 回调通过无界 MPSC 通道发送 `UiCommand`；`run_event_loop` 用 `tokio::select!` 复路监听 `PoolEvent`、`UiCommand`、定期刷新（合并更新对话/状态条/侧栏）与 Toast 过期清理。
 3. 所有 UI 属性与模型更新通过 `slint::invoke_from_event_loop` 持有 `Weak<MainWindow>` 回到 UI 线程；异步结果到达前校验目标会话与视图是否仍有效。
-4. 退出时由 `on_window_close` 与 `on_close_requested` 发送 `UiCommand::Shutdown` 立即中断后台循环，并调用 `slint::quit_event_loop()`，由 `SessionPool::shutdown_all()` 并行终止全部子进程。
+4. 关闭主窗口默认仅隐藏窗口，应用通过系统托盘在后台继续运行会话进程；经托盘菜单退出时发送 `UiCommand::Shutdown` 中断后台循环并退出事件循环，由 `SessionPool::shutdown_all()` 并行终止全部子进程。任务完成或会话中断时由平台层发送系统通知。
 5. 耗时 I/O、子进程启动、目录枚举和统计扫描不得阻塞 Slint UI 线程。
 
 ## 架构与数据硬规范
@@ -56,7 +56,7 @@
 - **滚动与折行约束**：`MessageList` 的 `ScrollView` 必须同时显式绑定 `content-width` 与 `content-height`，文本与代码块容器统一声明 `min-width: 0px` 与裁剪边界，防止长无空格文本导致整体右移或禁用垂直滚动。
 - **渐进加载与回底**：对话打开时按尾窗口切片仅解析最新轮次并在布局稳定后滚动到底部，接近顶部滚动或点击顶部按钮时按批向上加载并补偿视口位置。
 - **设置自动保存与弹窗**：开关、下拉项与 `FlatInput::committed` 静默自动保存（仅失败时弹出错误提示）；添加/配置模型使用居中可滚动的 `ModelConfigModal`；原始 JSON（`mcp.json`）及多字段创建表单保留显式保存按钮。
-- **交互稳定性**：含右侧操作图标的侧栏行由单个父 `TouchArea` 包裹整行以避免悬停闪烁；卡片与模态弹窗绑定 `height: body.preferred-height` 与 `alignment: start` 以避免异常拉伸空白。
+- **交互稳定性**：含右侧操作图标的侧栏行由单个父 `TouchArea` 包裹整行以避免悬停闪烁；卡片与模态弹窗绑定 `height: body.preferred-height` 与 `alignment: start` 以避免异常拉伸空白；自定义无边框窗口的最大化状态直接绑定窗口真实 `maximized` 属性，以兼容窗口管理器边缘吸附或快捷键触发的最大化。
 
 ## 开发、测试与补丁规范
 

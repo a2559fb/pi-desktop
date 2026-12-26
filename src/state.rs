@@ -99,6 +99,7 @@ pub struct SessionViewState {
     pub telemetry: BridgeTelemetry,
     pub messages: Vec<ChatMessageState>,
     pub visible_turn_limit: usize,
+    pub history_loaded: bool,
     pub last_models_signature: String,
     pub streaming_msg_idx: Option<usize>,
     pub stream_msg_started: Option<Instant>,
@@ -135,6 +136,7 @@ impl SessionViewState {
     }
 
     pub fn load_messages_from_rpc(&mut self, raw_messages: &[Value]) {
+        self.history_loaded = true;
         self.messages.clear();
         self.tool_lookup.clear();
         self.streaming_msg_idx = None;
@@ -1437,6 +1439,7 @@ pub struct AppState {
     pub sessions_list: Vec<BridgeSessionSummary>,
     pub branches: HashMap<String, String>,
     pub active_session_key: Option<String>,
+    pub select_request_seq: u64,
     pub sessions: HashMap<String, SessionViewState>,
     pub control_dialogs: Vec<ExtensionUiRequest>,
     pub analytics: BridgeAnalyticsData,
@@ -1481,6 +1484,7 @@ impl Default for AppState {
             show_archived: false,
             projects_dirty: false,
             active_session_key: None,
+            select_request_seq: 0,
             sessions: HashMap::new(),
             control_dialogs: Vec::new(),
             analytics: BridgeAnalyticsData::default(),

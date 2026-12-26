@@ -536,7 +536,7 @@ export component Composer inherits Rectangle {
                                 }
                             }
 
-                            // Right: Context Ring Button + Stop (when streaming) + Circular Send Button
+                            // Right: Context Ring Button + Merged Stop/Send Circular Button
                             HorizontalLayout {
                                 spacing: 6px;
                                 alignment: end;
@@ -584,47 +584,41 @@ export component Composer inherits Rectangle {
                                     }
                                 }
 
-                                if root.is-streaming : VerticalLayout {
-                                    alignment: center;
-                                    ActionButton {
-                                        label: @tr("Stop");
-                                        has-icon: true;
-                                        icon: @image-url("../../assets/icons/square.svg");
-                                        danger: true;
-                                        btn-height: 28px;
-                                        pad-h: 10px;
-                                        icon-size: 11px;
-                                        font-size: 12px;
-                                        clicked => { root.abort-run(); }
-                                    }
-                                }
-
                                 VerticalLayout {
                                     alignment: center;
                                     send-btn := Rectangle {
-                                        property <bool> can-send: root.editor-text != "" || root.attachments.length > 0;
+                                        property <bool> has-content: root.editor-text != "" || root.attachments.length > 0;
+                                        property <bool> show-stop: root.is-streaming && !has-content;
                                         width: 30px;
                                         height: 30px;
                                         border-radius: 15px;
-                                        background: can-send
-                                            ? (send-ta.has-hover ? Theme.accent-hover : Theme.accent-solid)
-                                            : Theme.send-disabled-bg;
+                                        background: show-stop
+                                            ? Theme.error
+                                            : (has-content
+                                                ? (send-ta.has-hover ? Theme.accent-hover : Theme.accent-solid)
+                                                : Theme.send-disabled-bg);
 
                                         Image {
-                                            width: 15px;
-                                            height: 15px;
+                                            width: send-btn.show-stop ? 12px : 15px;
+                                            height: send-btn.show-stop ? 12px : 15px;
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
-                                            source: @image-url("../../assets/icons/arrow-up.svg");
-                                            colorize: send-btn.can-send ? Theme.accent-fg : Theme.send-disabled-fg;
+                                            source: send-btn.show-stop
+                                                ? @image-url("../../assets/icons/square.svg")
+                                                : @image-url("../../assets/icons/arrow-up.svg");
+                                            colorize: send-btn.show-stop
+                                                ? #ffffff
+                                                : (send-btn.has-content ? Theme.accent-fg : Theme.send-disabled-fg);
                                             image-fit: contain;
                                         }
 
                                         send-ta := TouchArea {
                                             changed pressed => { Interaction.pointer-down = self.pressed; }
-                                            property <string> send-tip: root.is-streaming ? @tr("Send steering instruction (Enter)") : @tr("Send message (Enter)");
-                                            enabled: send-btn.can-send;
-                                            mouse-cursor: send-btn.can-send ? pointer : default;
+                                            property <string> send-tip: send-btn.show-stop
+                                                ? @tr("Stop")
+                                                : (root.is-streaming ? @tr("Send steering instruction (Enter)") : @tr("Send message (Enter)"));
+                                            enabled: send-btn.show-stop || send-btn.has-content;
+                                            mouse-cursor: (send-btn.show-stop || send-btn.has-content) ? pointer : default;
                                             changed has-hover => {
                                                 if (self.has-hover) {
                                                     TooltipHub.enter(self.send-tip, send-btn.absolute-position.x, send-btn.absolute-position.y, send-btn.width, send-btn.height);
@@ -634,7 +628,11 @@ export component Composer inherits Rectangle {
                                             }
                                             clicked => {
                                                 TooltipHub.hide();
-                                                root.send-prompt(root.is-streaming ? "steer" : "default");
+                                                if (send-btn.show-stop) {
+                                                    root.abort-run();
+                                                } else {
+                                                    root.send-prompt(root.is-streaming ? "steer" : "default");
+                                                }
                                             }
                                         }
                                     }

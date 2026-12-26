@@ -21,6 +21,8 @@
 ## 3. 窗口、路由与视觉体系
 
 - 主窗口启用 `no-frame: true` 与 `resize-border-width: 6px`，使用中性单色 Antigravity 风格 `Theme` 令牌（`system` / `light` / `dark`），并同步 `Palette.color-scheme` 以保证内置控件在深色模式下配色一致。Linux 下跟随系统模式由 Rust 侧读取 XDG Desktop Portal、GNOME `gsettings` 或 KDE 配置并轮询变化，写入 `system-dark` 属性。
+- 窗口最大化状态直接读取 Slint 窗口根元素的 `maximized` 属性并据此切换边框内缩与标题栏还原图标；最大化按钮通过 `Window::set_maximized` 切换真实窗口状态，使窗口管理器边缘吸附、快捷键等外部方式触发的最大化与还原同样同步到自绘标题栏。
+- [app.slint](../ui/app.slint) 额外导出 `AppTray`（`SystemTrayIcon`），提供显示窗口、新建对话与退出菜单项；关闭主窗口仅隐藏窗口并保持后台与托盘运行，退出经托盘菜单执行。`main.rs` 使用不因窗口隐藏而退出的 `run_event_loop_until_quit` 并在退出后等待后台会话池清理完成。
 - [titlebar.slint](../ui/components/titlebar.slint) 左侧与侧边栏无缝衔接，展示单色 Pi 图标、侧栏折叠按钮与搜索切换按钮；中部展示项目切换胶囊/面包屑与标题；右侧仅保留最小化、最大化/还原、关闭三个窗口管理按钮。
 - `active-page` 四页路由：`0` 对话页（默认）、`1` 统计页（`AnalyticsView`）、`2` 全局设置页（`SettingsView`）、`3` 独立项目设置页（`ProjectSettingsView`，由侧栏项目项齿轮按钮进入）。
 - 标题栏面包屑仅显示首行，项目名和会话名分别限制字符数和像素宽度，截断不影响实际名称或工作目录。
@@ -28,7 +30,8 @@
 
 ## 4. 对话流排版与渐进加载
 
-- **轮次结构**：[ui_bridge.rs](../src/ui_bridge.rs) 将一轮对话整合为交替的 `work`（相邻正文输出之间的思考与连续工具调用）、`message`（正文 Markdown）与 `error` 段，仅在整轮末尾展示一次操作栏与统计（模型、总 Token、相对时间）。
+- **轮次结构**：[ui_bridge.rs](../src/ui_bridge.rs) 将一轮对话整合为交替的 `work`（相邻正文输出之间的思考与连续工具调用）、`message`（正文 Markdown）与 `error` 段，仅在整轮末尾展示一次操作栏与统计（模型、相对时间），不展示每条消息的 Token 数。
+- **会话切换无空页闪现**：切换尚未加载历史的会话时保持旧对话内容显示，待 worker 握手与历史消息加载完成后一次性切换到新会话；切换请求带序号校验，过期的异步结果只缓存数据不覆盖当前视图。
 - **活动流与运行状态**：运行中的会话不再自动展开 `work` 段，也不额外显示浮动“处理中”提示条或独立活动流卡片；活动流直接作为最新一个“过程”块的内部内容，折叠时在透明定高视口内滚动显示最新若干条（含思考摘要/思考文本前缀/思考中提示、正在准备工具调用或生成输出、正在调用/执行工具，末位固定为“处理中…”），展开时显示完整版本（详细思考与工具条目；纯流式输出则由无高度上限的完整活动列表组成）。展开 `work` 段后，思考摘要与合并工具行相对正文缩进一级（`16px`），展开条目后的单条 `ToolCallRow` 再缩进一级（相对正文 `32px`）；正文始终位于主列。思考内容按“思考总结 → 思考文本前若干字符 → 思考中占位”回退。摘要解析行内 Markdown 后再单行省略，展开时复用正文 Markdown 渲染。仅同一条助手消息中没有正文隔开的思考与工具共用一行，且合并后只保留一个展开控件；收起条目时保留各工具的详情状态。
 - **增量刷新与滚动跟随**：运行中仅当用户位于消息列表底部且未处于手动滚动冷却期时才随更新自动滚动，向上拖动后保持用户视口不动，并通过底部按钮回到底部。刷新对话/操作栏模型时按行增量更新并复用未变化的段落、嵌套模型与活动流行，活动流更新不触碰过程块外壳；所有 `TouchArea` 按压状态同步到全局 `Interaction.pointer-down`，指针按下期间延后刷新，避免与点击、开关和拖拽操作冲突。
 - **滚动与折行约束**：[message_list.slint](../ui/components/message_list.slint) 的 `ScrollView` 必须同时显式绑定：
@@ -37,11 +40,13 @@
   并用显式定位与裁剪的容器将 `msg-col` 宽度锁定为与下方 `Composer` 一致。`CodeCard`、`ToolCallRow` 展开区、`MarkdownBlockView`、`WorkSegmentView` 及消息文本统一设置 `min-width: 0px`，避免超长无空格 JSON 或路径撑宽列宽引发右移，同时确保垂直滚动始终生效。
 - **尾窗口渐进加载**：[state.rs](../src/state.rs) 定义 `INITIAL_VISIBLE_TURNS` 与 `LOAD_OLDER_BATCH_TURNS`。打开或切换会话时仅解析并渲染末尾可见轮次，通过 `16ms` 定时器在布局稳定后滚动到底部；接近顶部滚动或点击 `Load earlier messages` 按钮时向上加载更早批次，并通过 `content-height` 增量补偿保持视口不跳动。
 
-输入框按排版高度增高，达到上限后内部垂直滚动并跟随光标。Enter 发送，Shift+Enter 换行并续写编号、项目符号或任务清单，空列表项结束列表；斜杠命令候选使用上下键选择、Tab 补全、Esc 关闭。续写逻辑使用 UTF-8 字节偏移，见 [composer.rs](../src/composer.rs)。
+输入框按排版高度增高，达到上限后内部垂直滚动并跟随光标。Enter 发送，Shift+Enter 换行并续写编号、项目符号或任务清单，空列表项结束列表；斜杠命令候选使用上下键选择、Tab 补全、Esc 关闭。续写逻辑使用 UTF-8 字节偏移，见 [composer.rs](../src/composer.rs)。输入框右下角仅保留一个圆形按钮：运行中且输入框为空时显示停止按钮并中止当前轮次，输入框有内容时显示发送按钮（运行中发送引导指令）。
 
 ## 5. 控件、浮层与弹窗规范
 
 - **防闪烁悬停行**：[sidebar.slint](../ui/components/sidebar.slint) 中包含操作按钮的项目行与会话行统一由单个父 `TouchArea` 包裹整行及子 `IconButton`，避免鼠标移入右侧按钮时触发行悬停状态反复切换。
+- **上下文菜单**：侧栏项目行、会话行以及对话中的用户消息/助手消息块使用 Slint 内置 `ContextMenuArea` 提供右键菜单（项目新建对话、设置、置顶、归档、删除；会话打开、重命名、删除；消息复制与分叉/会话树），由平台原生菜单或内置菜单回退渲染。
+- **项目文件夹管理**：侧栏项目行不再提供单独的“添加文件夹”按钮，项目文件夹的添加、移除与删除项目统一收敛到项目设置页的 `Project Folders` 卡片，各目录仍作为独立配置作用域。
 - **全局悬浮提示**：[theme.slint](../ui/theme.slint) 中的 `TooltipHub`（由 [app.slint](../ui/app.slint) 重新导出）配合延迟 `Timer` 驱动顶层 [TooltipOverlay](../ui/components/common.slint)。提示框本身不挂载 `TouchArea`，确保不遮挡点击、不被 `ScrollView` 裁剪。
 - **动态锚定浮层**（[popovers.slint](../ui/components/popovers.slint)）：
   - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；底部仅保留 `Manage Models`。

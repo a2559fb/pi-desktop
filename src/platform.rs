@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use base64::Engine;
 use tokio::process::Command;
@@ -85,55 +86,54 @@ pub fn open_external_url(url: &str) {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderPickResult {
-    Selected(PathBuf),
+    Selected(Vec<PathBuf>),
     Cancelled,
     Unavailable,
 }
 
-pub async fn pick_folder_dialog() -> FolderPickResult {
+/// Pick one or more project folders. The first selected folder becomes the project root.
+pub async fn pick_folders_dialog() -> FolderPickResult {
     #[cfg(target_os = "linux")]
     {
-        let is_kde = std::env::var("XDG_CURRENT_DESKTOP")
-            .unwrap_or_default()
-            .to_ascii_uppercase()
-            .contains("KDE");
-        let candidates: [(&str, &[&str]); 2] = if is_kde {
-            [
-                ("kdialog", &["--getexistingdirectory", "."]),
-                (
-                    "zenity",
-                    &[
-                        "--file-selection",
-                        "--directory",
-                        "--title=Open Project Folder",
-                    ],
-                ),
-            ]
-        } else {
-            [
-                (
-                    "zenity",
-                    &[
-                        "--file-selection",
-                        "--directory",
-                        "--title=Open Project Folder",
-                    ],
-                ),
-                ("kdialog", &["--getexistingdirectory", "."]),
-            ]
-        };
-
-        for (bin, args) in candidates {
-            if let Ok(out) = Command::new(bin).args(args).output().await {
-                if out.status.success() {
-                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !p.is_empty() {
-                        return FolderPickResult::Selected(PathBuf::from(p));
-                    }
+        // Zenity supports selecting multiple directories in one dialog.
+        if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--directory",
+                "--multiple",
+                "--separator=\n",
+                "--title=Open Project Folder",
+            ])
+            .output()
+            .await
+        {
+            if out.status.success() {
+                let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                if paths.is_empty() {
+                    return FolderPickResult::Cancelled;
                 }
-                // User cancelled or closed the dialog — do NOT fall through to another dialog.
-                return FolderPickResult::Cancelled;
+                return FolderPickResult::Selected(paths);
             }
+            return FolderPickResult::Cancelled;
+        }
+        // KDialog only exposes a single-directory picker.
+        if let Ok(out) = Command::new("kdialog")
+            .args(["--getexistingdirectory", "."])
+            .output()
+            .await
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return FolderPickResult::Selected(vec![PathBuf::from(p)]);
+                }
+            }
+            return FolderPickResult::Cancelled;
         }
         FolderPickResult::Unavailable
     }
@@ -150,7 +150,7 @@ pub async fn pick_folder_dialog() -> FolderPickResult {
             if out.status.success() {
                 let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !p.is_empty() {
-                    return FolderPickResult::Selected(PathBuf::from(p));
+                    return FolderPickResult::Selected(vec![PathBuf::from(p)]);
                 }
             }
             return FolderPickResult::Cancelled;
@@ -168,12 +168,65 @@ pub async fn pick_folder_dialog() -> FolderPickResult {
             if out.status.success() {
                 let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !p.is_empty() {
-                    return FolderPickResult::Selected(PathBuf::from(p));
+                    return FolderPickResult::Selected(vec![PathBuf::from(p)]);
                 }
             }
             return FolderPickResult::Cancelled;
         }
         FolderPickResult::Unavailable
+    }
+}
+
+/// Send a desktop notification without blocking the caller.
+pub fn send_system_notification(title: &str, body: &str) {
+    let title: String = title.trim().chars().take(120).collect();
+    let body: String = body.trim().chars().take(320).collect();
+    if title.is_empty() && body.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "pi-desktop", "--", &title, &body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+                &title,
+                &body,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(5000, $env:PI_DESKTOP_NOTIFY_TITLE, $env:PI_DESKTOP_NOTIFY_BODY, 'Info'); Start-Sleep -Milliseconds 6000; $n.Dispose()"#;
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .env("PI_DESKTOP_NOTIFY_TITLE", &title)
+            .env("PI_DESKTOP_NOTIFY_BODY", &body)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (title, body);
     }
 }
 
