@@ -17,12 +17,12 @@ use uuid::Uuid;
 
 use crate::{
     AttachmentChipItem, BreakdownRowItem, CatalogModelItem, CatalogProviderItem, ChatTurnItem,
-    CommandSuggestionItem, ContextPopoverData, DailyMetricBar, EffortMapRow, ExtensionDialogState,
-    LiveActivityItem, MainWindow, MarkdownBlockItem, MarkdownListRow, ModelOptionItem,
-    ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, SessionListItem, SettingToggleItem,
-    StatusBarModuleItem, StatusChipItem, StatusKvItem, StringEntryItem, TableRowItem,
-    ThinkingLevelOptionItem, ToastItem, ToolCallViewItem, TreeNodeItem, TurnSegmentItem,
-    WidgetCardItem, WorkEntryItem,
+    CommandDialogItem, CommandSuggestionItem, ContextPopoverData, DailyMetricBar, EffortMapRow,
+    ExtensionDialogState, LiveActivityItem, MainWindow, MarkdownBlockItem, MarkdownListRow,
+    ModelOptionItem, ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, SessionListItem,
+    SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusKvItem, StringEntryItem,
+    TableRowItem, ThinkingLevelOptionItem, ToastItem, ToolCallViewItem, TreeNodeItem,
+    TurnSegmentItem, WidgetCardItem, WorkEntryItem,
 };
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
@@ -35,9 +35,10 @@ use pi_desktop::protocol::{
 };
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
-    ActivePage, AppState, ChatMessageState, CommandOutput, EffortMapEntry, PendingAttachment,
-    SessionViewState, ToolCallState, WidgetState, format_duration_human, format_duration_short,
-    format_thinking_preview, format_turn_time, summarize_tool_calls_localized,
+    ActivePage, AppState, ChatMessageState, CommandDialogItemData, CommandDialogState,
+    CommandOutput, EffortMapEntry, PendingAttachment, SessionViewState, ToolCallState, WidgetState,
+    format_duration_human, format_duration_short, format_thinking_preview, format_turn_time,
+    summarize_tool_calls_localized,
 };
 use pi_desktop::status_bar::{
     STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, extract_percent_from_text,
@@ -93,7 +94,7 @@ pub enum UiCommand {
     ToggleModelProvider(String),
     FocusModelOption(String, String, bool, i32),
     ClearModelFocus,
-    SelectModelWithEffort(String, String, String),
+    SelectModelWithEffort(String, String, String, bool),
     AttachImage,
     RemoveAttachment(String),
     ToggleThinking(String),
@@ -112,9 +113,6 @@ pub enum UiCommand {
         tab: i32,
         provider: String,
     },
-    OpenSessionSearch,
-    OpenTrustSettings,
-    OpenMcpSettings,
     ReloadRuntime,
     SetSessionName(String),
     ShowOutput(String, String),
@@ -122,6 +120,13 @@ pub enum UiCommand {
     DismissCommandOutput,
     ImportSession(String),
     LogoutProvider(String),
+    OpenCommandDialog {
+        kind: String,
+        arg: String,
+    },
+    CommandDialogAction(String, String),
+    CommandDialogSaveText(String),
+    DismissCommandDialog,
     SettingsSaveMcpJson(String),
     ShareSession,
     BugReport(String),
@@ -393,7 +398,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_toggle_model_provider, p => UiCommand::ToggleModelProvider(p.to_string()));
     bind!(on_focus_model_option, p, id, r, idx => UiCommand::FocusModelOption(p.to_string(), id.to_string(), r, idx));
     bind!(on_clear_model_focus, => UiCommand::ClearModelFocus);
-    bind!(on_select_model_with_effort, p, id, lvl => UiCommand::SelectModelWithEffort(p.to_string(), id.to_string(), lvl.to_string()));
+    bind!(on_select_model_with_effort, p, id, lvl => UiCommand::SelectModelWithEffort(p.to_string(), id.to_string(), lvl.to_string(), false));
     bind!(on_attach_image, => UiCommand::AttachImage);
     bind!(on_remove_attachment, id => UiCommand::RemoveAttachment(id.to_string()));
     ui.on_continue_list(|text, pos| {
@@ -415,6 +420,9 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_copy_text, s => UiCommand::CopyText(s.to_string()));
     bind!(on_copy_command_output, s => UiCommand::CopyText(s.to_string()));
     bind!(on_dismiss_command_output, => UiCommand::DismissCommandOutput);
+    bind!(on_command_dialog_action, id, kind => UiCommand::CommandDialogAction(id.to_string(), kind.to_string()));
+    bind!(on_command_dialog_save_text, t => UiCommand::CommandDialogSaveText(t.to_string()));
+    bind!(on_command_dialog_close, => UiCommand::DismissCommandDialog);
     bind!(on_settings_save_mcp_json, j => UiCommand::SettingsSaveMcpJson(j.to_string()));
     bind!(on_sign_out_provider, id => UiCommand::LogoutProvider(id.to_string()));
     bind!(on_link_clicked, u => UiCommand::LinkClicked(u.to_string()));
@@ -731,6 +739,67 @@ pub(super) async fn show_command_output(
         text: text.into(),
     });
     sync_command_output(ui, state).await;
+}
+
+async fn sync_command_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let dialog = state.lock().await.command_dialog.clone();
+    let (open, kind, title, subtitle, text, selection, items) = match dialog {
+        Some(d) => {
+            let items: Vec<CommandDialogItem> = d
+                .items
+                .into_iter()
+                .map(|item: CommandDialogItemData| CommandDialogItem {
+                    id: SharedString::from(item.id),
+                    title: SharedString::from(item.title),
+                    subtitle: SharedString::from(item.subtitle),
+                    trailing: SharedString::from(item.trailing),
+                    action: SharedString::from(item.action),
+                    active: item.active,
+                })
+                .collect();
+            (
+                true,
+                d.kind,
+                d.title,
+                d.subtitle,
+                d.text,
+                d.selection,
+                items,
+            )
+        }
+        None => (
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+        ),
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_command_dialog_open(open);
+                u.set_command_dialog_kind(SharedString::from(kind));
+                u.set_command_dialog_title(SharedString::from(title));
+                u.set_command_dialog_subtitle(SharedString::from(subtitle));
+                u.set_command_dialog_text(SharedString::from(text));
+                u.set_command_dialog_selection(SharedString::from(selection));
+                u.set_command_dialog_items(ModelRc::from(Rc::new(VecModel::from(items))));
+            }
+        }
+    });
+}
+
+pub(super) async fn show_command_dialog(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    dialog: Option<CommandDialogState>,
+) {
+    state.lock().await.command_dialog = dialog;
+    sync_command_dialog(ui, state).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1561,49 +1630,14 @@ async fn handle_ui_command(
                 let _ = cmd_tx.send(UiCommand::RefreshCatalog);
             }
         }
-        UiCommand::OpenSessionSearch => {
-            state.lock().await.active_page = ActivePage::Conversations;
-            let _ = slint::invoke_from_event_loop({
-                let ui = ui.clone();
-                move || {
-                    if let Some(u) = ui.upgrade() {
-                        u.set_active_page(0);
-                        u.set_sidebar_search_open(true);
-                    }
-                }
-            });
+        UiCommand::OpenCommandDialog { kind, arg } => {
+            commands::open_dialog(&kind, &arg, ui, pool, state).await;
         }
-        UiCommand::OpenTrustSettings => {
-            let (cwd, standalone) = {
-                let st = state.lock().await;
-                let cwd = st.active_cwd().unwrap_or_default();
-                let standalone = cwd.is_empty() || st.is_conversations_cwd(&cwd);
-                (cwd, standalone)
-            };
-            if standalone {
-                let _ = cmd_tx.send(UiCommand::OpenSettingsTab {
-                    tab: 0,
-                    provider: String::new(),
-                });
-            } else {
-                let _ = cmd_tx.send(UiCommand::OpenProjectSettings(cwd));
-            }
+        UiCommand::CommandDialogAction(id, action) => {
+            commands::dialog_action(&id, &action, ui, pool, state, toasts, cmd_tx).await;
         }
-        UiCommand::OpenMcpSettings => {
-            let (cwd, standalone) = {
-                let st = state.lock().await;
-                let cwd = st.active_cwd().unwrap_or_default();
-                let standalone = cwd.is_empty() || st.is_conversations_cwd(&cwd);
-                (cwd, standalone)
-            };
-            if standalone {
-                let _ = cmd_tx.send(UiCommand::OpenSettingsTab {
-                    tab: 2,
-                    provider: String::new(),
-                });
-            } else {
-                let _ = cmd_tx.send(UiCommand::OpenProjectSettings(cwd));
-            }
+        UiCommand::CommandDialogSaveText(text) => {
+            commands::dialog_save_text(&text, ui, pool, state).await;
         }
         UiCommand::SearchSessions(q) => {
             state.lock().await.sidebar_search = q;
@@ -2953,7 +2987,7 @@ async fn handle_ui_command(
                 }
             });
         }
-        UiCommand::SelectModelWithEffort(provider, model_id, level) => {
+        UiCommand::SelectModelWithEffort(provider, model_id, level, from_command) => {
             let _ = slint::invoke_from_event_loop({
                 let ui = ui.clone();
                 move || {
@@ -2997,17 +3031,35 @@ async fn handle_ui_command(
                                 }
                             }
                             Ok(resp) => {
-                                push_toast(
-                                    &ui_c,
-                                    &toasts_c,
-                                    resp.error.unwrap_or_else(|| "Failed to switch model".to_string()),
-                                    "error",
-                                )
-                                .await;
+                                let message = resp
+                                    .error
+                                    .unwrap_or_else(|| "Failed to switch model".to_string());
+                                if from_command {
+                                    show_command_output(
+                                        &ui_c,
+                                        &state_c,
+                                        tr("Model", "模型"),
+                                        message,
+                                    )
+                                    .await;
+                                } else {
+                                    push_toast(&ui_c, &toasts_c, message, "error").await;
+                                }
                                 return;
                             }
                             Err(e) => {
-                                push_toast(&ui_c, &toasts_c, format!("Model switch error: {e}"), "error").await;
+                                let message = format!("Model switch error: {e}");
+                                if from_command {
+                                    show_command_output(
+                                        &ui_c,
+                                        &state_c,
+                                        tr("Model", "模型"),
+                                        message,
+                                    )
+                                    .await;
+                                } else {
+                                    push_toast(&ui_c, &toasts_c, message, "error").await;
+                                }
                                 return;
                             }
                         }
@@ -3048,6 +3100,17 @@ async fn handle_ui_command(
                     }
                     sync_active_chat(&ui_c, &state_c, false).await;
                     sync_footer(&ui_c, &state_c).await;
+                    if from_command {
+                        let result = if level.is_empty() {
+                            format!("{provider}/{model_id}")
+                        } else {
+                            format!(
+                                "{provider}/{model_id} · {}{level}",
+                                tr("thinking ", "思考级别 ")
+                            )
+                        };
+                        show_command_output(&ui_c, &state_c, tr("Model", "模型"), result).await;
+                    }
                 });
             }
         }
@@ -5130,6 +5193,10 @@ async fn handle_ui_command(
             state.lock().await.command_output = None;
             sync_command_output(ui, state).await;
         }
+        UiCommand::DismissCommandDialog => {
+            state.lock().await.command_dialog = None;
+            sync_command_dialog(ui, state).await;
+        }
         UiCommand::QuitApp => {
             let _ = cmd_tx.send(UiCommand::Shutdown);
         }
@@ -5759,6 +5826,72 @@ mod window_tests {
         });
         key("新".into());
         assert_eq!(ui.get_composer_text(), "新");
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn slash_command_popup_scrolls_with_wheel_and_keeps_selection_visible() {
+        use super::*;
+        use slint::platform::{Key, WindowEvent, software_renderer::*};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        slint::platform::set_platform(Box::new(crate::SoftwarePreviewPlatform {
+            window: window.clone(),
+        }))
+        .unwrap();
+        let ui = crate::create_window().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        wire_ui_callbacks(&ui, tx);
+        ui.set_has_session(true);
+        ui.set_composer_text(SharedString::from("/"));
+        ui.set_command_suggestions(ModelRc::from(Rc::new(VecModel::from(
+            (0..29)
+                .map(|i| CommandSuggestionItem {
+                    name: SharedString::from(format!("cmd-{i}")),
+                    description: SharedString::from(format!("Command description {i}")),
+                    source: SharedString::from("desktop"),
+                })
+                .collect::<Vec<_>>(),
+        ))));
+        ui.set_show_commands(true);
+        ui.show().unwrap();
+        let render = || {
+            let mut buffer = vec![slint::Rgb8Pixel::default(); 1280 * 800];
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, 1280);
+            });
+            buffer
+                .into_iter()
+                .flat_map(|p| [p.r, p.g, p.b])
+                .collect::<Vec<_>>()
+        };
+        let before = render();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(600., 480.),
+        });
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(600., 480.),
+            delta_x: 0.,
+            delta_y: -160.0,
+        });
+        let after_wheel = render();
+        assert_ne!(
+            before, after_wheel,
+            "wheel over command list must scroll it"
+        );
+        for _ in 0..14 {
+            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::DownArrow.into(),
+            });
+            ui.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::DownArrow.into(),
+            });
+        }
+        let after_keys = render();
+        assert_ne!(
+            after_wheel, after_keys,
+            "keyboard selection must keep item in view"
+        );
         ui.hide().unwrap();
     }
 
@@ -7122,6 +7255,7 @@ async fn sync_all(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     sync_footer(ui, state).await;
     sync_dialog(ui, state).await;
     sync_command_output(ui, state).await;
+    sync_command_dialog(ui, state).await;
 }
 
 async fn cleanup_abandoned_draft(pool: &Arc<SessionPool>, state: &Arc<Mutex<AppState>>) {

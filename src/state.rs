@@ -1424,6 +1424,27 @@ pub struct CommandOutput {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CommandDialogItemData {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub trailing: String,
+    pub action: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandDialogState {
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub text: String,
+    pub selection: String,
+    pub target: String,
+    pub items: Vec<CommandDialogItemData>,
+}
+
 pub struct AppState {
     pub active_page: ActivePage,
     pub sidebar_search: String,
@@ -1467,6 +1488,7 @@ pub struct AppState {
     pub status_bar_config: StatusBarConfig,
     pub settings_tab: i32,
     pub command_output: Option<CommandOutput>,
+    pub command_dialog: Option<CommandDialogState>,
     pub active_worker_count: usize,
 }
 
@@ -1515,6 +1537,7 @@ impl Default for AppState {
             status_bar_config: StatusBarConfig::default(),
             settings_tab: 0,
             command_output: None,
+            command_dialog: None,
             active_worker_count: 0,
         }
     }

@@ -44,15 +44,15 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 
 [命令路由](../src/ui_bridge/commands.rs) 在清空草稿、标记首条消息之前区分桌面动作、Pi 资源命令和普通输入：
 
-- `/new`、`/settings`、`/model [模型]`、`/thinking [级别]` 使用桌面端对应操作。
+- `/new`、`/settings`、`/model [模型]`、`/thinking [级别]` 使用桌面端对应操作；带参数切换模型或思考级别后在输出卡片中显示结果。
 - `/name [标题]`、`/session`、`/copy` 分别用于查看或修改会话名称、查看统计、复制最近回复。
-- `/compact [指令]`、`/export [路径]` 分别调用压缩和 HTML 导出接口。JSONL 导出需要在 Pi 终端执行。
+- `/compact [指令]`、`/export [路径]` 分别调用压缩和 HTML 导出接口；指定 `.jsonl` 时直接将当前会话文件复制到目标路径。
 - `/tree` 打开会话树；`/fork` 使用 `get_fork_messages` 提供分叉选项。`fork` 与 `clone` 都会替换进程中的活动会话。成功后重新握手并迁移 worker 的路由，保留原会话历史；`fork` 返回的原文进入新草稿，不自动发送。取消时不迁移。
 - `/reload` 调用 `desktop:reload` 并重新握手。扩展在 `session_shutdown` 时撤销延迟回调，不在重载后访问旧上下文。
 - 扩展命令、提示词模板及技能以 `get_commands` 为准，通过 `prompt` 交由 Pi 处理。流式期间通过 `streamingBehavior` 保留排队方式。模板与技能展开后可能触发模型调用。
-- 输入 `/` 时补全菜单一次性列出全部桌面内置指令与 Pi 发现的扩展命令、模板和技能，列表在弹窗内可滚动，不再截断条目。
-- 命令执行结果与错误统一写入输入框上方的可关闭输出卡片（支持复制与滚动），扩展命令期间由 `notify` 返回的文本也显示在该卡片，不作为系统通知发送。
-- 不依赖 Pi RPC 的终端指令均由桌面端提供对应实现并跳转：`/login`、`/logout`、`/scoped-models`、`/llama` 打开 Provider/模型管理器（退出登录调用 Pi 公开的 `pi auth logout` CLI，不直接读写凭据文件）；`/resume` 打开侧栏搜索；`/trust` 打开项目信任设置或全局默认信任设置；`/mcp` 打开项目或全局 MCP 配置编辑器；`/import` 通过文件选择器调用 `switch_session` 并迁移 worker 键；`/export *.jsonl` 复制当前会话 JSONL；`/share` 导出 HTML 并尝试通过 `gh gist create` 生成链接；`/bug` 生成不含凭据和对话正文的本地诊断报告；`/hotkeys` 与 `/changelog` 在卡片中展示内容；`/quit` 退出桌面端。
+- 输入 `/` 时补全菜单一次性列出全部桌面内置指令与 Pi 发现的扩展命令、模板和技能，列表具有显式内容高度、可见滚动条、滚轮滚动及上下键选中项自动定位，不再截断条目。
+- 命令执行结果与错误统一写入输入框上方的可关闭输出卡片（高度随短文本收紧、长文本最高 `180px` 并可滚动，支持复制），扩展命令期间由 `notify` 返回的文本也显示在该卡片，不作为系统通知发送。
+- 不依赖 Pi RPC 的终端指令均在当前对话上方弹出居中命令对话框：`/login`、`/logout`、`/llama` 列出 Provider 并可进入配置器或调用 Pi 公开的 `pi auth logout` CLI（不直接读写凭据文件）；`/scoped-models` 切换 `enabledModels`；`/resume` 从会话列表打开历史会话；`/trust` 直接切换当前项目信任决策；`/mcp` 在可滚动 JSON 编辑器中保存项目或全局 `mcp.json`。`/import` 通过文件选择器调用 `switch_session` 并迁移 worker 键；`/share` 导出 HTML 并尝试通过 `gh gist create` 生成链接；`/bug` 生成不含凭据和对话正文的本地诊断报告；`/hotkeys` 与 `/changelog` 在输出卡片中展示内容；`/quit` 退出桌面端。
 - 未识别的指令保留草稿并在卡片中提示，不回退为模型输入。以多级绝对路径开头的普通消息仍按文本处理。
 
 ## 4. 持久化与配置作用域

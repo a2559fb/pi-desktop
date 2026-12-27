@@ -42,15 +42,16 @@ pub(super) fn needs_worker(cmd: &UiCommand) -> bool {
             | UiCommand::NewChatInProject(_)
             | UiCommand::SelectPage(_)
             | UiCommand::OpenSettingsTab { .. }
-            | UiCommand::OpenSessionSearch
-            | UiCommand::OpenTrustSettings
-            | UiCommand::OpenMcpSettings
             | UiCommand::ShowOutput(_, _)
             | UiCommand::CopyText(_)
             | UiCommand::CommandCopy(_)
             | UiCommand::QuitApp
             | UiCommand::LogoutProvider(_)
             | UiCommand::BugReport(_)
+            | UiCommand::OpenCommandDialog { .. }
+            | UiCommand::CommandDialogAction(_, _)
+            | UiCommand::CommandDialogSaveText(_)
+            | UiCommand::DismissCommandDialog
             | UiCommand::OpenProjectSettings(_)
     )
 }
@@ -86,38 +87,42 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
     };
     let bare = args.is_empty();
     let cmd = match name {
-        "login" => OpenSettingsTab {
-            tab: 3,
-            provider: args.trim().to_string(),
+        "login" => OpenCommandDialog {
+            kind: "login".into(),
+            arg: args.trim().to_string(),
         },
-        "logout" if bare => OpenSettingsTab {
-            tab: 3,
-            provider: String::new(),
+        "logout" => OpenCommandDialog {
+            kind: "logout".into(),
+            arg: args.trim().to_string(),
         },
-        "logout" => LogoutProvider(args.trim().to_string()),
         "new" if bare => NewChatInProject(sv.cwd.clone()),
         "fork" if bare => OpenForkModal,
         "tree" if bare => OpenTreeModal,
         "clone" if bare => TreeClone,
         "settings" if bare => SelectPage(2),
-        "scoped-models" if bare => OpenSettingsTab {
-            tab: 3,
-            provider: String::new(),
+        "scoped-models" if bare => OpenCommandDialog {
+            kind: "models".into(),
+            arg: String::new(),
         },
-        "llama" => OpenSettingsTab {
-            tab: 3,
-            provider: if bare {
-                "llama".into()
-            } else {
-                args.trim().into()
-            },
+        "llama" => OpenCommandDialog {
+            kind: "llama".into(),
+            arg: args.trim().to_string(),
         },
-        "resume" => OpenSessionSearch,
+        "resume" => OpenCommandDialog {
+            kind: "sessions".into(),
+            arg: args.trim().to_string(),
+        },
         "import" => ImportSession(args.trim().to_string()),
         "share" if bare => ShareSession,
         "bug" => BugReport(args.to_string()),
-        "trust" if bare => OpenTrustSettings,
-        "mcp" if bare => OpenMcpSettings,
+        "trust" if bare => OpenCommandDialog {
+            kind: "trust".into(),
+            arg: String::new(),
+        },
+        "mcp" if bare => OpenCommandDialog {
+            kind: "mcp".into(),
+            arg: String::new(),
+        },
         "hotkeys" if bare => ShowOutput(tr("Hotkeys", "快捷键").to_string(), hotkeys_text()),
         "changelog" if bare => ShowOutput(
             tr("Changelog", "更新日志").to_string(),
@@ -172,7 +177,12 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
                     "Use /model to choose an available model.",
                     "请通过 /model 选择可用模型。",
                 ))?;
-            SelectModelWithEffort(model.provider.clone(), model.id.clone(), String::new())
+            SelectModelWithEffort(
+                model.provider.clone(),
+                model.id.clone(),
+                String::new(),
+                true,
+            )
         }
         "thinking" => {
             let model = sv
@@ -184,7 +194,7 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
                     "Choose an available thinking level with /model.",
                     "请通过 /model 选择可用思考级别。",
                 ))?;
-            SelectModelWithEffort(model.provider.clone(), model.id.clone(), args.into())
+            SelectModelWithEffort(model.provider.clone(), model.id.clone(), args.into(), true)
         }
         "new" | "fork" | "tree" | "clone" | "settings" | "reload" | "copy" | "session"
         | "scoped-models" | "share" | "hotkeys" | "changelog" | "quit" | "trust" | "mcp" => {
@@ -714,6 +724,574 @@ fn bug_report_text(state: &AppState, hint: &str) -> String {
     }
     lines.push("\nNo credentials or transcript contents are included in this report.".to_string());
     lines.join("\n")
+}
+
+fn dialog_item(
+    id: impl Into<String>,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    trailing: impl Into<String>,
+    action: impl Into<String>,
+    active: bool,
+) -> CommandDialogItemData {
+    CommandDialogItemData {
+        id: id.into(),
+        title: title.into(),
+        subtitle: subtitle.into(),
+        trailing: trailing.into(),
+        action: action.into(),
+        active,
+    }
+}
+
+async fn load_catalog_for_dialog(pool: &Arc<SessionPool>, state: &Arc<Mutex<AppState>>) {
+    let active_key = state.lock().await.active_session_key.clone();
+    if let Ok(catalog) = pool.fetch_models_catalog_for(active_key.as_deref()).await {
+        state.lock().await.models_catalog = catalog;
+    }
+}
+
+fn one_line_preview(text: &str, limit: usize) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let mut out: String = line.trim().chars().take(limit).collect();
+    if line.trim().chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+
+pub(super) async fn open_dialog(
+    kind: &str,
+    arg: &str,
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+) {
+    match kind {
+        "login" | "logout" | "llama" => {
+            load_catalog_for_dialog(pool, state).await;
+            let st = state.lock().await;
+            let filter = if kind == "llama" && arg.trim().is_empty() {
+                "llama"
+            } else {
+                arg.trim()
+            };
+            let wanted = filter.to_lowercase();
+            let mut rows: Vec<CommandDialogItemData> = st
+                .models_catalog
+                .providers
+                .iter()
+                .filter(|p| {
+                    wanted.is_empty()
+                        || p.id.to_lowercase().contains(&wanted)
+                        || p.name.to_lowercase().contains(&wanted)
+                })
+                .map(|p| {
+                    let configured = p.auth_status == "configured";
+                    let subtitle = if configured {
+                        format!("Authenticated · {} models", p.models.len())
+                    } else if p.has_models_json_config || p.is_custom {
+                        format!("Configured in models.json · {} models", p.models.len())
+                    } else {
+                        format!("Not configured · {} models", p.models.len())
+                    };
+                    let (trailing, action) = if kind == "llama" {
+                        ("Configure", "configure")
+                    } else if configured || p.has_models_json_config || p.is_custom {
+                        ("Sign Out", "logout")
+                    } else {
+                        ("Configure", "configure")
+                    };
+                    dialog_item(
+                        p.id.clone(),
+                        p.name.clone(),
+                        subtitle,
+                        trailing,
+                        action,
+                        false,
+                    )
+                })
+                .collect();
+            if rows.is_empty() && kind == "llama" {
+                let id = if filter.is_empty() {
+                    "llama.cpp"
+                } else {
+                    filter
+                };
+                rows.push(dialog_item(
+                    id,
+                    tr("Local llama.cpp", "本地 llama.cpp"),
+                    tr(
+                        "Configure local GGUF models in Providers & Models",
+                        "在 Providers & Models 中配置本地 GGUF 模型",
+                    ),
+                    tr("Configure", "配置"),
+                    "configure",
+                    false,
+                ));
+            } else if rows.is_empty() && !filter.is_empty() {
+                for p in &st.models_catalog.providers {
+                    let configured = p.auth_status == "configured";
+                    rows.push(dialog_item(
+                        p.id.clone(),
+                        p.name.clone(),
+                        format!("{} models", p.models.len()),
+                        if configured { "Sign Out" } else { "Configure" },
+                        if configured { "logout" } else { "configure" },
+                        false,
+                    ));
+                }
+            }
+            let (title, subtitle) = match kind {
+                "logout" => (
+                    tr("Sign Out of Provider", "退出 Provider 登录"),
+                    tr(
+                        "Choose a provider to sign out of Pi authentication.",
+                        "选择要退出 Pi 认证的 Provider。",
+                    ),
+                ),
+                "llama" => (
+                    tr("Local llama.cpp Providers", "本地 llama.cpp Provider"),
+                    tr(
+                        "Manage local model providers and open the provider editor.",
+                        "管理本地模型 Provider 并打开配置编辑器。",
+                    ),
+                ),
+                _ => (
+                    tr("Provider Login", "Provider 登录"),
+                    tr(
+                        "Choose a provider to configure or sign out. Provider settings live in models.json; credentials remain managed by Pi auth.",
+                        "选择要配置或退出登录的 Provider。Provider 配置保存在 models.json，凭据由 Pi 认证管理。",
+                    ),
+                ),
+            };
+            drop(st);
+            show_command_dialog(
+                ui,
+                state,
+                Some(CommandDialogState {
+                    kind: "providers".into(),
+                    title: title.into(),
+                    subtitle: subtitle.into(),
+                    text: String::new(),
+                    selection: String::new(),
+                    target: String::new(),
+                    items: rows,
+                }),
+            )
+            .await;
+        }
+        "models" => {
+            load_catalog_for_dialog(pool, state).await;
+            let st = state.lock().await;
+            let mut rows = Vec::new();
+            for p in &st.models_catalog.providers {
+                let configured = p.auth_status == "configured" || p.is_custom;
+                for m in &p.models {
+                    if !configured && !m.is_available && !m.is_custom {
+                        continue;
+                    }
+                    rows.push(dialog_item(
+                        format!("{}\t{}", p.id, m.id),
+                        m.name.clone(),
+                        format!("{} · {}", p.id, m.id),
+                        if m.is_enabled {
+                            tr("Disable", "禁用")
+                        } else {
+                            tr("Enable", "启用")
+                        },
+                        "toggle",
+                        m.is_enabled,
+                    ));
+                }
+            }
+            drop(st);
+            show_command_dialog(
+                ui,
+                state,
+                Some(CommandDialogState {
+                    kind: "models".into(),
+                    title: tr("Scoped Models", "模型范围").into(),
+                    subtitle: tr(
+                        "Toggle models available in the chat model picker (settings.json enabledModels).",
+                        "切换聊天模型选择器中可用的模型（settings.json enabledModels）。",
+                    )
+                    .into(),
+                    text: String::new(),
+                    selection: String::new(),
+                    target: String::new(),
+                    items: rows,
+                }),
+            )
+            .await;
+        }
+        "sessions" => {
+            let st = state.lock().await;
+            let filter = arg.trim().to_lowercase();
+            let mut sessions: Vec<_> = st.sessions_list.iter().collect();
+            sessions.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+            let rows: Vec<CommandDialogItemData> = sessions
+                .into_iter()
+                .filter(|s| {
+                    filter.is_empty()
+                        || s.path.to_lowercase().contains(&filter)
+                        || s.cwd.to_lowercase().contains(&filter)
+                        || s.name
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&filter)
+                        || s.first_message.to_lowercase().contains(&filter)
+                })
+                .take(100)
+                .map(|s| {
+                    let title = s
+                        .name
+                        .clone()
+                        .filter(|n| !n.trim().is_empty())
+                        .or_else(|| {
+                            let preview = one_line_preview(&s.first_message, 80);
+                            (!preview.is_empty()).then_some(preview)
+                        })
+                        .unwrap_or_else(|| {
+                            std::path::Path::new(&s.path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&s.path)
+                                .to_string()
+                        });
+                    dialog_item(
+                        s.path.clone(),
+                        title,
+                        format!("{} · {}", s.cwd, s.id),
+                        tr("Open", "打开"),
+                        "open",
+                        st.active_session_key.as_deref() == Some(s.path.as_str()),
+                    )
+                })
+                .collect();
+            drop(st);
+            show_command_dialog(
+                ui,
+                state,
+                Some(CommandDialogState {
+                    kind: "sessions".into(),
+                    title: tr("Resume Session", "恢复会话").into(),
+                    subtitle: tr(
+                        "Choose a saved conversation to open in this window.",
+                        "选择要在此窗口中打开的历史会话。",
+                    )
+                    .into(),
+                    text: String::new(),
+                    selection: String::new(),
+                    target: String::new(),
+                    items: rows,
+                }),
+            )
+            .await;
+        }
+        "trust" => {
+            let (cwd, standalone) = {
+                let st = state.lock().await;
+                let cwd = st.active_cwd().unwrap_or_default();
+                let standalone = cwd.is_empty() || st.is_conversations_cwd(&cwd);
+                (cwd, standalone)
+            };
+            if standalone {
+                show_command_output(
+                    ui,
+                    state,
+                    tr("Project Trust", "项目信任"),
+                    tr(
+                        "Open a project conversation first to configure project trust.",
+                        "请先打开项目对话，再配置项目信任。",
+                    ),
+                )
+                .await;
+                return;
+            }
+            let cfg = pool.fetch_config(Some(&cwd)).await.ok();
+            let selection = cfg
+                .as_ref()
+                .and_then(|c| c.trust_decision.clone())
+                .unwrap_or_else(|| "ask".into());
+            if let Some(cfg) = cfg {
+                state.lock().await.project_config = cfg;
+            }
+            show_command_dialog(
+                ui,
+                state,
+                Some(CommandDialogState {
+                    kind: "trust".into(),
+                    title: tr("Project Trust", "项目信任").into(),
+                    subtitle: cwd.clone(),
+                    text: String::new(),
+                    selection,
+                    target: cwd,
+                    items: Vec::new(),
+                }),
+            )
+            .await;
+        }
+        "mcp" => {
+            let (cwd, standalone, fallback_global, fallback_dir, fallback_project) = {
+                let st = state.lock().await;
+                let cwd = st.active_cwd().unwrap_or_default();
+                let standalone = cwd.is_empty() || st.is_conversations_cwd(&cwd);
+                (
+                    cwd,
+                    standalone,
+                    st.config.global_mcp.clone(),
+                    st.config.agent_dir.clone(),
+                    st.project_config.project_mcp.clone(),
+                )
+            };
+            let cfg = pool
+                .fetch_config((!standalone).then_some(cwd.as_str()))
+                .await
+                .ok();
+            let (target, subtitle, value) = if standalone {
+                let value = cfg
+                    .as_ref()
+                    .map(|c| c.global_mcp.clone())
+                    .unwrap_or(fallback_global);
+                let dir = cfg
+                    .as_ref()
+                    .map(|c| c.agent_dir.clone())
+                    .unwrap_or(fallback_dir);
+                ("global".to_string(), format!("{dir}/mcp.json"), value)
+            } else {
+                let value = cfg
+                    .as_ref()
+                    .map(|c| c.project_mcp.clone())
+                    .unwrap_or(fallback_project);
+                (
+                    format!("project\t{cwd}"),
+                    format!("{cwd}/.pi/mcp.json"),
+                    value,
+                )
+            };
+            if let Some(cfg) = cfg {
+                if standalone {
+                    state.lock().await.config = cfg;
+                } else {
+                    state.lock().await.project_config = cfg;
+                }
+            }
+            let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string());
+            show_command_dialog(
+                ui,
+                state,
+                Some(CommandDialogState {
+                    kind: "mcp".into(),
+                    title: tr("MCP Configuration", "MCP 配置").into(),
+                    subtitle,
+                    text,
+                    selection: String::new(),
+                    target,
+                    items: Vec::new(),
+                }),
+            )
+            .await;
+        }
+        _ => {}
+    }
+}
+
+pub(super) async fn dialog_action(
+    id: &str,
+    action: &str,
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    cmd_tx: &mpsc::UnboundedSender<UiCommand>,
+) {
+    let Some(dialog) = state.lock().await.command_dialog.clone() else {
+        return;
+    };
+    match (dialog.kind.as_str(), action) {
+        ("trust", "trust") => {
+            let cwd = dialog.target.clone();
+            if cwd.is_empty() {
+                show_command_output(
+                    ui,
+                    state,
+                    tr("Project Trust", "项目信任"),
+                    tr("No active project.", "没有活动项目。"),
+                )
+                .await;
+                return;
+            }
+            match pool.set_trust(&cwd, id).await {
+                Ok(()) => {
+                    {
+                        let mut st = state.lock().await;
+                        st.project_config.trust_decision = Some(id.to_string());
+                    }
+                    show_command_dialog(ui, state, None).await;
+                    show_command_output(
+                        ui,
+                        state,
+                        tr("Project Trust", "项目信任"),
+                        format!("{}: {id}", tr("Project trust updated", "已更新项目信任")),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    show_command_output(ui, state, tr("Project Trust", "项目信任"), e.to_string())
+                        .await;
+                }
+            }
+        }
+        ("trust", "open-settings") => {
+            show_command_dialog(ui, state, None).await;
+            if dialog.target.is_empty() {
+                let _ = cmd_tx.send(UiCommand::OpenSettingsTab {
+                    tab: 0,
+                    provider: String::new(),
+                });
+            } else {
+                let _ = cmd_tx.send(UiCommand::OpenProjectSettings(dialog.target));
+            }
+        }
+        ("providers", "open-settings")
+        | ("models", "open-settings")
+        | ("providers", "configure")
+        | ("models", "configure")
+        | ("llama", "configure") => {
+            show_command_dialog(ui, state, None).await;
+            let provider = if action == "configure" {
+                id.to_string()
+            } else {
+                String::new()
+            };
+            let _ = cmd_tx.send(UiCommand::OpenSettingsTab { tab: 3, provider });
+        }
+        ("providers", "logout") => {
+            let provider = id.to_string();
+            let result = pool.auth_logout(&provider).await;
+            show_command_dialog(ui, state, None).await;
+            let (text, kind) = match result {
+                Ok(msg) => (
+                    format!("{msg}\nRun /reload to refresh provider state."),
+                    "success",
+                ),
+                Err(e) => (e.to_string(), "error"),
+            };
+            if matches!(dialog.kind.as_str(), "providers") {
+                let _ = toasts;
+            }
+            show_command_output(ui, state, tr("Sign out", "退出登录"), text).await;
+            let _ = kind;
+            let _ = cmd_tx.send(UiCommand::RefreshCatalog);
+        }
+        ("sessions", "open") => {
+            show_command_dialog(ui, state, None).await;
+            if !id.trim().is_empty() {
+                let _ = cmd_tx.send(UiCommand::SelectSession(id.to_string()));
+            }
+        }
+        ("models", "toggle") => {
+            let Some((provider, model_id)) = id.split_once('\t') else {
+                return;
+            };
+            let enabled = dialog
+                .items
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| !item.active)
+                .unwrap_or(true);
+            let payload = json!({
+                "action": "setModelEnabled",
+                "provider": provider,
+                "id": model_id,
+                "enabled": enabled,
+            });
+            match pool.mutate_models(payload).await {
+                Ok(res) => {
+                    let mut st = state.lock().await;
+                    st.models_catalog = res.catalog;
+                    st.config = res.config;
+                    drop(st);
+                    open_dialog("models", "", ui, pool, state).await;
+                }
+                Err(e) => {
+                    show_command_dialog(ui, state, None).await;
+                    show_command_output(ui, state, tr("Scoped Models", "模型范围"), e.to_string())
+                        .await;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) async fn dialog_save_text(
+    text: &str,
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+) {
+    let Some(mut dialog) = state.lock().await.command_dialog.clone() else {
+        return;
+    };
+    if dialog.kind != "mcp" {
+        return;
+    }
+    let parsed: Value = match serde_json::from_str::<Value>(text) {
+        Ok(v) if v.is_object() => v,
+        Ok(_) => {
+            dialog.text = text.to_string();
+            dialog.subtitle = tr(
+                "mcp.json must be a JSON object",
+                "mcp.json 必须是 JSON 对象",
+            )
+            .into();
+            show_command_dialog(ui, state, Some(dialog)).await;
+            return;
+        }
+        Err(e) => {
+            dialog.text = text.to_string();
+            dialog.subtitle = format!("Invalid JSON: {e}");
+            show_command_dialog(ui, state, Some(dialog)).await;
+            return;
+        }
+    };
+    let result = if dialog.target == "global" {
+        pool.save_config("globalMcp", parsed, true, None).await
+    } else if let Some(cwd) = dialog.target.strip_prefix("project\t") {
+        pool.save_config("projectMcp", parsed, true, Some(cwd))
+            .await
+    } else {
+        Err(anyhow!("Invalid MCP target"))
+    };
+    match result {
+        Ok(cfg) => {
+            {
+                let mut st = state.lock().await;
+                if dialog.target == "global" {
+                    st.config = cfg;
+                } else {
+                    st.project_config = cfg;
+                }
+            }
+            let path = dialog.subtitle.clone();
+            show_command_dialog(ui, state, None).await;
+            show_command_output(
+                ui,
+                state,
+                tr("MCP Configuration", "MCP 配置"),
+                format!("{}\n{path}", tr("Saved", "已保存")),
+            )
+            .await;
+        }
+        Err(e) => {
+            dialog.text = text.to_string();
+            dialog.subtitle = format!("Save failed: {e}");
+            show_command_dialog(ui, state, Some(dialog)).await;
+        }
+    }
 }
 
 pub(super) async fn execute(

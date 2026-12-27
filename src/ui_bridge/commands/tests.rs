@@ -48,28 +48,34 @@ fn terminal_commands_never_fall_through_to_prompt() {
     assert!(matches!(route(&sv), Ok(Some(UiCommand::ExportJsonl(s))) if s == "report.jsonl"));
     sv.draft_text = "/login openai".into();
     assert!(
-        matches!(route(&sv), Ok(Some(UiCommand::OpenSettingsTab { tab: 3, provider })) if provider == "openai")
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, arg })) if kind == "login" && arg == "openai")
     );
     sv.draft_text = "/logout".into();
-    assert!(matches!(
-        route(&sv),
-        Ok(Some(UiCommand::OpenSettingsTab { tab: 3, .. }))
-    ));
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, arg })) if kind == "logout" && arg.is_empty())
+    );
     sv.draft_text = "/logout openai".into();
-    assert!(matches!(route(&sv), Ok(Some(UiCommand::LogoutProvider(s))) if s == "openai"));
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, arg })) if kind == "logout" && arg == "openai")
+    );
     sv.draft_text = "/scoped-models".into();
-    assert!(matches!(
-        route(&sv),
-        Ok(Some(UiCommand::OpenSettingsTab { tab: 3, .. }))
-    ));
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, .. })) if kind == "models")
+    );
     sv.draft_text = "/resume".into();
-    assert!(matches!(route(&sv), Ok(Some(UiCommand::OpenSessionSearch))));
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, .. })) if kind == "sessions")
+    );
     sv.draft_text = "/import".into();
     assert!(matches!(route(&sv), Ok(Some(UiCommand::ImportSession(s))) if s.is_empty()));
     sv.draft_text = "/trust".into();
-    assert!(matches!(route(&sv), Ok(Some(UiCommand::OpenTrustSettings))));
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, .. })) if kind == "trust")
+    );
     sv.draft_text = "/mcp".into();
-    assert!(matches!(route(&sv), Ok(Some(UiCommand::OpenMcpSettings))));
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenCommandDialog { kind, .. })) if kind == "mcp")
+    );
     sv.draft_text = "/share".into();
     assert!(matches!(route(&sv), Ok(Some(UiCommand::ShareSession))));
     sv.draft_text = "/bug details".into();
@@ -189,6 +195,65 @@ async fn bug_report_uses_output_card_without_worker() {
     assert!(output.text.contains("describe the issue"));
     assert!(output.text.contains("/tmp/project"));
     assert!(toasts.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn terminal_dialogs_open_popups_and_list_sessions() {
+    use pi_desktop::protocol::BridgeSessionSummary;
+    let dir = std::env::temp_dir().join(format!("pi-dialog-{}", Uuid::new_v4()));
+    fs::create_dir_all(dir.join("project")).unwrap();
+    let cwd = dir.join("project").to_string_lossy().into_owned();
+    let mut st = AppState::default();
+    st.config.agent_dir = dir.to_string_lossy().into_owned();
+    let mut sv = SessionViewState::new("test".into(), cwd.clone(), None);
+    sv.has_sent_message = true;
+    st.sessions.insert("test".into(), sv);
+    st.active_session_key = Some("test".into());
+    let summary: BridgeSessionSummary = serde_json::from_value(json!({
+        "id": "session-a",
+        "path": "/tmp/a.jsonl",
+        "name": "Alpha session",
+        "cwd": cwd,
+        "modifiedMs": 10,
+        "firstMessage": "hello"
+    }))
+    .unwrap();
+    st.sessions_list = vec![summary];
+    let state = Arc::new(Mutex::new(st));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let pool = Arc::new(SessionPool::new(
+        "missing-pi".into(),
+        None,
+        dir.clone(),
+        1,
+        vec![],
+        tx,
+    ));
+    open_dialog("sessions", "", &Weak::default(), &pool, &state).await;
+    {
+        let st = state.lock().await;
+        let dialog = st.command_dialog.as_ref().unwrap();
+        assert_eq!(dialog.kind, "sessions");
+        assert_eq!(dialog.items.len(), 1);
+        assert_eq!(dialog.items[0].id, "/tmp/a.jsonl");
+        assert_eq!(dialog.items[0].title, "Alpha session");
+    }
+    open_dialog("trust", "", &Weak::default(), &pool, &state).await;
+    {
+        let st = state.lock().await;
+        let dialog = st.command_dialog.as_ref().unwrap();
+        assert_eq!(dialog.kind, "trust");
+        assert_eq!(dialog.target, cwd);
+    }
+    open_dialog("mcp", "", &Weak::default(), &pool, &state).await;
+    {
+        let st = state.lock().await;
+        let dialog = st.command_dialog.as_ref().unwrap();
+        assert_eq!(dialog.kind, "mcp");
+        assert_eq!(dialog.target, format!("project\t{cwd}"));
+        assert_eq!(dialog.subtitle, format!("{cwd}/.pi/mcp.json"));
+    }
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -327,13 +392,13 @@ async fn live_commands_and_branch_identity() {
     send().await;
     {
         let st = ctx.state.lock().await;
-        assert_eq!(st.active_page, ActivePage::Settings);
-        assert_eq!(st.settings_tab, 3);
-        assert_eq!(st.selected_catalog_provider, "example");
+        let dialog = st.command_dialog.as_ref().expect("provider command popup");
+        assert_eq!(dialog.kind, "providers");
+        assert_eq!(st.active_page, ActivePage::Conversations);
         assert_eq!(st.sessions[&key].draft_text, "");
     }
     assert!(toasts.lock().await.is_empty());
-    ctx.state.lock().await.active_page = ActivePage::Conversations;
+    ctx.state.lock().await.command_dialog = None;
     ctx.run(UiCommand::ReloadRuntime).await.unwrap();
     assert!(
         ctx.state.lock().await.sessions[&key]

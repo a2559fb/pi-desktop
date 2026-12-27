@@ -1535,7 +1535,124 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         )
         .expect("write command output preview");
     }
+    ui.set_command_output_text(SharedString::from(
+        "test · 12 messages · 3456 tokens · $0.0123",
+    ));
+    for theme in ["light", "dark"] {
+        ui.set_theme_mode(theme.into());
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("command_output_short_{theme}.ppm")),
+        )
+        .expect("write short command output preview");
+    }
     ui.set_command_output_open(false);
+    ui.set_theme_mode("light".into());
+
+    let dialog_items = vec![
+        CommandDialogItem {
+            id: "anthropic".into(),
+            title: "Anthropic".into(),
+            subtitle: "Authenticated · 8 models".into(),
+            trailing: "Sign Out".into(),
+            action: "logout".into(),
+            active: false,
+        },
+        CommandDialogItem {
+            id: "openai".into(),
+            title: "OpenAI".into(),
+            subtitle: "Not configured · 14 models".into(),
+            trailing: "Configure".into(),
+            action: "configure".into(),
+            active: false,
+        },
+        CommandDialogItem {
+            id: "llama.cpp".into(),
+            title: "Local llama.cpp".into(),
+            subtitle: "Configured in models.json · 3 models".into(),
+            trailing: "Sign Out".into(),
+            action: "logout".into(),
+            active: false,
+        },
+    ];
+    ui.set_command_dialog_open(true);
+    ui.set_command_dialog_items(ModelRc::from(Rc::new(VecModel::from(dialog_items))));
+    ui.set_command_dialog_kind(SharedString::from("providers"));
+    ui.set_command_dialog_title(SharedString::from(tr("Provider Login", "Provider 登录")));
+    ui.set_command_dialog_subtitle(SharedString::from(
+        "Choose a provider to configure or sign out. Provider settings live in models.json; credentials remain managed by Pi auth.",
+    ));
+    for theme in ["light", "dark"] {
+        ui.set_theme_mode(theme.into());
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("command_dialog_providers_{theme}.ppm")),
+        )
+        .expect("write providers dialog preview");
+    }
+    ui.set_command_dialog_kind(SharedString::from("mcp"));
+    ui.set_command_dialog_title(SharedString::from(tr("MCP Configuration", "MCP 配置")));
+    ui.set_command_dialog_subtitle(SharedString::from("/tmp/project/.pi/mcp.json"));
+    ui.set_command_dialog_text(SharedString::from(
+        "{\n  \"servers\": {\n    \"demo\": {\n      \"command\": \"demo-mcp\",\n      \"args\": [\"--stdio\"]\n    }\n  }\n}",
+    ));
+    ui.set_theme_mode("light".into());
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("command_dialog_mcp_light.ppm"),
+    )
+    .expect("write mcp dialog preview");
+    ui.set_command_dialog_kind(SharedString::from("trust"));
+    ui.set_command_dialog_title(SharedString::from(tr("Project Trust", "项目信任")));
+    ui.set_command_dialog_subtitle(SharedString::from("/tmp/project"));
+    ui.set_command_dialog_selection(SharedString::from("ask"));
+    ui.set_command_dialog_items(ModelRc::from(Rc::new(VecModel::from(Vec::<
+        CommandDialogItem,
+    >::new()))));
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("command_dialog_trust_light.ppm"),
+    )
+    .expect("write trust dialog preview");
+    ui.set_command_dialog_kind(SharedString::from("sessions"));
+    ui.set_command_dialog_title(SharedString::from(tr("Resume Session", "恢复会话")));
+    ui.set_command_dialog_subtitle(SharedString::from(
+        "Choose a saved conversation to open in this window.",
+    ));
+    ui.set_command_dialog_items(ModelRc::from(Rc::new(VecModel::from(vec![
+        CommandDialogItem {
+            id: "/tmp/a.jsonl".into(),
+            title: "Refactor M14 schema runner".into(),
+            subtitle: "/home/dev/pi-desktop · a1b2c3d4".into(),
+            trailing: "Open".into(),
+            action: "open".into(),
+            active: true,
+        },
+        CommandDialogItem {
+            id: "/tmp/b.jsonl".into(),
+            title: "Investigate flaky test".into(),
+            subtitle: "/home/dev/pi-desktop · d4c3b2a1".into(),
+            trailing: "Open".into(),
+            action: "open".into(),
+            active: false,
+        },
+    ]))));
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("command_dialog_sessions_light.ppm"),
+    )
+    .expect("write sessions dialog preview");
+    ui.set_command_dialog_open(false);
     ui.set_theme_mode("light".into());
 
     ui.set_chat_loading(true);

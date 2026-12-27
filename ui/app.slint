@@ -7,6 +7,7 @@ import {
     CatalogModelItem,
     CatalogProviderItem,
     ChatTurnItem,
+    CommandDialogItem,
     CommandSuggestionItem,
     ContextPopoverData,
     DailyMetricBar,
@@ -35,7 +36,7 @@ import { Composer } from "components/composer.slint";
 import { AnalyticsView } from "components/analytics_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 import { ProjectSettingsView } from "components/project_settings_view.slint";
-import { ConfirmModal, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
+import { CommandDialogModal, ConfirmModal, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
 import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, WorkspaceSortPopover } from "components/popovers.slint";
 import { TooltipOverlay } from "components/common.slint";
 
@@ -286,6 +287,13 @@ export component MainWindow inherits Window {
     in-out property <bool> command-output-open: false;
     in-out property <string> command-output-title: "";
     in-out property <string> command-output-text: "";
+    in-out property <bool> command-dialog-open: false;
+    in-out property <string> command-dialog-kind: "";
+    in-out property <string> command-dialog-title: "";
+    in-out property <string> command-dialog-subtitle: "";
+    in-out property <string> command-dialog-text: "";
+    in-out property <string> command-dialog-selection: "";
+    in-out property <[CommandDialogItem]> command-dialog-items;
 
     // Modals & Toasts
     in-out property <ExtensionDialogState> ext-dialog;
@@ -442,6 +450,9 @@ export component MainWindow inherits Window {
     callback ext-dialog-cancel;
     callback input-modal-submit(string);
     callback input-modal-close;
+    callback command-dialog-action(string, string);
+    callback command-dialog-save-text(string);
+    callback command-dialog-close;
     callback dismiss-toast(string);
 
     public function scroll-chat-to-bottom() {
@@ -1050,6 +1061,20 @@ export component MainWindow inherits Window {
         fork-from(id) => { root.tree-fork(id); }
         clone-session => { root.tree-clone(); }
         close => { root.tree-modal-open = false; }
+    }
+
+    CommandDialogModal {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.command-dialog-open;
+        kind: root.command-dialog-kind;
+        title: root.command-dialog-title;
+        subtitle: root.command-dialog-subtitle;
+        text <=> root.command-dialog-text;
+        selection: root.command-dialog-selection;
+        items: root.command-dialog-items;
+        action(id, kind) => { root.command-dialog-action(id, kind); }
+        save-text(t) => { root.command-dialog-save-text(t); }
+        close => { root.command-dialog-close(); }
     }
 
     ExtensionDialogModal {
