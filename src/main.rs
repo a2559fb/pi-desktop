@@ -646,6 +646,7 @@ fn populate_preview_data(ui: &MainWindow) {
         .unwrap(),
         thinking_blocks: ModelRc::default(),
         thinking_can_expand: true,
+        thinking_expanded: false,
         tools_summary: "Ran 2 commands, read 1 file".into(),
         tool_calls: ModelRc::from(Rc::new(VecModel::from(tools))),
         expanded: true,

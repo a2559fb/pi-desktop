@@ -2399,6 +2399,7 @@ async fn handle_ui_command(
                             AttachmentChipItem,
                         >::new(
                         )))));
+                        u.invoke_scroll_chat_to_bottom();
                     }
                 }
             });
@@ -5290,7 +5291,7 @@ mod window_tests {
     }
 
     #[tokio::test]
-    async fn thinking_and_tools_share_a_row_with_single_expand_toggle() {
+    async fn thinking_and_tools_render_independently() {
         use super::*;
         use slint::Model;
         use slint::platform::software_renderer::*;
@@ -5311,11 +5312,9 @@ mod window_tests {
                 {"type":"toolCall", "id":"other", "name":"ls", "arguments":{}}
             ]}),
         ]);
-        let id = sv.messages[1].id.clone();
         sv.messages[1].thinking_expanded = true;
         sv.messages[1].tool_calls[0].expanded = true;
         sv.messages[1].tool_calls[0].is_running = true;
-        sv.expanded_step_tools.insert(id.clone(), false);
         st.active_session_key = Some("test".into());
         st.sessions.insert("test".into(), sv);
         let state = Arc::new(Mutex::new(st));
@@ -5330,8 +5329,11 @@ mod window_tests {
             combined.thinking_preview,
             slint::StyledText::from_markdown("**some text**").unwrap()
         );
-        assert!(combined.thinking_blocks.row_count() == 0);
-        assert!(!combined.expanded && combined.can_expand);
+        assert_eq!(
+            combined.thinking_blocks.row_data(0).unwrap().plain,
+            "details"
+        );
+        assert!(combined.thinking_expanded && combined.can_expand);
         assert!(combined.tool_calls.row_data(0).unwrap().expanded);
         assert_eq!(entries.row_data(1).unwrap().tool_calls.row_count(), 0);
         assert_eq!(segments.row_data(1).unwrap().kind, "message");
@@ -5344,13 +5346,7 @@ mod window_tests {
                 .unwrap()
                 .has_thinking
         );
-        state
-            .lock()
-            .await
-            .active_session_mut()
-            .unwrap()
-            .expanded_step_tools
-            .insert(id, true);
+        state.lock().await.active_session_mut().unwrap().messages[1].thinking_expanded = false;
         (prepare_chat_update(&weak, &state, false).await)();
         let work = ui
             .get_turns()
@@ -5360,11 +5356,8 @@ mod window_tests {
             .row_data(0)
             .unwrap();
         let reopened = work.work_entries.row_data(0).unwrap();
-        assert!(reopened.expanded);
-        assert_eq!(
-            reopened.thinking_blocks.row_data(0).unwrap().plain,
-            "details"
-        );
+        assert!(!reopened.thinking_expanded);
+        assert!(reopened.thinking_blocks.row_count() == 0);
         assert!(reopened.tool_calls.row_data(0).unwrap().expanded);
     }
 
@@ -5612,7 +5605,7 @@ mod window_tests {
         );
         assert!(live_items.iter().all(|i| i.kind != "status"));
         let entry = work.work_entries.row_data(0).unwrap();
-        assert!(!entry.expanded);
+        assert!(!entry.thinking_expanded);
         let tc = entry.tool_calls.row_data(0).unwrap();
         assert!(tc.is_preparing);
         // Finishing tool arguments must not auto-expand the work segment either.
@@ -7197,7 +7190,6 @@ async fn prepare_chat_update(
         raw_messages: Vec<ChatMessageState>,
         visible_turn_limit: usize,
         expanded_work_segments: HashMap<String, bool>,
-        expanded_step_tools: HashMap<String, bool>,
         hide_thinking_default: bool,
     }
 
@@ -7288,7 +7280,6 @@ async fn prepare_chat_update(
                     sv.visible_turn_limit
                 },
                 expanded_work_segments: sv.expanded_work_segments.clone(),
-                expanded_step_tools: sv.expanded_step_tools.clone(),
                 hide_thinking_default: hide_thinking,
             }
         } else {
@@ -7312,7 +7303,6 @@ async fn prepare_chat_update(
                 raw_messages: Vec::new(),
                 visible_turn_limit: pi_desktop::state::INITIAL_VISIBLE_TURNS,
                 expanded_work_segments: HashMap::new(),
-                expanded_step_tools: HashMap::new(),
                 hide_thinking_default: hide_thinking,
             }
         }
@@ -7527,11 +7517,7 @@ async fn prepare_chat_update(
                                     summarize_tool_calls_localized(&tools, crate::chinese_ui())
                                         .into()
                                 };
-                                item.expanded = snap
-                                    .expanded_step_tools
-                                    .get(item.id.as_str())
-                                    .copied()
-                                    .unwrap_or(false);
+                                item.expanded = false;
                                 item.can_expand = item.thinking_can_expand || !tools.is_empty();
                                 let tc_items: Vec<ToolCallViewItem> = tools
                                     .into_iter()
@@ -7554,7 +7540,7 @@ async fn prepare_chat_update(
                                     .collect();
                                 item.tool_calls = ModelRc::from(Rc::new(VecModel::from(tc_items)));
                             }
-                            if item.expanded
+                            if item.thinking_expanded
                                 && item.has_thinking
                                 && !thinking_full.trim().is_empty()
                             {
@@ -7633,6 +7619,7 @@ async fn prepare_chat_update(
                                     thinking_blocks: ModelRc::default(),
                                     thinking_can_expand: can_expand
                                         || !m.thinking_summary.trim().is_empty(),
+                                    thinking_expanded: m.thinking_expanded,
                                     expanded: m.thinking_expanded,
                                     can_expand: can_expand || !m.thinking_summary.trim().is_empty(),
                                     ..Default::default()
@@ -8377,6 +8364,7 @@ fn hash_work_entry(h: &mut u64, e: &WorkEntryItem) {
     hash_styled(h, &e.thinking_preview);
     hash_markdown_blocks(h, &e.thinking_blocks);
     hash_bool(h, e.thinking_can_expand);
+    hash_bool(h, e.thinking_expanded);
     hash_str(h, e.tools_summary.as_str());
     hash_bool(h, e.expanded);
     hash_bool(h, e.can_expand);

@@ -617,7 +617,7 @@ component WorkSegmentView inherits VerticalLayout {
         }
     }
 
-    // Indent 1 (16px relative to main body): collapsed by default, manual expansion only
+    // Indent 1 (16px relative to main body): independent thinking row + per-tool rows
     if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
         padding-left: 16px;
         spacing: 5px;
@@ -628,36 +628,37 @@ component WorkSegmentView inherits VerticalLayout {
             vertical-stretch: 0;
             min-width: 0px;
 
-            Rectangle {
-                height: 25px;
+            if entry.has-thinking : VerticalLayout {
+                spacing: 3px;
+                vertical-stretch: 0;
                 min-width: 0px;
-                horizontal-stretch: 1;
-                border-radius: 6px;
-                background: entry-ta.has-hover && entry.can-expand ? Theme.bg-surface-hover : transparent;
-                clip: true;
 
-                entry-ta := TouchArea {
-                    changed pressed => { Interaction.pointer-down = self.pressed; }
-                    enabled: entry.can-expand;
-                    mouse-cursor: entry.can-expand ? pointer : default;
-                    clicked => {
-                        if entry.tool-calls.length > 0 || !entry.has-thinking {
-                            root.toggle-step-tools(entry.id, !entry.expanded);
-                        } else {
-                            root.toggle-thinking(entry.id);
-                        }
+                Rectangle {
+                    height: 25px;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    border-radius: 6px;
+                    background: entry.thinking-can-expand && thinking-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    clip: true;
+
+                    thinking-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
+                        enabled: entry.thinking-can-expand;
+                        mouse-cursor: entry.thinking-can-expand ? pointer : default;
+                        clicked => { root.toggle-thinking(entry.id); }
                     }
-                }
 
-                HorizontalLayout {
-                    padding-left: 2px;
-                    padding-right: 6px;
-                    spacing: 5px;
-                    alignment: start;
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        alignment: start;
 
-                    if entry.has-thinking : HorizontalLayout {
-                        min-width: 0px;
-                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            StatusDot { size: 4px; dot-color: Theme.text-muted; }
+                        }
+
                         StyledText {
                             text: entry.thinking-preview;
                             default-font-size: 12px;
@@ -668,64 +669,45 @@ component WorkSegmentView inherits VerticalLayout {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
-                    }
 
-                    if entry.tool-calls.length > 0 : Rectangle {
-                        min-width: 0px;
-                        max-width: entry.has-thinking ? parent.width * 0.42 : parent.width;
-                        horizontal-stretch: 0;
-                        clip: true;
-                        background: transparent;
-
-                        HorizontalLayout {
-                            spacing: 5px;
-                            alignment: start;
-                            Text {
-                                text: entry.tools-summary;
-                                min-width: 0px;
-                                overflow: elide;
-                                font-size: 12.5px;
-                                color: Theme.text-secondary;
-                                vertical-alignment: center;
+                        if entry.thinking-can-expand : VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 12px;
+                                height: 12px;
+                                source: entry.thinking-expanded
+                                    ? @image-url("../../assets/icons/chevron-down.svg")
+                                    : @image-url("../../assets/icons/chevron-right.svg");
+                                colorize: Theme.text-muted;
+                                image-fit: contain;
                             }
                         }
                     }
+                }
 
-                    if entry.can-expand : VerticalLayout {
-                        alignment: center;
-                        Image {
-                            width: 12px;
-                            height: 12px;
-                            source: entry.expanded
-                                ? @image-url("../../assets/icons/chevron-down.svg")
-                                : @image-url("../../assets/icons/chevron-right.svg");
-                            colorize: Theme.text-muted;
-                            image-fit: contain;
+                if entry.thinking-expanded && entry.thinking-blocks.length > 0 : Rectangle {
+                    min-width: 0px;
+                    clip: true;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-thinking;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        for block in entry.thinking-blocks : MarkdownBlockView {
+                            blk: block;
+                            compact: true;
+                            copy-code(t) => { root.copy-text(t); }
+                            link-clicked(url) => { root.link-clicked(url); }
                         }
                     }
                 }
             }
 
-            if entry.expanded && entry.has-thinking && entry.thinking-blocks.length > 0 : Rectangle {
-                min-width: 0px;
-                clip: true;
-                border-radius: Theme.radius-sm;
-                background: Theme.bg-thinking;
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 4px;
-                    for block in entry.thinking-blocks : MarkdownBlockView {
-                        blk: block;
-                        compact: true;
-                        copy-code(t) => { root.copy-text(t); }
-                        link-clicked(url) => { root.link-clicked(url); }
-                    }
-                }
-            }
-
-            if entry.expanded && entry.tool-calls.length > 0 : VerticalLayout {
-                padding-left: 16px;
+            if entry.tool-calls.length > 0 : VerticalLayout {
                 spacing: 2px;
+                vertical-stretch: 0;
+                min-width: 0px;
+
                 for tc in entry.tool-calls : ToolCallRow {
                     tc: tc;
                     toggle-expand(tid) => { root.toggle-tool(entry.id, tid); }
@@ -1147,7 +1129,15 @@ export component MessageList inherits Rectangle {
                             if seg.kind == "work" : WorkSegmentView {
                                 seg: seg;
                                 live-items: turn.live-items;
-                                toggle-work-segment(wid, open) => { root.toggle-work-segment(wid, open); }
+                                toggle-work-segment(wid, open) => {
+                                    root.toggle-work-segment(wid, open);
+                                    if (open) {
+                                        root.at-bottom = true;
+                                        root.pending-preserve-scroll = false;
+                                        root.pending-scroll-bottom = 8;
+                                        root.scroll-to-bottom();
+                                    }
+                                }
                                 toggle-thinking(sid) => { root.toggle-thinking(sid); }
                                 toggle-step-tools(sid, open) => { root.toggle-step-tools(sid, open); }
                                 link-clicked(url) => { root.link-clicked(url); }
