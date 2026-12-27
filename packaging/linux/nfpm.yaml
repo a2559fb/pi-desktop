@@ -8,7 +8,7 @@ priority: optional
 maintainer: "a2559fb <a2559fb@users.noreply.github.com>"
 description: |
   Native desktop frontend for the Pi coding agent.
-  Pi Coding Agent Desktop is a native Rust and Slint desktop frontend that
+  Pi Desktop is a native Rust and Slint desktop frontend that
   communicates with the real pi --mode rpc subprocess and keeps full
   compatibility with the Pi extension ecosystem.
 vendor: a2559fb

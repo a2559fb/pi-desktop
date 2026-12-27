@@ -1744,6 +1744,22 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     .expect("write modal_input.ppm");
     ui.set_input_modal_open(false);
 
+    // 10b. Confirmation modal for destructive actions
+    ui.set_confirm_title("Delete conversation".into());
+    ui.set_confirm_message(
+        "Delete this conversation and its history? This action cannot be undone.".into(),
+    );
+    ui.set_confirm_label("Delete".into());
+    ui.set_confirm_open(true);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("modal_confirm.ppm"),
+    )
+    .expect("write modal_confirm.ppm");
+    ui.set_confirm_open(false);
+
     // 11. Regression test: long unbroken single-line JSON CodeCards must wrap cleanly without shifting layout right
     let overflow_blocks = vec![
         MarkdownBlockItem {

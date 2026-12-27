@@ -62,11 +62,11 @@ export component ProjectSettingsView inherits Rectangle {
 
         VerticalLayout {
             width: scroll.visible-width;
-            padding-left: Math.max(28px, (scroll.visible-width - 820px) / 2);
-            padding-right: Math.max(28px, (scroll.visible-width - 820px) / 2);
-            padding-top: 24px;
-            padding-bottom: 32px;
-            spacing: 16px;
+            padding-left: Math.max(32px, (scroll.visible-width - 880px) / 2);
+            padding-right: Math.max(32px, (scroll.visible-width - 880px) / 2);
+            padding-top: 26px;
+            padding-bottom: 36px;
+            spacing: 18px;
             alignment: start;
 
             // Header
@@ -86,7 +86,7 @@ export component ProjectSettingsView inherits Rectangle {
                     Text {
                         text: root.project-cwd + "/.pi/settings.json";
                         font-family: Theme.font-mono;
-                        font-size: 11.5px;
+                        font-size: 12.5px;
                         color: Theme.text-muted;
                         overflow: elide;
                     }
@@ -99,7 +99,7 @@ export component ProjectSettingsView inherits Rectangle {
                         alignment: center;
                         Text {
                             text: @tr("Loading…");
-                            font-size: 12px;
+                            font-size: 13px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
                         }
@@ -111,7 +111,7 @@ export component ProjectSettingsView inherits Rectangle {
                             has-icon: true;
                             icon: @image-url("../../assets/icons/refresh.svg");
                             icon-size: 12px;
-                            btn-height: 28px;
+                            btn-height: 38px;
                             clicked => { root.reload-runtime(); }
                         }
                     }
@@ -124,7 +124,7 @@ export component ProjectSettingsView inherits Rectangle {
                 subtitle: @tr("Folders grouped under this project. Removing a folder does not delete files on disk");
 
                 for folder in root.project-folders : HorizontalLayout {
-                    height: 34px;
+                    height: 38px;
                     alignment: space-between;
                     spacing: 8px;
 
@@ -149,7 +149,7 @@ export component ProjectSettingsView inherits Rectangle {
                             min-width: 0px;
                             Text {
                                 text: folder.name;
-                                font-size: 12.5px;
+                                font-size: 13.5px;
                                 font-weight: 500;
                                 color: Theme.text-primary;
                                 overflow: elide;
@@ -157,7 +157,7 @@ export component ProjectSettingsView inherits Rectangle {
                             Text {
                                 text: folder.path;
                                 font-family: Theme.font-mono;
-                                font-size: 11px;
+                                font-size: 12px;
                                 color: Theme.text-muted;
                                 overflow: elide;
                             }
@@ -176,9 +176,9 @@ export component ProjectSettingsView inherits Rectangle {
                         ActionButton {
                             label: @tr("Remove");
                             danger: true;
-                            btn-height: 24px;
-                            pad-h: 8px;
-                            font-size: 11px;
+                            btn-height: 30px;
+                            pad-h: 9px;
+                            font-size: 12px;
                             clicked => { root.remove-folder(folder.path); }
                         }
                     }
@@ -186,7 +186,7 @@ export component ProjectSettingsView inherits Rectangle {
 
                 if root.project-folders.length == 0 : Text {
                     text: @tr("No folders");
-                    font-size: 12px;
+                    font-size: 13px;
                     color: Theme.text-muted;
                 }
 
@@ -197,14 +197,14 @@ export component ProjectSettingsView inherits Rectangle {
                         label: @tr("Add Folder…");
                         has-icon: true;
                         icon: @image-url("../../assets/icons/folder-plus.svg");
-                        icon-size: 12px;
-                        btn-height: 28px;
+                        icon-size: 13px;
+                        btn-height: 38px;
                         clicked => { root.add-folder(); }
                     }
                     ActionButton {
                         label: @tr("Delete Project");
                         danger: true;
-                        btn-height: 28px;
+                        btn-height: 38px;
                         clicked => { root.delete-project(); }
                     }
                 }
@@ -216,7 +216,7 @@ export component ProjectSettingsView inherits Rectangle {
                 subtitle: @tr("Controls whether project-local .pi settings, extensions, and MCP servers are loaded automatically");
 
                 HorizontalLayout {
-                    height: 30px;
+                    height: 38px;
                     alignment: space-between;
                     Text { text: @tr("Trust status"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     HorizontalLayout {
@@ -234,11 +234,11 @@ export component ProjectSettingsView inherits Rectangle {
                 subtitle: @tr("Auto-saves changes to .pi/settings.json. Choose 'Inherit global default' or 'inherit' to fall back to global defaults");
 
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Default Model"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     proj-model-btn := Rectangle {
-                        height: 30px;
+                        height: 38px;
                         border-radius: 8px;
                         background: (root.default-model-popover-open || pm-ta.has-hover) ? Theme.bg-surface-hover : Theme.bg-input;
                         border-width: 1px;
@@ -263,20 +263,20 @@ export component ProjectSettingsView inherits Rectangle {
 
                             Text {
                                 text: root.default-model-display;
-                                font-size: 12.5px;
+                                font-size: 13.5px;
                                 font-weight: 500;
                                 color: Theme.text-primary;
                                 vertical-alignment: center;
                             }
                             if root.default-effort-display != "" : Text {
                                 text: root.default-effort-display;
-                                font-size: 12px;
+                                font-size: 13px;
                                 color: Theme.text-secondary;
                                 vertical-alignment: center;
                             }
                             if root.default-provider-display != "" : Text {
                                 text: root.default-provider-display;
-                                font-size: 12px;
+                                font-size: 13px;
                                 color: Theme.text-muted;
                                 vertical-alignment: center;
                             }
@@ -294,19 +294,19 @@ export component ProjectSettingsView inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
-                    height: 26px;
+                    height: 30px;
                     alignment: space-between;
                     Text { text: @tr("Hide thinking blocks"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.hide-thinking; toggled(_) => { root.save-general(); } } }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Steering delivery mode"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     FlatSelect { width: 180px; options: ["inherit", "one-at-a-time", "all"]; current-value <=> root.steering-mode; selected(_) => { root.save-general(); } }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Follow-up delivery mode"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     FlatSelect { width: 180px; options: ["inherit", "one-at-a-time", "all"]; current-value <=> root.follow-up-mode; selected(_) => { root.save-general(); } }
@@ -317,37 +317,37 @@ export component ProjectSettingsView inherits Rectangle {
             SectionCard {
                 title: @tr("Compaction, Retries & Transport");
                 HorizontalLayout {
-                    height: 26px;
+                    height: 30px;
                     alignment: space-between;
                     Text { text: @tr("Auto compaction enabled"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.compaction-enabled; toggled(_) => { root.save-context(); } } }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Reserve tokens"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     FlatInput { width: 140px; text <=> root.compaction-reserve; committed(_) => { root.save-context(); } }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Keep recent tokens"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     FlatInput { width: 140px; text <=> root.compaction-keep; committed(_) => { root.save-context(); } }
                 }
                 HorizontalLayout {
-                    height: 26px;
+                    height: 30px;
                     alignment: space-between;
                     Text { text: @tr("Auto retry transient failures"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     VerticalLayout { alignment: center; ToggleSwitch { checked <=> root.retry-enabled; toggled(_) => { root.save-context(); } } }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Max retries"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     FlatInput { width: 120px; text <=> root.retry-max; committed(_) => { root.save-context(); } }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     alignment: space-between;
                     Text { text: @tr("Preferred transport"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     FlatSelect { width: 200px; options: ["inherit", "auto", "sse", "websocket", "websocket-cached"]; current-value <=> root.transport-mode; selected(_) => { root.save-context(); } }
@@ -360,13 +360,13 @@ export component ProjectSettingsView inherits Rectangle {
                 subtitle: @tr("Stored in .pi/settings.json for this project only");
 
                 for ext in root.builtin-ext-toggles : HorizontalLayout {
-                    height: 34px;
+                    height: 38px;
                     alignment: space-between;
                     VerticalLayout {
                         alignment: center;
                         spacing: 1px;
-                        Text { text: ext.label; font-family: Theme.font-mono; font-size: 12.5px; color: Theme.text-primary; }
-                        Text { text: ext.description; font-size: 11px; color: Theme.text-muted; }
+                        Text { text: ext.label; font-family: Theme.font-mono; font-size: 13.5px; color: Theme.text-primary; }
+                        Text { text: ext.description; font-size: 12px; color: Theme.text-muted; }
                     }
                     VerticalLayout {
                         alignment: center;
@@ -376,15 +376,15 @@ export component ProjectSettingsView inherits Rectangle {
 
                 Rectangle { height: 1px; background: Theme.border-subtle; }
 
-                Text { text: @tr("Packages"); font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                Text { text: @tr("Packages"); font-size: 13px; font-weight: 600; color: Theme.text-secondary; }
                 for pkg in root.packages-list : HorizontalLayout {
-                    height: 28px;
+                    height: 32px;
                     alignment: space-between;
                     spacing: 8px;
                     Text {
                         text: pkg.value;
                         font-family: Theme.font-mono;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: Theme.text-primary;
                         overflow: elide;
                         vertical-alignment: center;
@@ -392,17 +392,17 @@ export component ProjectSettingsView inherits Rectangle {
                     }
                     VerticalLayout {
                         alignment: center;
-                        ActionButton { label: @tr("Remove"); danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-package(pkg.value); } }
+                        ActionButton { label: @tr("Remove"); danger: true; btn-height: 24px; pad-h: 8px; font-size: 12px; clicked => { root.remove-package(pkg.value); } }
                     }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     spacing: 8px;
                     FlatInput { horizontal-stretch: 1; placeholder: "npm:@scope/pkg or ./local-ext"; text <=> root.new-package-input; }
                     ActionButton {
                         label: @tr("Add");
                         primary: true;
-                        btn-height: 30px;
+                        btn-height: 38px;
                         clicked => {
                             if (root.new-package-input != "") {
                                 root.add-package(root.new-package-input);
@@ -414,15 +414,15 @@ export component ProjectSettingsView inherits Rectangle {
 
                 Rectangle { height: 1px; background: Theme.border-subtle; }
 
-                Text { text: @tr("Extension Paths"); font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                Text { text: @tr("Extension Paths"); font-size: 13px; font-weight: 600; color: Theme.text-secondary; }
                 for ep in root.extension-paths-list : HorizontalLayout {
-                    height: 28px;
+                    height: 32px;
                     alignment: space-between;
                     spacing: 8px;
                     Text {
                         text: ep.value;
                         font-family: Theme.font-mono;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: Theme.text-primary;
                         overflow: elide;
                         vertical-alignment: center;
@@ -430,16 +430,16 @@ export component ProjectSettingsView inherits Rectangle {
                     }
                     VerticalLayout {
                         alignment: center;
-                        ActionButton { label: @tr("Remove"); danger: true; btn-height: 24px; pad-h: 8px; font-size: 11px; clicked => { root.remove-ext-path(ep.value); } }
+                        ActionButton { label: @tr("Remove"); danger: true; btn-height: 24px; pad-h: 8px; font-size: 12px; clicked => { root.remove-ext-path(ep.value); } }
                     }
                 }
                 HorizontalLayout {
-                    height: 32px;
+                    height: 36px;
                     spacing: 8px;
                     FlatInput { horizontal-stretch: 1; placeholder: "./ext.ts or -builtin:mcp"; text <=> root.new-ext-path-input; }
                     ActionButton {
                         label: @tr("Add");
-                        btn-height: 30px;
+                        btn-height: 38px;
                         clicked => {
                             if (root.new-ext-path-input != "") {
                                 root.add-ext-path(root.new-ext-path-input);
@@ -455,14 +455,14 @@ export component ProjectSettingsView inherits Rectangle {
                 title: @tr("Project MCP Config (.pi/mcp.json)");
                 subtitle: @tr("Atomic save for project-scoped MCP server definitions");
                 FlatTextArea {
-                    height: 180px;
+                    height: 200px;
                     monospace: true;
-                    font-size: 12px;
+                    font-size: 13.5px;
                     text <=> root.project-mcp-json;
                 }
                 HorizontalLayout {
                     alignment: end;
-                    ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: 30px; pad-h: 16px; clicked => { root.save-mcp-json(root.project-mcp-json); } }
+                    ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: 38px; pad-h: 16px; clicked => { root.save-mcp-json(root.project-mcp-json); } }
                 }
             }
         }

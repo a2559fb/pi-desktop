@@ -1,6 +1,6 @@
-# pi-desktop
+# Pi Desktop
 
-基于 Rust 与 Slint 构建的跨平台原生 Pi 桌面前端，通过内置桥接扩展与 `pi --mode rpc` 通信并保持对 Pi 插件生态的完整兼容。
+基于 Rust 与 Slint 构建的跨平台原生桌面端 Pi Desktop，通过内置桥接扩展与 `pi --mode rpc` 通信并保持对 Pi 插件生态的完整兼容。
 
 ## 构建与运行
 

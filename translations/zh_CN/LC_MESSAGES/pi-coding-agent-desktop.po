@@ -927,3 +927,33 @@ msgstr "退出"
 
 msgid "Loading conversation…"
 msgstr "正在加载对话…"
+
+msgid "Delete conversation"
+msgstr "删除对话"
+
+msgid "Delete this conversation and its history? This action cannot be undone."
+msgstr "确定删除此对话及其历史记录吗？此操作无法撤销。"
+
+msgid "Delete this project from Pi Desktop? Files on disk are not removed."
+msgstr "确定从 Pi Desktop 中删除此项目吗？磁盘上的文件不会被删除。"
+
+msgid "Delete provider"
+msgstr "删除服务商"
+
+msgid "Delete this provider and its configuration? This action cannot be undone."
+msgstr "确定删除此服务商及其配置吗？此操作无法撤销。"
+
+msgid "Delete model"
+msgstr "删除模型"
+
+msgid "Delete this custom model? This action cannot be undone."
+msgstr "确定删除此自定义模型吗？此操作无法撤销。"
+
+msgid "Reset model override"
+msgstr "重置模型覆盖"
+
+msgid "Reset this model's custom override? This action cannot be undone."
+msgstr "确定重置此模型的自定义覆盖吗？此操作无法撤销。"
+
+msgid "Reset"
+msgstr "重置"

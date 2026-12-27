@@ -26,16 +26,16 @@ component CodeCard inherits Rectangle {
 
     VerticalLayout {
         Rectangle {
-            height: 30px;
+            height: 34px;
             vertical-stretch: 0;
             background: Theme.bg-code-header;
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 6px;
+                padding-left: 14px;
+                padding-right: 8px;
                 alignment: space-between;
                 Text {
                     text: root.lang != "" ? root.lang : "code";
-                    font-size: 11.5px;
+                    font-size: 12.5px;
                     font-family: Theme.font-mono;
                     color: Theme.text-muted;
                     vertical-alignment: center;
@@ -47,10 +47,10 @@ component CodeCard inherits Rectangle {
                         has-icon: true;
                         icon: @image-url("../../assets/icons/copy.svg");
                         subtle: true;
-                        btn-height: 22px;
-                        pad-h: 7px;
-                        icon-size: 12px;
-                        font-size: 11px;
+                        btn-height: 26px;
+                        pad-h: 8px;
+                        icon-size: 13px;
+                        font-size: 12px;
                         clicked => { root.copy-code(root.code); }
                     }
                 }
@@ -58,10 +58,10 @@ component CodeCard inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-top: 12px;
-            padding-bottom: 12px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 14px;
+            padding-bottom: 14px;
             Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -75,7 +75,7 @@ component CodeCard inherits Rectangle {
                     width: parent.width;
                     text: root.code;
                     font-family: Theme.font-mono;
-                    font-size: root.compact ? 12px : 12.5px * Theme.font-scale;
+                    font-size: root.compact ? 12.5px : 13.5px * Theme.font-scale;
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
@@ -97,9 +97,9 @@ component ToolCallRow inherits Rectangle {
 
     VerticalLayout {
         Rectangle {
-            height: 27px;
+            height: 30px;
             vertical-stretch: 0;
-            border-radius: 6px;
+            border-radius: 7px;
             background: hdr-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
             hdr-ta := TouchArea {
@@ -109,13 +109,13 @@ component ToolCallRow inherits Rectangle {
             }
 
             HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: 7px;
+                padding-left: 9px;
+                padding-right: 9px;
+                spacing: 8px;
 
                 VerticalLayout {
                     alignment: center;
-                    if tc.is-running || tc.is-preparing : StatusDot { size: 5px; dot-color: Theme.text-secondary; }
+                    if tc.is-running || tc.is-preparing : StatusDot { size: 6px; dot-color: Theme.text-secondary; }
                     if !tc.is-running && !tc.is-preparing && !tc.is-error : Image {
                         width: 12px;
                         height: 12px;
@@ -135,7 +135,7 @@ component ToolCallRow inherits Rectangle {
                 Text {
                     text: tc.name;
                     font-family: Theme.font-mono;
-                    font-size: 12px;
+                    font-size: 13px;
                     font-weight: 500;
                     color: tc.is-error ? Theme.error : Theme.text-secondary;
                     vertical-alignment: center;
@@ -144,7 +144,7 @@ component ToolCallRow inherits Rectangle {
                 Text {
                     text: tc.args-summary;
                     font-family: Theme.font-mono;
-                    font-size: 11.5px;
+                    font-size: 12.5px;
                     color: Theme.text-muted;
                     overflow: elide;
                     vertical-alignment: center;
@@ -153,7 +153,7 @@ component ToolCallRow inherits Rectangle {
 
                 if tc.duration-label != "" : Text {
                     text: tc.duration-label;
-                    font-size: 11px;
+                    font-size: 12px;
                     color: Theme.text-muted;
                     vertical-alignment: center;
                 }
@@ -191,7 +191,7 @@ component ToolCallRow inherits Rectangle {
                     HorizontalLayout {
                         height: 20px;
                         alignment: space-between;
-                        Text { text: @tr("Arguments"); font-size: 10.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        Text { text: @tr("Arguments"); font-size: 12.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
                         IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy arguments"); clicked => { root.copy-text(tc.args-json); } }
                     }
                     Rectangle {
@@ -205,7 +205,7 @@ component ToolCallRow inherits Rectangle {
                             width: parent.width;
                             text: tc.args-json;
                             font-family: Theme.font-mono;
-                            font-size: 11.5px;
+                            font-size: 12.5px;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
@@ -224,7 +224,7 @@ component ToolCallRow inherits Rectangle {
                     HorizontalLayout {
                         height: 20px;
                         alignment: space-between;
-                        Text { text: tc.is-error ? @tr("Error output") : @tr("Output"); font-size: 10.5px; font-weight: 600; color: tc.is-error ? Theme.error : Theme.text-muted; vertical-alignment: center; }
+                        Text { text: tc.is-error ? @tr("Error output") : @tr("Output"); font-size: 12.5px; font-weight: 600; color: tc.is-error ? Theme.error : Theme.text-muted; vertical-alignment: center; }
                         IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy output"); clicked => { root.copy-text(tc.output); } }
                     }
                     Rectangle {
@@ -238,7 +238,7 @@ component ToolCallRow inherits Rectangle {
                             width: parent.width;
                             text: tc.output;
                             font-family: Theme.font-mono;
-                            font-size: 11.5px;
+                            font-size: 12.5px;
                             color: tc.is-error ? Theme.error : Theme.text-primary;
                             wrap: word-wrap;
                         }
@@ -284,7 +284,7 @@ component MarkdownBlockView inherits VerticalLayout {
             min-width: 0px;
             text: blk.styled;
             default-color: Theme.text-primary;
-            default-font-size: root.compact ? 12px : Theme.text-base;
+            default-font-size: root.compact ? 12.5px : Theme.text-base;
             link-color: Theme.accent;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
@@ -325,7 +325,7 @@ component MarkdownBlockView inherits VerticalLayout {
             if row.task-state == 0 : Text {
                 text: row.marker;
                 width: row.marker == "•" ? 10px : 18px;
-                font-size: root.compact ? 12px : Theme.text-base;
+                font-size: root.compact ? 12.5px : Theme.text-base;
                 color: Theme.text-secondary;
                 horizontal-alignment: right;
             }
@@ -334,7 +334,7 @@ component MarkdownBlockView inherits VerticalLayout {
                 min-width: 0px;
                 text: row.styled;
                 default-color: Theme.text-primary;
-                default-font-size: root.compact ? 12px : Theme.text-base;
+                default-font-size: root.compact ? 12.5px : Theme.text-base;
                 link-color: Theme.accent;
                 selectable: true;
                 link-clicked(url) => { root.link-clicked(url); }
@@ -346,7 +346,7 @@ component MarkdownBlockView inherits VerticalLayout {
         min-width: 0px;
         text: blk.styled;
         default-color: Theme.text-primary;
-        default-font-size: root.compact ? 12px : Theme.text-base;
+        default-font-size: root.compact ? 12.5px : Theme.text-base;
         link-color: Theme.accent;
         selectable: true;
         link-clicked(url) => { root.link-clicked(url); }
@@ -370,7 +370,7 @@ component MarkdownBlockView inherits VerticalLayout {
                     min-width: 0px;
                     text: blk.styled;
                     default-color: Theme.text-secondary;
-                    default-font-size: root.compact ? 12px : Theme.text-base;
+                    default-font-size: root.compact ? 12.5px : Theme.text-base;
                     link-color: Theme.accent;
                     selectable: true;
                     link-clicked(url) => { root.link-clicked(url); }
@@ -428,7 +428,7 @@ component MarkdownBlockView inherits VerticalLayout {
                             y: 0;
                             width: parent.width;
                             text: cell;
-                            font-size: root.compact ? 12px : Theme.text-sm;
+                            font-size: root.compact ? 12.5px : Theme.text-sm;
                             font-weight: r.is-header ? 600 : 400;
                             color: r.is-header ? Theme.text-primary : Theme.text-secondary;
                             wrap: word-wrap;
@@ -462,7 +462,7 @@ component MarkdownBlockView inherits VerticalLayout {
                     width: parent.width;
                     text: blk.table-text;
                     font-family: Theme.font-mono;
-                    font-size: root.compact ? 11.5px : 12px * Theme.font-scale;
+                    font-size: root.compact ? 12px : 13px * Theme.font-scale;
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
@@ -517,7 +517,7 @@ component WorkSegmentView inherits VerticalLayout {
 
             Text {
                 text: seg.work-summary;
-                font-size: 12.5px;
+                font-size: 13.5px;
                 font-weight: 500;
                 color: Theme.text-muted;
                 vertical-alignment: center;
@@ -572,7 +572,7 @@ component WorkSegmentView inherits VerticalLayout {
                 alignment: start;
 
                 for item in root.live-items : HorizontalLayout {
-                    height: 21px;
+                    height: 24px;
                     vertical-stretch: 0;
                     min-width: 0px;
                     spacing: 6px;
@@ -590,7 +590,7 @@ component WorkSegmentView inherits VerticalLayout {
 
                     StyledText {
                         text: item.text;
-                        default-font-size: 11.5px;
+                        default-font-size: 13px;
                         default-color: item.kind == "thinking"
                             ? Theme.text-muted
                             : (item.tone == "error"
@@ -606,7 +606,7 @@ component WorkSegmentView inherits VerticalLayout {
                     if item.detail != "" : Text {
                         text: item.detail;
                         font-family: item.kind == "tool" || item.kind == "preparing" ? Theme.font-mono : "";
-                        font-size: 10.5px;
+                        font-size: 12.5px;
                         color: Theme.text-muted;
                         overflow: elide;
                         vertical-alignment: center;
@@ -634,7 +634,7 @@ component WorkSegmentView inherits VerticalLayout {
                 min-width: 0px;
 
                 Rectangle {
-                    height: 25px;
+                    height: 28px;
                     min-width: 0px;
                     horizontal-stretch: 1;
                     border-radius: 6px;
@@ -661,7 +661,7 @@ component WorkSegmentView inherits VerticalLayout {
 
                         StyledText {
                             text: entry.thinking-preview;
-                            default-font-size: 12px;
+                            default-font-size: 13px;
                             default-color: Theme.text-muted;
                             link-color: Theme.accent;
                             min-width: 0px;
@@ -726,7 +726,7 @@ component WorkSegmentView inherits VerticalLayout {
         vertical-stretch: 0;
 
         for item in root.live-items : HorizontalLayout {
-            height: 21px;
+            height: 24px;
             vertical-stretch: 0;
             min-width: 0px;
             spacing: 6px;
@@ -744,7 +744,7 @@ component WorkSegmentView inherits VerticalLayout {
 
             StyledText {
                 text: item.text;
-                default-font-size: 11.5px;
+                default-font-size: 13px;
                 default-color: item.kind == "thinking"
                     ? Theme.text-muted
                     : (item.tone == "error"
@@ -760,7 +760,7 @@ component WorkSegmentView inherits VerticalLayout {
             if item.detail != "" : Text {
                 text: item.detail;
                 font-family: item.kind == "tool" || item.kind == "preparing" ? Theme.font-mono : "";
-                font-size: 10.5px;
+                font-size: 12.5px;
                 color: Theme.text-muted;
                 overflow: elide;
                 vertical-alignment: center;
@@ -943,12 +943,12 @@ export component MessageList inherits Rectangle {
             clip: true;
 
             msg-col := VerticalLayout {
-                x: Math.max(28px, (parent.width - 780px) / 2);
+                x: Math.max(32px, (parent.width - 840px) / 2);
                 y: 0px;
-                width: Math.min(780px, Math.max(0px, parent.width - 56px));
-                padding-top: 24px;
-                padding-bottom: 28px;
-                spacing: 26px;
+                width: Math.min(840px, Math.max(0px, parent.width - 64px));
+                padding-top: 28px;
+                padding-bottom: 32px;
+                spacing: 30px;
                 alignment: start;
 
             // Empty State Welcome Hero
@@ -972,7 +972,7 @@ export component MessageList inherits Rectangle {
                     spacing: 6px;
                     Text {
                         text: project-name != "" ? @tr("What can I build in {}?", project-name) : @tr("What can I help you build?");
-                        font-size: 24px * Theme.font-scale;
+                        font-size: 26px * Theme.font-scale;
                         font-weight: 600;
                         color: Theme.text-primary;
                         horizontal-alignment: center;
@@ -997,9 +997,9 @@ export component MessageList inherits Rectangle {
                         ? @tr("Loading earlier messages…")
                         : @tr("Load earlier messages (") + root.older-turns-count + @tr(" more)");
                     disabled: root.loading-older-turns;
-                    btn-height: 26px;
-                    pad-h: 12px;
-                    font-size: 11.5px;
+                    btn-height: 30px;
+                    pad-h: 13px;
+                    font-size: 12.5px;
                     clicked => {
                         root.saved-content-height = scroll.content-height;
                         root.saved-content-y = scroll.content-y;
@@ -1012,7 +1012,7 @@ export component MessageList inherits Rectangle {
 
             // Turn-grouped Conversation Stream
             for turn in turns : VerticalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 vertical-stretch: 0;
                 min-width: 0px;
 
@@ -1024,10 +1024,10 @@ export component MessageList inherits Rectangle {
                     border-color: turn.standalone-is-error ? Theme.error : Theme.border-subtle;
                     vertical-stretch: 0;
                     VerticalLayout {
-                        padding: 12px;
-                        spacing: 6px;
+                        padding: 14px;
+                        spacing: 7px;
                         HorizontalLayout {
-                            height: 22px;
+                            height: 24px;
                             alignment: space-between;
                             TagBadge {
                                 label: turn.standalone-title != "" ? turn.standalone-title : turn.standalone-role;
@@ -1037,7 +1037,7 @@ export component MessageList inherits Rectangle {
                             }
                             if turn.standalone-meta != "" : Text {
                                 text: turn.standalone-meta;
-                                font-size: 11px;
+                                font-size: 12px;
                                 color: Theme.text-muted;
                                 vertical-alignment: center;
                             }
@@ -1046,7 +1046,7 @@ export component MessageList inherits Rectangle {
                             min-width: 0px;
                             text: turn.standalone-text;
                             font-family: turn.standalone-role == "bash" ? Theme.font-mono : "";
-                            font-size: turn.standalone-role == "bash" ? 12px * Theme.font-scale : Theme.text-sm;
+                            font-size: turn.standalone-role == "bash" ? 13px * Theme.font-scale : Theme.text-sm;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
@@ -1065,22 +1065,22 @@ export component MessageList inherits Rectangle {
 
                 // Full Integrated Turn: User Bubble + Process Disclosure + Steps + Turn Action Bar
                 if turn.kind == "turn" : VerticalLayout {
-                    spacing: 10px;
+                    spacing: 12px;
                     vertical-stretch: 0;
 
                     if turn.user-text != "" || turn.user-image-count > 0 : HorizontalLayout {
                         alignment: end;
                         Rectangle {
-                            max-width: 620px;
-                            border-radius: 18px;
+                            max-width: 680px;
+                            border-radius: 20px;
                             background: Theme.bg-user-bubble;
 
                             VerticalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 10px;
-                                padding-bottom: 10px;
-                                spacing: 6px;
+                                padding-left: 18px;
+                                padding-right: 18px;
+                                padding-top: 12px;
+                                padding-bottom: 12px;
+                                spacing: 7px;
 
                                 if turn.user-text != "" : Text {
                                     min-width: 0px;
@@ -1120,7 +1120,7 @@ export component MessageList inherits Rectangle {
 
                     // Interleaved segments: "work" (between prose outputs) / "message" (main body) / "error"
                     if turn.segments.length > 0 : VerticalLayout {
-                        spacing: 12px;
+                        spacing: 14px;
                         vertical-stretch: 0;
 
                         for seg in turn.segments : VerticalLayout {
@@ -1155,7 +1155,7 @@ export component MessageList inherits Rectangle {
                                     x: 0px;
                                     y: 0px;
                                     width: parent.width;
-                                    spacing: 11px;
+                                    spacing: 13px;
                                     for blk in seg.blocks : MarkdownBlockView {
                                         blk: blk;
                                         copy-code(c) => { root.copy-text(c); }
@@ -1185,11 +1185,11 @@ export component MessageList inherits Rectangle {
                                 border-width: 1px;
                                 border-color: Theme.error;
                                 HorizontalLayout {
-                                    padding: 10px;
-                                    spacing: 8px;
+                                    padding: 12px;
+                                    spacing: 9px;
                                     VerticalLayout {
                                         alignment: center;
-                                        Image { width: 14px; height: 14px; source: @image-url("../../assets/icons/alert-circle.svg"); colorize: Theme.error; image-fit: contain; }
+                                        Image { width: 15px; height: 15px; source: @image-url("../../assets/icons/alert-circle.svg"); colorize: Theme.error; image-fit: contain; }
                                     }
                                     Text { text: seg.error-message; font-size: Theme.text-sm; color: Theme.error; wrap: word-wrap; horizontal-stretch: 1; }
                                 }
@@ -1199,16 +1199,16 @@ export component MessageList inherits Rectangle {
 
                     // Turn-level Action Bar & Final Summary Stats (model · relative time)
                     if !turn.is-streaming && turn.segments.length > 0 : HorizontalLayout {
-                        height: 24px;
+                        height: 26px;
                         vertical-stretch: 0;
-                        spacing: 6px;
+                        spacing: 7px;
                         alignment: start;
 
                         if turn.turn-copy-text != "" : VerticalLayout {
                             alignment: center;
                             IconButton {
-                                size: 22px;
-                                icon-size: 13px;
+                                size: 24px;
+                                icon-size: 14px;
                                 icon: @image-url("../../assets/icons/copy.svg");
                                 tooltip: @tr("Copy turn");
                                 clicked => { root.copy-text(turn.turn-copy-text); }
@@ -1217,8 +1217,8 @@ export component MessageList inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             IconButton {
-                                size: 22px;
-                                icon-size: 13px;
+                                size: 24px;
+                                icon-size: 14px;
                                 icon: @image-url("../../assets/icons/git-fork.svg");
                                 tooltip: @tr("Fork or navigate tree");
                                 clicked => { root.open-tree-modal(); }
@@ -1226,7 +1226,7 @@ export component MessageList inherits Rectangle {
                         }
                         if turn.turn-meta != "" : Text {
                             text: turn.turn-meta;
-                            font-size: 11.5px;
+                            font-size: 12.5px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
                         }
@@ -1236,21 +1236,21 @@ export component MessageList inherits Rectangle {
 
             // Context compaction / retry notices (live activity is shown inline in the turn feed).
             if is-compacting || retry-note != "" : Rectangle {
-                height: 34px;
+                height: 38px;
                 vertical-stretch: 0;
                 border-radius: Theme.radius-sm;
                 background: Theme.bg-surface;
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    spacing: 9px;
                     alignment: start;
-                    VerticalLayout { alignment: center; StatusDot { size: 6px; dot-color: Theme.text-secondary; } }
+                    VerticalLayout { alignment: center; StatusDot { size: 7px; dot-color: Theme.text-secondary; } }
                     Text {
                         text: is-compacting ? @tr("Compacting conversation context…") : retry-note;
                         min-width: 0px;
                         overflow: elide;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
                     }
@@ -1263,10 +1263,10 @@ export component MessageList inherits Rectangle {
     // Floating Jump-to-Bottom Pill
     if !root.loading && !root.at-bottom && turns.length > 0 : Rectangle {
         x: (parent.width - self.width) / 2;
-        y: parent.height - 42px;
-        width: 132px;
-        height: 28px;
-        border-radius: 14px;
+        y: parent.height - 48px;
+        width: 148px;
+        height: 32px;
+        border-radius: 16px;
         background: Theme.bg-surface-elevated;
         border-width: 1px;
         border-color: Theme.border-strong;
@@ -1275,12 +1275,12 @@ export component MessageList inherits Rectangle {
 
         HorizontalLayout {
             alignment: center;
-            spacing: 5px;
+            spacing: 6px;
             VerticalLayout {
                 alignment: center;
-                Image { width: 12px; height: 12px; source: @image-url("../../assets/icons/arrow-down.svg"); colorize: Theme.text-primary; image-fit: contain; }
+                Image { width: 13px; height: 13px; source: @image-url("../../assets/icons/arrow-down.svg"); colorize: Theme.text-primary; image-fit: contain; }
             }
-            Text { text: @tr("Jump to bottom"); font-size: 11.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
+            Text { text: @tr("Jump to bottom"); font-size: 12.5px; font-weight: 500; color: Theme.text-primary; vertical-alignment: center; }
         }
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }

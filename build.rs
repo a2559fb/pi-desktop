@@ -8,7 +8,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icons/app/pi-coding-agent-desktop.ico")
-            .set("ProductName", "Pi Coding Agent Desktop")
+            .set("ProductName", "Pi Desktop")
             .set(
                 "FileDescription",
                 "Native desktop frontend for the Pi coding agent",

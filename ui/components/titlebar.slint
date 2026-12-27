@@ -3,12 +3,12 @@ import { IconButton, StatusDot } from "common.slint";
 
 component Breadcrumb inherits Text {
     min-width: 0px;
-    max-width: 144px;
+    max-width: 164px;
     max-lines: 1;
     wrap: no-wrap;
     overflow: elide;
     vertical-alignment: center;
-    font-size: 13px;
+    font-size: 14px;
     color: Theme.text-muted;
 }
 
@@ -30,7 +30,7 @@ export component TitleBar inherits Rectangle {
     callback window-toggle-maximize;
     callback window-close;
 
-    height: 38px;
+    height: 44px;
     vertical-stretch: 0;
     background: Theme.bg-canvas;
 
@@ -43,24 +43,24 @@ export component TitleBar inherits Rectangle {
 
         // Left Chrome Zone (merges seamlessly into sidebar — no borders)
         Rectangle {
-            width: root.sidebar-collapsed ? 52px : 260px;
+            width: root.sidebar-collapsed ? 58px : 288px;
             horizontal-stretch: 0;
             background: Theme.bg-sidebar;
             animate width { duration: 150ms; easing: ease-out; }
 
             WindowMoveArea {
                 HorizontalLayout {
-                    padding-left: root.sidebar-collapsed ? 0px : 12px;
-                    padding-right: root.sidebar-collapsed ? 0px : 8px;
-                    spacing: 4px;
+                    padding-left: root.sidebar-collapsed ? 0px : 14px;
+                    padding-right: root.sidebar-collapsed ? 0px : 10px;
+                    spacing: 5px;
                     alignment: root.sidebar-collapsed ? center : start;
 
                     if !root.sidebar-collapsed : VerticalLayout {
                         alignment: center;
                         padding-right: 4px;
                         Image {
-                            width: 17px;
-                            height: 17px;
+                            width: 19px;
+                            height: 19px;
                             source: @image-url("../../assets/icons/pi-logo.svg");
                             colorize: Theme.text-primary;
                             image-fit: contain;
@@ -70,8 +70,8 @@ export component TitleBar inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         IconButton {
-                            size: 26px;
-                            icon-size: 15px;
+                            size: 28px;
+                            icon-size: 16px;
                             icon: @image-url("../../assets/icons/panel-left.svg");
                             tooltip: @tr("Toggle sidebar");
                             clicked => { root.toggle-sidebar(); }
@@ -81,8 +81,8 @@ export component TitleBar inherits Rectangle {
                     if !root.sidebar-collapsed : VerticalLayout {
                         alignment: center;
                         IconButton {
-                            size: 26px;
-                            icon-size: 14px;
+                            size: 28px;
+                            icon-size: 15px;
                             active: root.search-open;
                             icon: @image-url("../../assets/icons/search.svg");
                             tooltip: @tr("Search conversations");
@@ -107,17 +107,17 @@ export component TitleBar inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 12px;
-                    spacing: 6px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 7px;
                     alignment: start;
 
                     if root.active-page == 0 && root.can-switch-project : VerticalLayout {
-                        max-width: 170px;
+                        max-width: 190px;
                         alignment: center;
                         proj-pill := Rectangle {
-                            height: 24px;
-                            border-radius: 6px;
+                            height: 26px;
+                            border-radius: 7px;
                             background: proj-pill-ta.has-hover ? Theme.bg-surface-hover : transparent;
 
                             proj-pill-ta := TouchArea {
@@ -136,9 +136,9 @@ export component TitleBar inherits Rectangle {
                                 }
 
                                 HorizontalLayout {
-                                    padding-left: 6px;
-                                    padding-right: 5px;
-                                    spacing: 4px;
+                                    padding-left: 7px;
+                                    padding-right: 6px;
+                                    spacing: 5px;
                                     Breadcrumb {
                                         text: root.project-name != "" ? root.project-name : @tr("No project");
                                         color: Theme.text-secondary;
@@ -146,8 +146,8 @@ export component TitleBar inherits Rectangle {
                                     VerticalLayout {
                                         alignment: center;
                                         Image {
-                                            width: 11px;
-                                            height: 11px;
+                                            width: 12px;
+                                            height: 12px;
                                             source: @image-url("../../assets/icons/chevron-down.svg");
                                             colorize: Theme.text-muted;
                                             image-fit: contain;
@@ -160,7 +160,7 @@ export component TitleBar inherits Rectangle {
 
                     if root.active-page == 0 && root.can-switch-project : Text {
                         text: "/";
-                        font-size: 13px;
+                        font-size: 14px;
                         color: Theme.text-muted;
                         vertical-alignment: center;
                     }
@@ -171,7 +171,7 @@ export component TitleBar inherits Rectangle {
 
                     if root.active-page == 0 && !root.can-switch-project && root.project-name != "" : Text {
                         text: "/";
-                        font-size: 13px;
+                        font-size: 14px;
                         color: Theme.text-muted;
                         vertical-alignment: center;
                     }
@@ -182,13 +182,13 @@ export component TitleBar inherits Rectangle {
 
                     if root.active-page == 3 && root.project-settings-name != "" : Text {
                         text: "/";
-                        font-size: 13px;
+                        font-size: 14px;
                         color: Theme.text-muted;
                         vertical-alignment: center;
                     }
 
                     Breadcrumb {
-                        max-width: 268px;
+                        max-width: 300px;
                         text: root.active-page == 1 ? @tr("Usage & Analytics") : (root.active-page == 2 ? @tr("Settings") : (root.active-page == 3 ? @tr("Project Settings") : root.session-title));
                         font-weight: 500;
                         color: Theme.text-primary;
@@ -200,13 +200,13 @@ export component TitleBar inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             StatusDot {
-                                size: 6px;
+                                size: 7px;
                                 dot-color: Theme.text-secondary;
                             }
                         }
                         Text {
                             text: @tr("Working…");
-                            font-size: 12px;
+                            font-size: 13px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
                         }
@@ -221,14 +221,14 @@ export component TitleBar inherits Rectangle {
             background: Theme.bg-canvas;
 
             HorizontalLayout {
-                padding-right: 8px;
-                spacing: 2px;
+                padding-right: 10px;
+                spacing: 3px;
 
                 VerticalLayout {
                     alignment: center;
                     IconButton {
-                        size: 28px;
-                        icon-size: 13px;
+                        size: 30px;
+                        icon-size: 14px;
                         icon: @image-url("../../assets/icons/win-min.svg");
                         tooltip: @tr("Minimize");
                         clicked => { root.window-minimize(); }
@@ -237,8 +237,8 @@ export component TitleBar inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     IconButton {
-                        size: 28px;
-                        icon-size: 12px;
+                        size: 30px;
+                        icon-size: 13px;
                         icon: root.window-maximized
                             ? @image-url("../../assets/icons/win-restore.svg")
                             : @image-url("../../assets/icons/win-max.svg");
@@ -249,14 +249,14 @@ export component TitleBar inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     close-btn := Rectangle {
-                        width: 28px;
-                        height: 26px;
+                        width: 30px;
+                        height: 28px;
                         border-radius: Theme.radius-sm;
                         background: close-ta.has-hover ? #d93025 : transparent;
 
                         Image {
-                            width: 12px;
-                            height: 12px;
+                            width: 13px;
+                            height: 13px;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("../../assets/icons/win-close.svg");

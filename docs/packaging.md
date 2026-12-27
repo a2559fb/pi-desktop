@@ -16,7 +16,7 @@
 | 项目 | 取值 |
 | --- | --- |
 | Cargo 包名与可执行文件名 | `pi-coding-agent-desktop` |
-| 显示名称 | `Pi Coding Agent Desktop` |
+| 显示名称 | `Pi Desktop` |
 | Linux 包名 / desktop 文件名 | `pi-coding-agent-desktop` |
 | Windows 卸载注册键 | `PiCodingAgentDesktop` |
 | macOS Bundle Identifier | `io.github.a2559fb.pi-coding-agent-desktop` |
@@ -32,8 +32,8 @@ Rust 库目标名仍为 `pi_desktop`，以保持源码与集成测试中的 crat
   - 桥接扩展安装至 `/usr/share/pi-coding-agent-desktop/extensions/pi-desktop-bridge/`
   - desktop 入口安装至 `/usr/share/applications/pi-coding-agent-desktop.desktop`
   - 图标安装至 `/usr/share/icons/hicolor/<size>x<size>/apps/` 与 `scalable/apps/`
-- **Windows**（x64，使用 Inno Setup 6）：按用户安装到 `%LOCALAPPDATA%\Programs\Pi Coding Agent Desktop`，包含可执行文件、桥接扩展、快捷方式、卸载程序与 Windows 资源图标。
-- **macOS**（Universal，使用 `lipo` 与 `hdiutil`）：`aarch64-apple-darwin` 与 `x86_64-apple-darwin` 在打包脚本内通过 `lipo` 合并为一个二进制，封装为 `Pi Coding Agent Desktop.app` 并用 `hdiutil` 制作 DMG（含 Applications 链接）。未配置 Developer ID 时使用 ad-hoc 签名。
+- **Windows**（x64，使用 Inno Setup 6）：按用户安装到 `%LOCALAPPDATA%\Programs\Pi Desktop`，包含可执行文件、桥接扩展、快捷方式、卸载程序与 Windows 资源图标。
+- **macOS**（Universal，使用 `lipo` 与 `hdiutil`）：`aarch64-apple-darwin` 与 `x86_64-apple-darwin` 在打包脚本内通过 `lipo` 合并为一个二进制，封装为 `Pi Desktop.app` 并用 `hdiutil` 制作 DMG（含 Applications 链接）。未配置 Developer ID 时使用 ad-hoc 签名。
 
 各平台安装包内的桥接扩展位置均被 [platform.rs](../src/platform.rs) 的可执行文件相邻目录、`Resources`、`/usr/share/<app>` 等候选路径覆盖。
 

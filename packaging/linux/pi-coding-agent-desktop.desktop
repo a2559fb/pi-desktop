@@ -1,7 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Pi Coding Agent Desktop
-Name[zh_CN]=Pi 编码代理桌面端
+Name=Pi Desktop
 Comment=Native desktop frontend for the Pi coding agent
 Comment[zh_CN]=Pi 编码代理的原生桌面端
 Exec=pi-coding-agent-desktop

@@ -35,7 +35,7 @@ import { Composer } from "components/composer.slint";
 import { AnalyticsView } from "components/analytics_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 import { ProjectSettingsView } from "components/project_settings_view.slint";
-import { ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
+import { ConfirmModal, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
 import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, WorkspaceSortPopover } from "components/popovers.slint";
 import { TooltipOverlay } from "components/common.slint";
 
@@ -44,10 +44,10 @@ export component MainWindow inherits Window {
     icon: @image-url("../assets/icons/app-icon.svg");
     no-frame: true;
     resize-border-width: 6px;
-    min-width: 920px;
-    min-height: 600px;
-    preferred-width: 1280px;
-    preferred-height: 820px;
+    min-width: 1000px;
+    min-height: 660px;
+    preferred-width: 1360px;
+    preferred-height: 880px;
     background: Theme.bg-canvas;
 
     in-out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
@@ -82,7 +82,7 @@ export component MainWindow inherits Window {
     }
 
     // Window & Global State
-    in-out property <string> window-title: "Pi";
+    in-out property <string> window-title: "Pi Desktop";
     in-out property <string> theme-mode <=> Theme.mode;
     in-out property <int> active-page: 0; // 0=Conversations, 1=Analytics, 2=Global Settings, 3=Project Settings
     in-out property <bool> sidebar-collapsed: false;
@@ -293,16 +293,23 @@ export component MainWindow inherits Window {
     in-out property <string> input-modal-title: "";
     in-out property <string> input-modal-placeholder: "";
     in-out property <string> input-modal-value: "";
+    in-out property <bool> confirm-open: false;
+    in-out property <string> confirm-title: "";
+    in-out property <string> confirm-message: "";
+    in-out property <string> confirm-label: @tr("Confirm");
+    private property <string> confirm-kind: "";
+    private property <string> confirm-target: "";
+    private property <string> confirm-subtarget: "";
     in-out property <[ToastItem]> toasts;
 
     // Geometry helpers anchored directly above the bottom composer toolbar buttons
     property <length> frame-inset: root.maximized ? 0px : 1px;
-    property <length> pane-x: root.frame-inset + (root.sidebar-collapsed ? 52px : 260px);
+    property <length> pane-x: root.frame-inset + (root.sidebar-collapsed ? 58px : 288px);
     property <length> pane-w: Math.max(0px, root.width - root.pane-x - root.frame-inset);
-    property <length> composer-left-x: root.pane-x + Math.max(28px, (root.pane-w - 780px) / 2);
-    property <length> composer-right-x: root.composer-left-x + Math.min(780px, Math.max(0px, root.pane-w - 56px));
-    property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 56px;
-    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 182px : 154px) - root.editor-growth;
+    property <length> composer-left-x: root.pane-x + Math.max(32px, (root.pane-w - 840px) / 2);
+    property <length> composer-right-x: root.composer-left-x + Math.min(840px, Math.max(0px, root.pane-w - 64px));
+    property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 65px;
+    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 211px : 175px) - root.editor-growth;
     property <length> editor-growth;
 
     // Callbacks — Custom Window Chrome
@@ -436,6 +443,39 @@ export component MainWindow inherits Window {
         root.follow-token += 1;
     }
 
+    function ask-confirm(kind: string, target: string, subtarget: string, title: string, message: string, label: string) {
+        root.confirm-kind = kind;
+        root.confirm-target = target;
+        root.confirm-subtarget = subtarget;
+        root.confirm-title = title;
+        root.confirm-message = message;
+        root.confirm-label = label;
+        root.confirm-open = true;
+    }
+
+    function accept-confirm() {
+        let kind = root.confirm-kind;
+        let target = root.confirm-target;
+        let subtarget = root.confirm-subtarget;
+        root.confirm-open = false;
+        root.confirm-kind = "";
+        root.confirm-target = "";
+        root.confirm-subtarget = "";
+        if (kind == "delete-session") {
+            root.delete-session(target);
+        } else if (kind == "project-action") {
+            root.project-action(target, "delete");
+        } else if (kind == "project-settings-delete") {
+            root.project-settings-delete-project();
+        } else if (kind == "delete-provider") {
+            root.delete-provider(target);
+        } else if (kind == "delete-model") {
+            root.delete-custom-model(target, subtarget);
+        } else if (kind == "reset-override") {
+            root.reset-model-override(target, subtarget);
+        }
+    }
+
     tooltip-timer := Timer {
         interval: 380ms;
         running: TooltipHub.active && !TooltipHub.shown;
@@ -552,7 +592,13 @@ export component MainWindow inherits Window {
                         root.new-chat-in-project(cwd);
                     }
                     show-archived: root.show-archived;
-                    project-action(cwd, action) => { root.project-action(cwd, action); }
+                    project-action(cwd, action) => {
+                        if (action == "delete") {
+                            root.ask-confirm("project-action", cwd, "", @tr("Delete project"), @tr("Delete this project from Pi Desktop? Files on disk are not removed."), @tr("Delete"));
+                        } else {
+                            root.project-action(cwd, action);
+                        }
+                    }
                     select-session(k) => {
                         root.model-popover-open = false;
                         root.context-popover-open = false;
@@ -562,7 +608,9 @@ export component MainWindow inherits Window {
                         root.select-session(k);
                     }
                     rename-session(k, t) => { root.request-rename-session(k, t); }
-                    delete-session(p) => { root.delete-session(p); }
+                    delete-session(p) => {
+                        root.ask-confirm("delete-session", p, "", @tr("Delete conversation"), @tr("Delete this conversation and its history? This action cannot be undone."), @tr("Delete"));
+                    }
                 }
 
                 VerticalLayout {
@@ -780,7 +828,9 @@ export component MainWindow inherits Window {
                         select-catalog-provider(id) => { root.select-catalog-provider(id); }
                         start-add-provider => { root.start-add-provider(); }
                         save-provider => { root.save-provider(); }
-                        delete-provider(id) => { root.delete-provider(id); }
+                        delete-provider(id) => {
+                            root.ask-confirm("delete-provider", id, "", @tr("Delete provider"), @tr("Delete this provider and its configuration? This action cannot be undone."), @tr("Delete"));
+                        }
                         filter-provider-models(q) => { root.filter-provider-models(q); }
                         toggle-catalog-model(p, id, e) => { root.toggle-catalog-model(p, id, e); }
                         set-provider-models-enabled(p, e) => { root.set-provider-models-enabled(p, e); }
@@ -842,7 +892,9 @@ export component MainWindow inherits Window {
                         save-mcp-json(j) => { root.project-settings-save-mcp-json(j); }
                         add-folder => { root.project-settings-add-folder(); }
                         remove-folder(p) => { root.project-settings-remove-folder(p); }
-                        delete-project => { root.project-settings-delete-project(); }
+                        delete-project => {
+                            root.ask-confirm("project-settings-delete", root.project-settings-cwd, "", @tr("Delete project"), @tr("Delete this project from Pi Desktop? Files on disk are not removed."), @tr("Delete"));
+                        }
                         reload-runtime => { root.settings-reload-runtime(); }
                     }
                 }
@@ -855,7 +907,7 @@ export component MainWindow inherits Window {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.sort-popover-open && !root.sidebar-collapsed;
         current-sort: root.workspace-sort;
-        anchor-y: root.sidebar-search-open ? 148px : 112px;
+        anchor-y: root.sidebar-search-open ? 172px : 130px;
         select-sort(s) => { root.select-workspace-sort(s); }
         close => { root.sort-popover-open = false; }
     }
@@ -963,8 +1015,12 @@ export component MainWindow inherits Window {
         update-effort-map-mode(l, m) => { root.update-effort-map-mode(l, m); }
         update-effort-map-value(l, v) => { root.update-effort-map-value(l, v); }
         save => { root.save-model-config(); }
-        reset-override(p, id) => { root.reset-model-override(p, id); }
-        delete-model(p, id) => { root.delete-custom-model(p, id); }
+        reset-override(p, id) => {
+            root.ask-confirm("reset-override", p, id, @tr("Reset model override"), @tr("Reset this model's custom override? This action cannot be undone."), @tr("Reset"));
+        }
+        delete-model(p, id) => {
+            root.ask-confirm("delete-model", p, id, @tr("Delete model"), @tr("Delete this custom model? This action cannot be undone."), @tr("Delete"));
+        }
         close => { root.close-model-editor(); }
     }
 
@@ -998,6 +1054,17 @@ export component MainWindow inherits Window {
         close => { root.input-modal-close(); }
     }
 
+    ConfirmModal {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.confirm-open;
+        title: root.confirm-title;
+        message: root.confirm-message;
+        confirm-label: root.confirm-label;
+        danger: true;
+        confirm => { root.accept-confirm(); }
+        cancel => { root.confirm-open = false; }
+    }
+
     if root.toasts.length > 0 : ToastStack {
         x: parent.width - self.width - 16px;
         y: parent.height - self.height - 20px;
@@ -1016,8 +1083,8 @@ export component MainWindow inherits Window {
 
 export component AppTray inherits SystemTrayIcon {
     icon: @image-url("../assets/icons/app-icon.svg");
-    tooltip: "Pi Coding Agent Desktop";
-    title: "Pi Coding Agent Desktop";
+    tooltip: "Pi Desktop";
+    title: "Pi Desktop";
 
     callback show-window;
     callback new-conversation;

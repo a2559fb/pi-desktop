@@ -15,8 +15,9 @@
 
 ## 2. 字体与本地补丁协作
 
+- Skia 渲染器统一通过 `shared-parley` 与系统 `fontique` 字体集合排版和绘制文本，字体选择方式与软件渲染器一致；界面未指定 `font-family` 时使用空字体族，由系统 `system-ui` 优先、`sans-serif` 回退解析为本机默认字体，不依赖随包字体。
 - [theme.slint](../ui/theme.slint) 定义 `Theme.font-mono: "monospace"`，避免因硬编码未安装的具名等宽字体导致回退到无衬线字体。
-- [patches/i-slint-core](../patches/README.md) 在 `sharedparley/shaping.rs` 中将 `"monospace"` / `"sans-serif"` / `"serif"` 映射为对应 `GenericFamily`，并在 `draw.rs` 中合并连续 `Style::Code` `GlyphRun`，确保代码块、工具调用输入输出与行内代码均以系统原生等宽字体清晰呈现且 CJK 正常回退。
+- [patches/i-slint-core](../patches/README.md) 在 `sharedparley/shaping.rs` 与 `graphics.rs` 中将 `"monospace"` / `"sans-serif"` / `"serif"` 映射为对应 `GenericFamily`，并在 `draw.rs` 中合并连续 `Style::Code` `GlyphRun`，确保代码块、工具调用输入输出与行内代码均以系统原生等宽字体清晰呈现且 CJK 正常回退。
 
 ## 3. 窗口、路由与视觉体系
 

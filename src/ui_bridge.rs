@@ -7287,7 +7287,7 @@ async fn prepare_chat_update(
                 has_session: false,
                 can_switch_project: false,
                 is_standalone: false,
-                title: "pi desktop".to_string(),
+                title: "Pi Desktop".to_string(),
                 project_name: String::new(),
                 branch: String::new(),
                 model_label: tr("No model", "未选择模型").to_string(),

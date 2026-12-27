@@ -133,7 +133,18 @@ impl FontRequest {
         query.set_families(
             self.family
                 .as_ref()
-                .map(|family| fontique::QueryFamily::from(family.as_str()))
+                .map(|family| {
+                    let name = family.as_str();
+                    if name.eq_ignore_ascii_case("monospace") {
+                        fontique::QueryFamily::Generic(fontique::GenericFamily::Monospace)
+                    } else if name.eq_ignore_ascii_case("sans-serif") {
+                        fontique::QueryFamily::Generic(fontique::GenericFamily::SansSerif)
+                    } else if name.eq_ignore_ascii_case("serif") {
+                        fontique::QueryFamily::Generic(fontique::GenericFamily::Serif)
+                    } else {
+                        fontique::QueryFamily::from(name)
+                    }
+                })
                 .into_iter()
                 .chain(
                     sharedfontique::FALLBACK_FAMILIES

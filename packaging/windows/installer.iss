@@ -19,14 +19,14 @@
 
 [Setup]
 AppId={{5F0F8D5E-2C27-4E8E-8A0F-6D3B1F7C9A42}
-AppName=Pi Coding Agent Desktop
+AppName=Pi Desktop
 AppVersion={#AppVersion}
-AppVerName=Pi Coding Agent Desktop {#AppVersion}
+AppVerName=Pi Desktop {#AppVersion}
 AppPublisher=a2559fb
 AppPublisherURL=https://github.com/a2559fb/pi-desktop
 AppSupportURL=https://github.com/a2559fb/pi-desktop
-DefaultDirName={localappdata}\Programs\Pi Coding Agent Desktop
-DefaultGroupName=Pi Coding Agent Desktop
+DefaultDirName={localappdata}\Programs\Pi Desktop
+DefaultGroupName=Pi Desktop
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -51,8 +51,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Pi Coding Agent Desktop"; Filename: "{app}\pi-coding-agent-desktop.exe"; IconFilename: "{app}\pi-coding-agent-desktop.exe"
-Name: "{userdesktop}\Pi Coding Agent Desktop"; Filename: "{app}\pi-coding-agent-desktop.exe"; IconFilename: "{app}\pi-coding-agent-desktop.exe"; Tasks: desktopicon
+Name: "{group}\Pi Desktop"; Filename: "{app}\pi-coding-agent-desktop.exe"; IconFilename: "{app}\pi-coding-agent-desktop.exe"
+Name: "{userdesktop}\Pi Desktop"; Filename: "{app}\pi-coding-agent-desktop.exe"; IconFilename: "{app}\pi-coding-agent-desktop.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\pi-coding-agent-desktop.exe"; Description: "{cm:LaunchProgram,Pi Coding Agent Desktop}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\pi-coding-agent-desktop.exe"; Description: "{cm:LaunchProgram,Pi Desktop}"; Flags: nowait postinstall skipifsilent

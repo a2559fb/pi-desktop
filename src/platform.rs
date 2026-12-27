@@ -201,7 +201,7 @@ pub fn send_system_notification(title: &str, body: &str) {
     #[cfg(target_os = "linux")]
     {
         let _ = std::process::Command::new("notify-send")
-            .args(["-a", "pi-desktop", "--", &title, &body])
+            .args(["-a", "Pi Desktop", "--", &title, &body])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

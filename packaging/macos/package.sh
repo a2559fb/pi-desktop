@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_ID="pi-coding-agent-desktop"
-APP_NAME="Pi Coding Agent Desktop"
+APP_NAME="Pi Desktop"
 BUNDLE_ID="io.github.a2559fb.pi-coding-agent-desktop"
 ARM64_BINARY="${1:-${ROOT_DIR}/target/aarch64-apple-darwin/release/${APP_ID}}"
 X64_BINARY="${2:-${ROOT_DIR}/target/x86_64-apple-darwin/release/${APP_ID}}"
