@@ -1452,6 +1452,92 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_fork_only(false);
     ui.set_theme_mode("light".into());
 
+    let preview_commands = [
+        "new",
+        "fork",
+        "settings",
+        "model",
+        "thinking",
+        "scoped-models",
+        "login",
+        "logout",
+        "llama",
+        "resume",
+        "name",
+        "session",
+        "tree",
+        "clone",
+        "compact",
+        "import",
+        "copy",
+        "export",
+        "share",
+        "bug",
+        "trust",
+        "mcp",
+        "reload",
+        "hotkeys",
+        "changelog",
+        "quit",
+        "ext:demo",
+        "skill:demo",
+        "template-demo",
+    ];
+    ui.set_command_suggestions(ModelRc::from(Rc::new(VecModel::from(
+        preview_commands
+            .iter()
+            .enumerate()
+            .map(|(i, name)| CommandSuggestionItem {
+                name: SharedString::from(*name),
+                description: SharedString::from(format!("Preview command description {}", i + 1)),
+                source: SharedString::from(if *name == "new" {
+                    "desktop"
+                } else {
+                    "extension"
+                }),
+            })
+            .collect::<Vec<_>>(),
+    ))));
+    ui.set_composer_text(SharedString::from("/"));
+    ui.set_show_commands(true);
+    for theme in ["light", "dark"] {
+        ui.set_theme_mode(theme.into());
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("commands_{theme}.ppm")),
+        )
+        .expect("write commands preview");
+    }
+    ui.set_show_commands(false);
+    ui.set_composer_text(SharedString::default());
+
+    ui.set_command_output_open(true);
+    ui.set_command_output_title(SharedString::from(tr("Session statistics", "会话统计")));
+    let long_output = (1..=14)
+        .map(|i| {
+            format!(
+                "line {i}: session output with a long unbroken value {}",
+                "x".repeat(70)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    ui.set_command_output_text(SharedString::from(long_output));
+    for theme in ["light", "dark"] {
+        ui.set_theme_mode(theme.into());
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("command_output_{theme}.ppm")),
+        )
+        .expect("write command output preview");
+    }
+    ui.set_command_output_open(false);
+    ui.set_theme_mode("light".into());
+
     ui.set_chat_loading(true);
     render_frame_ppm(
         &window,

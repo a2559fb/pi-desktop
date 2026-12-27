@@ -122,6 +122,7 @@ pub struct SessionViewState {
     pub is_compacting: bool,
     pub has_sent_message: bool,
     pub switching_session: bool,
+    pub extension_command: bool,
     pub retry_note: Option<String>,
     pub draft_text: String,
     pub attachments: Vec<PendingAttachment>,
@@ -1417,6 +1418,12 @@ pub struct EffortMapEntry {
     pub custom_value: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CommandOutput {
+    pub title: String,
+    pub text: String,
+}
+
 pub struct AppState {
     pub active_page: ActivePage,
     pub sidebar_search: String,
@@ -1459,6 +1466,7 @@ pub struct AppState {
     pub project_config: BridgeConfigData,
     pub status_bar_config: StatusBarConfig,
     pub settings_tab: i32,
+    pub command_output: Option<CommandOutput>,
     pub active_worker_count: usize,
 }
 
@@ -1506,6 +1514,7 @@ impl Default for AppState {
             project_config: BridgeConfigData::default(),
             status_bar_config: StatusBarConfig::default(),
             settings_tab: 0,
+            command_output: None,
             active_worker_count: 0,
         }
     }

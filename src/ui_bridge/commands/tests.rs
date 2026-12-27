@@ -44,6 +44,46 @@ fn terminal_commands_never_fall_through_to_prompt() {
     assert!(matches!(route(&sv), Ok(Some(UiCommand::CompactSession(s))) if s == "保留代码"));
     sv.draft_text = "/export report 1.html".into();
     assert!(matches!(route(&sv), Ok(Some(UiCommand::ExportHtml(s))) if s == "report 1.html"));
+    sv.draft_text = "/export report.jsonl".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::ExportJsonl(s))) if s == "report.jsonl"));
+    sv.draft_text = "/login openai".into();
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::OpenSettingsTab { tab: 3, provider })) if provider == "openai")
+    );
+    sv.draft_text = "/logout".into();
+    assert!(matches!(
+        route(&sv),
+        Ok(Some(UiCommand::OpenSettingsTab { tab: 3, .. }))
+    ));
+    sv.draft_text = "/logout openai".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::LogoutProvider(s))) if s == "openai"));
+    sv.draft_text = "/scoped-models".into();
+    assert!(matches!(
+        route(&sv),
+        Ok(Some(UiCommand::OpenSettingsTab { tab: 3, .. }))
+    ));
+    sv.draft_text = "/resume".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::OpenSessionSearch))));
+    sv.draft_text = "/import".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::ImportSession(s))) if s.is_empty()));
+    sv.draft_text = "/trust".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::OpenTrustSettings))));
+    sv.draft_text = "/mcp".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::OpenMcpSettings))));
+    sv.draft_text = "/share".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::ShareSession))));
+    sv.draft_text = "/bug details".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::BugReport(s))) if s == "details"));
+    sv.draft_text = "/hotkeys".into();
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::ShowOutput(title, _))) if title == tr("Hotkeys", "快捷键"))
+    );
+    sv.draft_text = "/changelog".into();
+    assert!(
+        matches!(route(&sv), Ok(Some(UiCommand::ShowOutput(_, text))) if text.contains("## 未发布"))
+    );
+    sv.draft_text = "/quit".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::QuitApp))));
     for text in ["hello /fork", "/tmp/project/main.rs", "!pwd", "!!pwd"] {
         sv.draft_text = text.into();
         assert!(matches!(route(&sv), Ok(None)));
@@ -56,6 +96,99 @@ fn terminal_commands_never_fall_through_to_prompt() {
         prompt_payload("test", "followUp", true)["type"],
         "follow_up"
     );
+}
+
+#[tokio::test]
+async fn command_errors_use_card_not_toast() {
+    let mut st = AppState::default();
+    let mut sv = SessionViewState::new("test".into(), "/tmp".into(), None);
+    sv.draft_text = "/missing".into();
+    st.sessions.insert("test".into(), sv);
+    st.active_session_key = Some("test".into());
+    let state = Arc::new(Mutex::new(st));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let pool = Arc::new(SessionPool::new(
+        "missing-pi".into(),
+        None,
+        "/tmp".into(),
+        1,
+        vec![],
+        tx,
+    ));
+    let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::default();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    handle_ui_command(
+        UiCommand::SendPrompt("default".into()),
+        &Weak::default(),
+        &pool,
+        &state,
+        &toasts,
+        &Arc::default(),
+        &cmd_tx,
+    )
+    .await;
+    let st = state.lock().await;
+    let output = st.command_output.as_ref().expect("output card state");
+    assert!(!output.text.is_empty());
+    assert_eq!(st.sessions["test"].draft_text, "/missing");
+    assert!(toasts.lock().await.is_empty());
+}
+
+#[test]
+fn slash_menu_keeps_complete_scrollable_command_list() {
+    use pi_desktop::protocol::DiscoverableCommand;
+    let mut sv = SessionViewState::default();
+    sv.commands = vec![DiscoverableCommand {
+        name: "demo".into(),
+        description: Some("demo extension".into()),
+        source: "extension".into(),
+    }];
+    let (all, show) = super::super::build_command_suggestions(&sv, "/");
+    assert!(show);
+    assert_eq!(all.len(), 27);
+    assert!(all.iter().any(|x| x.name == "demo"));
+    assert!(all.iter().any(|x| x.name == "logout"));
+    assert!(all.iter().any(|x| x.name == "changelog"));
+    let (filtered, show) = super::super::build_command_suggestions(&sv, "/lo");
+    assert!(show);
+    assert!(filtered.iter().any(|x| x.name == "login"));
+    assert!(filtered.iter().any(|x| x.name == "logout"));
+    let (_, show) = super::super::build_command_suggestions(&sv, "/login openai");
+    assert!(!show);
+}
+
+#[tokio::test]
+async fn bug_report_uses_output_card_without_worker() {
+    let mut st = AppState::default();
+    st.sessions.insert(
+        "test".into(),
+        SessionViewState::new("test".into(), "/tmp/project".into(), None),
+    );
+    st.active_session_key = Some("test".into());
+    let state = Arc::new(Mutex::new(st));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let pool = Arc::new(SessionPool::new(
+        "missing-pi".into(),
+        None,
+        "/tmp".into(),
+        1,
+        vec![],
+        tx,
+    ));
+    let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::default();
+    execute(
+        UiCommand::BugReport("describe the issue".into()),
+        &Weak::default(),
+        &pool,
+        &state,
+        &toasts,
+    )
+    .await;
+    let st = state.lock().await;
+    let output = st.command_output.as_ref().expect("bug report card");
+    assert!(output.text.contains("describe the issue"));
+    assert!(output.text.contains("/tmp/project"));
+    assert!(toasts.lock().await.is_empty());
 }
 
 #[test]
@@ -192,11 +325,15 @@ async fn live_commands_and_branch_identity() {
         .unwrap()
         .draft_text = "/login example".into();
     send().await;
-    assert_eq!(
-        ctx.state.lock().await.sessions[&key].draft_text,
-        "/login example"
-    );
-    assert_eq!(toasts.lock().await.last().unwrap().kind, "warning");
+    {
+        let st = ctx.state.lock().await;
+        assert_eq!(st.active_page, ActivePage::Settings);
+        assert_eq!(st.settings_tab, 3);
+        assert_eq!(st.selected_catalog_provider, "example");
+        assert_eq!(st.sessions[&key].draft_text, "");
+    }
+    assert!(toasts.lock().await.is_empty());
+    ctx.state.lock().await.active_page = ActivePage::Conversations;
     ctx.run(UiCommand::ReloadRuntime).await.unwrap();
     assert!(
         ctx.state.lock().await.sessions[&key]

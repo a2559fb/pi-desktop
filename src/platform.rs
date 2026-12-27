@@ -244,6 +244,78 @@ pub fn send_system_notification(title: &str, body: &str) {
     }
 }
 
+pub async fn pick_session_file_dialog() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Import Pi Session",
+                "--file-filter=Pi Session (*.jsonl) | *.jsonl",
+                "--file-filter=All files | *",
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return (!path.is_empty()).then(|| PathBuf::from(path));
+        }
+        if let Ok(out) = Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                ".",
+                "*.jsonl|Pi Session (*.jsonl)",
+                "--title",
+                "Import Pi Session",
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return (!path.is_empty()).then(|| PathBuf::from(path));
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("osascript")
+            .args([
+                "-e",
+                "set f to choose file with prompt \"Import Pi Session\"",
+                "-e",
+                "POSIX path of f",
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return (!path.is_empty()).then(|| PathBuf::from(path));
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Pi Session (*.jsonl)|*.jsonl|All files|*.*'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"#;
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .await
+            && out.status.success()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return (!path.is_empty()).then(|| PathBuf::from(path));
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
 pub async fn pick_image_files_dialog() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {

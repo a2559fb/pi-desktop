@@ -92,6 +92,37 @@ impl SessionPool {
         *self.max_idle_workers.lock().await = max_idle.max(1);
     }
 
+    /// Remove a stored provider credential through Pi's public CLI rather than accessing auth.json.
+    pub async fn auth_logout(&self, provider: &str) -> Result<String> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            return Err(anyhow!("Provider is required"));
+        }
+        let pi = self.pi_binary.lock().await.clone();
+        let mut cmd = tokio::process::Command::new(pi);
+        cmd.args(["auth", "logout", provider]);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        for (key, value) in &self.extra_env {
+            cmd.env(key, value);
+        }
+        let out = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !out.status.success() {
+            return Err(anyhow!(
+                "{}",
+                if stderr.is_empty() { stdout } else { stderr }
+            ));
+        }
+        Ok(if stdout.is_empty() {
+            format!("Signed out of {provider}")
+        } else {
+            stdout
+        })
+    }
+
     pub async fn ensure_control(&self) -> Result<Arc<RpcWorker>> {
         let mut guard = self.control.lock().await;
         if let Some(ref w) = *guard

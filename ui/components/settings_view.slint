@@ -8,7 +8,7 @@ import {
     StatusChipItem,
     StringEntryItem,
 } from "../types.slint";
-import { ActionButton, FlatInput, FlatSelect, SectionCard, StatusDot, TagBadge, ToggleSwitch } from "common.slint";
+import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, StatusDot, TagBadge, ToggleSwitch } from "common.slint";
 
 export component SettingsView inherits Rectangle {
     in-out property <int> tab: 0; // 0=General, 1=Tools&Context, 2=Extensions, 3=Providers & Models, 4=Composer Bar
@@ -45,6 +45,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> new-package-input: "";
     in property <[StringEntryItem]> extension-paths-list;
     in-out property <string> new-ext-path-input: "";
+    in-out property <string> mcp-json: "{}";
 
     // Visual Providers & Models Manager (Tab 3)
     in property <[CatalogProviderItem]> catalog-providers;
@@ -80,6 +81,8 @@ export component SettingsView inherits Rectangle {
     callback remove-package(string);
     callback add-ext-path(string);
     callback remove-ext-path(string);
+    callback save-mcp-json(string);
+    callback sign-out-provider(string);
 
     callback refresh-catalog;
     callback select-catalog-provider(string);
@@ -420,6 +423,21 @@ export component SettingsView inherits Rectangle {
                     }
 
                     SectionCard {
+                        title: @tr("Global MCP Config (mcp.json)");
+                        subtitle: @tr("Atomic save for global Model Context Protocol servers");
+                        FlatTextArea {
+                            height: 180px;
+                            monospace: true;
+                            font-size: 13.5px;
+                            text <=> root.mcp-json;
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: 38px; pad-h: 16px; clicked => { root.save-mcp-json(root.mcp-json); } }
+                        }
+                    }
+
+                    SectionCard {
                         title: @tr("Custom Extension Paths");
                         for ep in root.extension-paths-list : HorizontalLayout {
                             height: 32px;
@@ -622,6 +640,11 @@ export component SettingsView inherits Rectangle {
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
+                                    if !root.provider-is-new && root.edit-provider-auth-status == "configured" : ActionButton {
+                                        label: @tr("Sign Out");
+                                        btn-height: 38px;
+                                        clicked => { root.sign-out-provider(root.edit-provider-id); }
+                                    }
                                     if !root.provider-is-new && (root.provider-is-custom || root.provider-has-json-config) : ActionButton {
                                         label: root.provider-is-custom ? @tr("Delete Provider") : @tr("Reset Override");
                                         danger: true;

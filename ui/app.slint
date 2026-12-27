@@ -282,6 +282,10 @@ export component MainWindow inherits Window {
     in-out property <[StringEntryItem]> project-settings-packages;
     in-out property <[StringEntryItem]> project-settings-ext-paths;
     in-out property <string> project-settings-mcp-json: "{}";
+    in-out property <string> settings-mcp-json: "{}";
+    in-out property <bool> command-output-open: false;
+    in-out property <string> command-output-title: "";
+    in-out property <string> command-output-text: "";
 
     // Modals & Toasts
     in-out property <ExtensionDialogState> ext-dialog;
@@ -309,7 +313,8 @@ export component MainWindow inherits Window {
     property <length> composer-left-x: root.pane-x + Math.max(32px, (root.pane-w - 840px) / 2);
     property <length> composer-right-x: root.composer-left-x + Math.min(840px, Math.max(0px, root.pane-w - 64px));
     property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 65px;
-    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 211px : 175px) - root.editor-growth;
+    property <length> command-output-growth: root.command-output-open ? 160px : 0px;
+    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 211px : 175px) - root.command-output-growth - root.editor-growth;
     property <length> editor-growth;
 
     // Callbacks — Custom Window Chrome
@@ -351,6 +356,8 @@ export component MainWindow inherits Window {
     callback select-model-with-effort(string, string, string);
     callback attach-image;
     callback remove-attachment(string);
+    callback dismiss-command-output;
+    callback copy-command-output(string);
     callback continue-list(string, int) -> EditorChange;
     callback toggle-thinking(string);
     callback toggle-work-segment(string, bool);
@@ -389,6 +396,8 @@ export component MainWindow inherits Window {
     callback settings-remove-package(string);
     callback settings-add-ext-path(string);
     callback settings-remove-ext-path(string);
+    callback settings-save-mcp-json(string);
+    callback sign-out-provider(string);
 
     callback refresh-catalog;
     callback select-catalog-provider(string);
@@ -675,7 +684,12 @@ export component MainWindow inherits Window {
                             widgets-below: root.widgets-below;
                             command-suggestions: root.command-suggestions;
                             show-commands: root.show-commands;
+                            command-output-open: root.command-output-open;
+                            command-output-title: root.command-output-title;
+                            command-output-text: root.command-output-text;
 
+                            dismiss-command-output => { root.dismiss-command-output(); }
+                            copy-command-output(t) => { root.copy-command-output(t); }
                             text-changed(t) => {
                                 root.composer-text = t;
                                 root.composer-text-changed(t);
@@ -779,6 +793,7 @@ export component MainWindow inherits Window {
                         builtin-ext-toggles: root.settings-builtin-ext-toggles;
                         packages-list: root.settings-packages;
                         extension-paths-list: root.settings-ext-paths;
+                        mcp-json <=> root.settings-mcp-json;
 
                         catalog-providers: root.catalog-providers;
                         catalog-models: root.catalog-models;
@@ -823,6 +838,8 @@ export component MainWindow inherits Window {
                         remove-package(p) => { root.settings-remove-package(p); }
                         add-ext-path(p) => { root.settings-add-ext-path(p); }
                         remove-ext-path(p) => { root.settings-remove-ext-path(p); }
+                        save-mcp-json(j) => { root.settings-save-mcp-json(j); }
+                        sign-out-provider(id) => { root.sign-out-provider(id); }
 
                         refresh-catalog => { root.refresh-catalog(); }
                         select-catalog-provider(id) => { root.select-catalog-provider(id); }

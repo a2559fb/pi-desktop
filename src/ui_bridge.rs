@@ -27,16 +27,16 @@ use crate::{
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
     FolderPickResult, copy_to_clipboard, load_image_attachment, open_external_url,
-    pick_folders_dialog, pick_image_files_dialog, resolve_bridge_extension, resolve_pi_binary,
-    send_system_notification,
+    pick_folders_dialog, pick_image_files_dialog, pick_session_file_dialog,
+    resolve_bridge_extension, resolve_pi_binary, send_system_notification,
 };
 use pi_desktop::protocol::{
     BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo,
 };
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
-    ActivePage, AppState, ChatMessageState, EffortMapEntry, PendingAttachment, SessionViewState,
-    ToolCallState, WidgetState, format_duration_human, format_duration_short,
+    ActivePage, AppState, ChatMessageState, CommandOutput, EffortMapEntry, PendingAttachment,
+    SessionViewState, ToolCallState, WidgetState, format_duration_human, format_duration_short,
     format_thinking_preview, format_turn_time, summarize_tool_calls_localized,
 };
 use pi_desktop::status_bar::{
@@ -105,11 +105,27 @@ pub enum UiCommand {
     LoadOlderTurns,
     CompactSession(String),
     ExportHtml(String),
+    ExportJsonl(String),
     OpenTreeModal,
     OpenForkModal,
+    OpenSettingsTab {
+        tab: i32,
+        provider: String,
+    },
+    OpenSessionSearch,
+    OpenTrustSettings,
+    OpenMcpSettings,
     ReloadRuntime,
     SetSessionName(String),
-    CommandInfo(String),
+    ShowOutput(String, String),
+    CommandCopy(String),
+    DismissCommandOutput,
+    ImportSession(String),
+    LogoutProvider(String),
+    SettingsSaveMcpJson(String),
+    ShareSession,
+    BugReport(String),
+    QuitApp,
     TreeNavigate(String),
     TreeFork(String),
     TreeClone,
@@ -397,6 +413,10 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_toggle_step_tools, sid, open => UiCommand::ToggleStepTools(sid.to_string(), open));
     bind!(on_toggle_tool, mid, tid => UiCommand::ToggleTool(mid.to_string(), tid.to_string()));
     bind!(on_copy_text, s => UiCommand::CopyText(s.to_string()));
+    bind!(on_copy_command_output, s => UiCommand::CopyText(s.to_string()));
+    bind!(on_dismiss_command_output, => UiCommand::DismissCommandOutput);
+    bind!(on_settings_save_mcp_json, j => UiCommand::SettingsSaveMcpJson(j.to_string()));
+    bind!(on_sign_out_provider, id => UiCommand::LogoutProvider(id.to_string()));
     bind!(on_link_clicked, u => UiCommand::LinkClicked(u.to_string()));
     bind!(on_load_older_turns, => UiCommand::LoadOlderTurns);
     bind!(on_compact_session, => UiCommand::CompactSession(String::new()));
@@ -682,6 +702,37 @@ async fn sync_toasts(ui: &Weak<MainWindow>, toasts: &Arc<Mutex<Vec<ToastRecord>>
     });
 }
 
+async fn sync_command_output(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
+    let output = state.lock().await.command_output.clone();
+    let (open, title, text) = match output {
+        Some(out) => (true, out.title, out.text),
+        None => (false, String::new(), String::new()),
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_command_output_open(open);
+                u.set_command_output_title(SharedString::from(title));
+                u.set_command_output_text(SharedString::from(text));
+            }
+        }
+    });
+}
+
+pub(super) async fn show_command_output(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    title: impl Into<String>,
+    text: impl Into<String>,
+) {
+    state.lock().await.command_output = Some(CommandOutput {
+        title: title.into(),
+        text: text.into(),
+    });
+    sync_command_output(ui, state).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_event_loop(
     ui: Weak<MainWindow>,
@@ -817,7 +868,13 @@ async fn run_event_loop(
                             dirty_sidebar = true;
                         } else if etype == "extension_error" {
                             // Pi acknowledges a command as handled even if its handler throws.
-                            push_toast(&ui, &toasts, tr("Pi extension failed. Check the extension in the Pi terminal.", "Pi 扩展执行失败，请在 Pi 终端中检查扩展。"), "error").await;
+                            show_command_output(
+                                &ui,
+                                &state,
+                                tr("Extension error", "扩展错误"),
+                                tr("Pi extension failed. Check the extension diagnostics.", "Pi 扩展执行失败，请检查扩展诊断信息。"),
+                            )
+                            .await;
                         } else if etype == "agent_settled" {
                             pool.mark_busy(&session_key, false).await;
                             dirty_sidebar = true;
@@ -1165,14 +1222,25 @@ async fn handle_extension_ui(
         "notify" => {
             let kind = req.notify_type.as_deref().unwrap_or("info");
             let msg = req.message.unwrap_or_default();
-            if !msg.trim().is_empty() {
-                let title = if kind == "error" {
-                    tr("Pi Desktop — Error", "Pi Desktop — 错误")
-                } else {
-                    "Pi Desktop"
-                };
-                send_system_notification(title, &msg);
+            if msg.trim().is_empty() {
+                return;
             }
+            let from_command = state
+                .lock()
+                .await
+                .sessions
+                .get(&session_key)
+                .is_some_and(|sv| sv.extension_command);
+            if from_command {
+                show_command_output(ui, state, tr("Extension command", "扩展指令"), msg).await;
+                return;
+            }
+            let title = if kind == "error" {
+                tr("Pi Desktop — Error", "Pi Desktop — 错误")
+            } else {
+                "Pi Desktop"
+            };
+            send_system_notification(title, &msg);
             push_toast(ui, toasts, msg, kind).await;
         }
         "setStatus" => {
@@ -1264,6 +1332,112 @@ async fn handle_extension_ui(
     }
 }
 
+fn build_command_suggestions(
+    sv: &SessionViewState,
+    text: &str,
+) -> (Vec<CommandSuggestionItem>, bool) {
+    let desktop_cmds: &[(&str, &str)] = &[
+        ("new", tr("Start a new conversation", "新建对话")),
+        ("fork", tr("Fork from a user message", "从用户消息分叉")),
+        ("settings", tr("Open settings", "打开设置")),
+        ("model", tr("Select a model", "选择模型")),
+        ("thinking", tr("Set thinking level", "设置思考级别")),
+        (
+            "scoped-models",
+            tr(
+                "Choose models available in the picker",
+                "选择模型选择器中的可用模型",
+            ),
+        ),
+        (
+            "login",
+            tr("Configure provider authentication", "配置 Provider 认证"),
+        ),
+        (
+            "logout",
+            tr("Manage provider sign-out", "管理 Provider 退出登录"),
+        ),
+        (
+            "llama",
+            tr(
+                "Configure local llama.cpp models",
+                "配置本地 llama.cpp 模型",
+            ),
+        ),
+        ("resume", tr("Find and open a session", "查找并打开会话")),
+        ("session", tr("Session statistics", "会话统计")),
+        ("copy", tr("Copy last reply", "复制最后一条回复")),
+        ("import", tr("Import a JSONL session", "导入 JSONL 会话")),
+        ("share", tr("Share exported session", "分享导出的会话")),
+        ("bug", tr("Create a diagnostics report", "生成诊断报告")),
+        ("trust", tr("Project trust settings", "项目信任设置")),
+        ("mcp", tr("MCP server configuration", "MCP 服务器配置")),
+        ("hotkeys", tr("Desktop shortcuts", "桌面快捷键")),
+        ("changelog", tr("Show changelog", "查看更新日志")),
+        ("quit", tr("Quit Pi Desktop", "退出 Pi Desktop")),
+        (
+            "compact",
+            tr("Compact conversation context", "压缩对话上下文"),
+        ),
+        (
+            "tree",
+            tr("Open session tree & fork modal", "打开会话树和分叉窗口"),
+        ),
+        (
+            "clone",
+            tr(
+                "Clone active branch into a new session",
+                "将当前分支克隆到新会话",
+            ),
+        ),
+        ("export", tr("Export session to HTML", "导出为 HTML")),
+        (
+            "reload",
+            tr("Reload Pi runtime and extensions", "重新加载 Pi 和扩展"),
+        ),
+        (
+            "name",
+            tr(
+                "Rename current session (/name <title>)",
+                "重命名会话（/name <标题>）",
+            ),
+        ),
+    ];
+    let Some(rest) = text.strip_prefix('/') else {
+        return (Vec::new(), false);
+    };
+    if rest.contains(char::is_whitespace) {
+        return (Vec::new(), false);
+    }
+    let q = rest.to_lowercase();
+    let mut seen = HashSet::new();
+    let mut list: Vec<CommandSuggestionItem> = sv
+        .commands
+        .iter()
+        .filter(|c| c.name.to_lowercase().contains(&q))
+        .map(|c| {
+            seen.insert(c.name.clone());
+            CommandSuggestionItem {
+                name: SharedString::from(c.name.clone()),
+                description: SharedString::from(c.description.clone().unwrap_or_default()),
+                source: SharedString::from(c.source.clone()),
+            }
+        })
+        .collect();
+    for (name, desc) in desktop_cmds {
+        if !seen.contains(*name) && name.to_lowercase().contains(&q) {
+            list.push(CommandSuggestionItem {
+                name: SharedString::from(*name),
+                description: SharedString::from(*desc),
+                source: SharedString::from("desktop"),
+            });
+        }
+    }
+    list.sort_by_key(|item| !item.name.to_lowercase().starts_with(&q));
+    let show = !list.is_empty();
+    (list, show)
+}
+
 async fn handle_ui_command(
     cmd: UiCommand,
     ui: &Weak<MainWindow>,
@@ -1285,20 +1459,20 @@ async fn handle_ui_command(
         };
         match route {
             Err(reason) => {
-                push_toast(ui, toasts, reason, "warning").await;
+                commands::show_output(ui, state, tr("Command", "指令"), reason).await;
                 return;
             }
             Ok(Some(local)) => {
                 if commands::needs_worker(&local) && pool.get_worker(&key).await.is_none() {
                     let _ = cmd_tx.send(UiCommand::SelectSession(key));
-                    push_toast(
+                    commands::show_output(
                         ui,
-                        toasts,
+                        state,
+                        tr("Command", "指令"),
                         tr(
                             "Reconnecting. Retry the command when ready.",
                             "正在重连，请稍后重试指令。",
                         ),
-                        "warning",
                     )
                     .await;
                     return;
@@ -1310,8 +1484,10 @@ async fn handle_ui_command(
                         return;
                     };
                     sv.draft_text.clear();
+                    st.command_output = None;
                 }
                 sync_composer_from_active(ui, state).await;
+                sync_command_output(ui, state).await;
                 cmd = local;
             }
             _ => {}
@@ -1345,6 +1521,88 @@ async fn handle_ui_command(
                 if need_catalog {
                     let _ = cmd_tx.send(UiCommand::RefreshCatalog);
                 }
+            }
+        }
+        UiCommand::OpenSettingsTab { tab, provider } => {
+            {
+                let mut st = state.lock().await;
+                st.active_page = ActivePage::Settings;
+                st.settings_tab = tab;
+                if !provider.trim().is_empty() {
+                    let wanted = provider.trim().to_lowercase();
+                    if let Some(found) = st
+                        .models_catalog
+                        .providers
+                        .iter()
+                        .find(|p| p.id.to_lowercase() == wanted || p.name.to_lowercase() == wanted)
+                        .map(|p| p.id.clone())
+                    {
+                        st.selected_catalog_provider = found;
+                    } else {
+                        st.selected_catalog_provider = provider.trim().to_string();
+                    }
+                    st.adding_custom_provider = false;
+                    st.provider_models_filter.clear();
+                }
+            }
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_active_page(2);
+                        u.set_settings_tab(tab);
+                    }
+                }
+            });
+            let need_catalog = state.lock().await.models_catalog.providers.is_empty();
+            sync_settings(ui, state).await;
+            sync_models_catalog(ui, state).await;
+            if need_catalog {
+                let _ = cmd_tx.send(UiCommand::RefreshCatalog);
+            }
+        }
+        UiCommand::OpenSessionSearch => {
+            state.lock().await.active_page = ActivePage::Conversations;
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(u) = ui.upgrade() {
+                        u.set_active_page(0);
+                        u.set_sidebar_search_open(true);
+                    }
+                }
+            });
+        }
+        UiCommand::OpenTrustSettings => {
+            let (cwd, standalone) = {
+                let st = state.lock().await;
+                let cwd = st.active_cwd().unwrap_or_default();
+                let standalone = cwd.is_empty() || st.is_conversations_cwd(&cwd);
+                (cwd, standalone)
+            };
+            if standalone {
+                let _ = cmd_tx.send(UiCommand::OpenSettingsTab {
+                    tab: 0,
+                    provider: String::new(),
+                });
+            } else {
+                let _ = cmd_tx.send(UiCommand::OpenProjectSettings(cwd));
+            }
+        }
+        UiCommand::OpenMcpSettings => {
+            let (cwd, standalone) = {
+                let st = state.lock().await;
+                let cwd = st.active_cwd().unwrap_or_default();
+                let standalone = cwd.is_empty() || st.is_conversations_cwd(&cwd);
+                (cwd, standalone)
+            };
+            if standalone {
+                let _ = cmd_tx.send(UiCommand::OpenSettingsTab {
+                    tab: 2,
+                    provider: String::new(),
+                });
+            } else {
+                let _ = cmd_tx.send(UiCommand::OpenProjectSettings(cwd));
             }
         }
         UiCommand::SearchSessions(q) => {
@@ -2240,84 +2498,15 @@ async fn handle_ui_command(
                 }
             });
         }
-        UiCommand::CommandInfo(message) => push_toast(ui, toasts, message, "info").await,
+        UiCommand::ShowOutput(title, text) => {
+            show_command_output(ui, state, title, text).await;
+        }
         UiCommand::ComposerTextChanged(text) => {
-            let desktop_cmds: &[(&str, &str)] = &[
-                ("new", tr("Start a new conversation", "新建对话")),
-                ("fork", tr("Fork from a user message", "从用户消息分叉")),
-                ("settings", tr("Open settings", "打开设置")),
-                ("model", tr("Select a model", "选择模型")),
-                ("thinking", tr("Set thinking level", "设置思考级别")),
-                ("session", tr("Session statistics", "会话统计")),
-                ("copy", tr("Copy last reply", "复制最后一条回复")),
-                (
-                    "compact",
-                    tr("Compact conversation context", "压缩对话上下文"),
-                ),
-                (
-                    "tree",
-                    tr("Open session tree & fork modal", "打开会话树和分叉窗口"),
-                ),
-                (
-                    "clone",
-                    tr(
-                        "Clone active branch into a new session",
-                        "将当前分支克隆到新会话",
-                    ),
-                ),
-                ("export", tr("Export session to HTML", "导出为 HTML")),
-                (
-                    "reload",
-                    tr("Reload Pi runtime and extensions", "重新加载 Pi 和扩展"),
-                ),
-                (
-                    "name",
-                    tr(
-                        "Rename current session (/name <title>)",
-                        "重命名会话（/name <标题>）",
-                    ),
-                ),
-            ];
             let (suggestions, show) = {
                 let mut st = state.lock().await;
                 if let Some(sv) = st.active_session_mut() {
                     sv.draft_text = text.clone();
-                    if let Some(rest) = text.strip_prefix('/')
-                        && !rest.contains(char::is_whitespace)
-                    {
-                        let q = rest.to_lowercase();
-                        let mut seen = HashSet::new();
-                        let mut list: Vec<CommandSuggestionItem> = sv
-                            .commands
-                            .iter()
-                            .filter(|c| c.name.to_lowercase().contains(&q))
-                            .map(|c| {
-                                seen.insert(c.name.clone());
-                                CommandSuggestionItem {
-                                    name: SharedString::from(c.name.clone()),
-                                    description: SharedString::from(
-                                        c.description.clone().unwrap_or_default(),
-                                    ),
-                                    source: SharedString::from(c.source.clone()),
-                                }
-                            })
-                            .collect();
-                        for (name, desc) in desktop_cmds {
-                            if !seen.contains(*name) && name.contains(&q) {
-                                list.push(CommandSuggestionItem {
-                                    name: SharedString::from(*name),
-                                    description: SharedString::from(*desc),
-                                    source: SharedString::from("desktop"),
-                                });
-                            }
-                        }
-                        list.sort_by_key(|item| !item.name.to_lowercase().starts_with(&q));
-                        list.truncate(6);
-                        let show = !list.is_empty();
-                        (list, show)
-                    } else {
-                        (Vec::new(), false)
-                    }
+                    build_command_suggestions(sv, &text)
                 } else {
                     (Vec::new(), false)
                 }
@@ -2344,14 +2533,14 @@ async fn handle_ui_command(
             let Some(worker) = pool.get_worker(&key).await else {
                 // Re-open the same worker without consuming or automatically replaying the draft.
                 let _ = cmd_tx.send(UiCommand::SelectSession(key));
-                push_toast(
+                show_command_output(
                     ui,
-                    toasts,
+                    state,
+                    tr("Command", "指令"),
                     tr(
                         "Reconnecting. Draft retained; send again when ready.",
                         "正在重新连接，草稿已保留，请在连接后重新发送。",
                     ),
-                    "warning",
                 )
                 .await;
                 return;
@@ -2373,17 +2562,20 @@ async fn handle_ui_command(
                 }
                 sv.draft_text.clear();
                 let extension = commands::is_extension(sv, &t);
+                sv.extension_command = extension;
                 sv.has_sent_message |= !extension;
                 if !extension && sv.visible_turn_limit > 0 {
                     sv.visible_turn_limit = sv.visible_turn_limit.saturating_add(1);
                 }
-                (
+                let extracted = (
                     commands::normalize(t),
                     atts,
                     sv.is_streaming,
                     had_sent,
                     extension,
-                )
+                );
+                st.command_output = None;
+                extracted
             };
             sync_sidebar(ui, state).await;
             sync_active_chat(ui, state, false).await;
@@ -2395,6 +2587,7 @@ async fn handle_ui_command(
                     if let Some(u) = ui.upgrade() {
                         u.set_composer_text(SharedString::from(""));
                         u.set_show_commands(false);
+                        u.set_command_output_open(false);
                         u.set_attachments(ModelRc::from(Rc::new(VecModel::from(Vec::<
                             AttachmentChipItem,
                         >::new(
@@ -2446,6 +2639,7 @@ async fn handle_ui_command(
                 if !result.as_ref().is_ok_and(|r| r.success) {
                     let mut st = state_c.lock().await;
                     if let Some(sv) = st.sessions.get_mut(&key) {
+                        sv.extension_command = false;
                         if sv.draft_text.is_empty() {
                             sv.draft_text.clone_from(&text);
                         }
@@ -2461,18 +2655,39 @@ async fn handle_ui_command(
                     }
                     sync_sidebar(&ui_c, &state_c).await;
                 }
+                if extension {
+                    if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                        sv.extension_command = false;
+                    }
+                }
                 match result {
                     Ok(resp) if !resp.success => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            resp.error.unwrap_or_else(|| "Prompt rejected".to_string()),
-                            "error",
-                        )
-                        .await;
+                        let message = resp.error.unwrap_or_else(|| "Prompt rejected".to_string());
+                        if extension {
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Extension command", "扩展指令"),
+                                message,
+                            )
+                            .await;
+                        } else {
+                            push_toast(&ui_c, &toasts_c, message, "error").await;
+                        }
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Send failed: {e}"), "error").await;
+                        let message = format!("Send failed: {e}");
+                        if extension {
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Extension command", "扩展指令"),
+                                message,
+                            )
+                            .await;
+                        } else {
+                            push_toast(&ui_c, &toasts_c, message, "error").await;
+                        }
                     }
                     Ok(_) if extension => {
                         commands::refresh_extension(
@@ -2958,6 +3173,21 @@ async fn handle_ui_command(
             Ok(()) => push_toast(ui, toasts, "Copied to clipboard", "success").await,
             Err(e) => push_toast(ui, toasts, format!("Copy failed: {e}"), "error").await,
         },
+        UiCommand::CommandCopy(text) => match copy_to_clipboard(&text) {
+            Ok(()) => {
+                show_command_output(
+                    ui,
+                    state,
+                    tr("Copy", "复制"),
+                    tr("Copied to clipboard", "已复制到剪贴板"),
+                )
+                .await;
+            }
+            Err(e) => {
+                show_command_output(ui, state, tr("Copy", "复制"), format!("Copy failed: {e}"))
+                    .await;
+            }
+        },
         UiCommand::LinkClicked(url) => {
             open_external_url(&url);
         }
@@ -2991,7 +3221,6 @@ async fn handle_ui_command(
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
                 let state_c = state.clone();
-                let toasts_c = toasts.clone();
                 tokio::spawn(async move {
                     let mut payload = json!({"type":"compact"});
                     if !instructions.is_empty() {
@@ -2999,21 +3228,32 @@ async fn handle_ui_command(
                     }
                     match w.call_timeout(payload, Duration::from_secs(120)).await {
                         Ok(r) if r.success => {
-                            push_toast(&ui_c, &toasts_c, "Context compacted", "success").await;
                             refresh_session_messages(&w, &state_c, &ui_c, &key).await;
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Compaction", "上下文压缩"),
+                                tr("Context compacted", "上下文已压缩"),
+                            )
+                            .await;
                         }
                         Ok(r) => {
-                            push_toast(
+                            show_command_output(
                                 &ui_c,
-                                &toasts_c,
+                                &state_c,
+                                tr("Compaction", "上下文压缩"),
                                 r.error.unwrap_or_else(|| "Compaction failed".to_string()),
-                                "error",
                             )
                             .await;
                         }
                         Err(e) => {
-                            push_toast(&ui_c, &toasts_c, format!("Compact error: {e}"), "error")
-                                .await;
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Compaction", "上下文压缩"),
+                                format!("Compact error: {e}"),
+                            )
+                            .await;
                         }
                     }
                 });
@@ -3025,7 +3265,7 @@ async fn handle_ui_command(
             };
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
-                let toasts_c = toasts.clone();
+                let state_c = state.clone();
                 tokio::spawn(async move {
                     let mut payload = json!({"type":"export_html"});
                     if !path.is_empty() {
@@ -3039,21 +3279,31 @@ async fn handle_ui_command(
                                 .and_then(|d| d.get("path"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("exported");
-                            push_toast(&ui_c, &toasts_c, format!("Exported to {path}"), "success")
-                                .await;
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Export session", "导出会话"),
+                                format!("Exported to {path}"),
+                            )
+                            .await;
                         }
                         Ok(r) => {
-                            push_toast(
+                            show_command_output(
                                 &ui_c,
-                                &toasts_c,
+                                &state_c,
+                                tr("Export session", "导出会话"),
                                 r.error.unwrap_or_else(|| "Export failed".to_string()),
-                                "error",
                             )
                             .await;
                         }
                         Err(e) => {
-                            push_toast(&ui_c, &toasts_c, format!("Export error: {e}"), "error")
-                                .await;
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Export session", "导出会话"),
+                                format!("Export error: {e}"),
+                            )
+                            .await;
                         }
                     }
                 });
@@ -3064,7 +3314,12 @@ async fn handle_ui_command(
         | UiCommand::ReloadRuntime
         | UiCommand::SetSessionName(_)
         | UiCommand::TreeFork(_)
-        | UiCommand::TreeClone => {
+        | UiCommand::TreeClone
+        | UiCommand::ImportSession(_)
+        | UiCommand::ExportJsonl(_)
+        | UiCommand::ShareSession
+        | UiCommand::BugReport(_)
+        | UiCommand::LogoutProvider(_) => {
             commands::execute(cmd, ui, pool, state, toasts).await;
         }
         UiCommand::TreeNavigate(target_id) => {
@@ -3082,7 +3337,6 @@ async fn handle_ui_command(
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
                 let state_c = state.clone();
-                let toasts_c = toasts.clone();
                 tokio::spawn(async move {
                     match w
                         .call_bridge::<Value>(
@@ -3094,11 +3348,22 @@ async fn handle_ui_command(
                     {
                         Ok(_) => {
                             refresh_session_messages(&w, &state_c, &ui_c, &key).await;
-                            push_toast(&ui_c, &toasts_c, "Navigated session tree", "success").await;
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Session tree", "会话树"),
+                                tr("Navigated session tree", "已跳转到会话树节点"),
+                            )
+                            .await;
                         }
                         Err(e) => {
-                            push_toast(&ui_c, &toasts_c, format!("Navigate failed: {e}"), "error")
-                                .await;
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Session tree", "会话树"),
+                                format!("Navigate failed: {e}"),
+                            )
+                            .await;
                         }
                     }
                 });
@@ -4861,6 +5126,42 @@ async fn handle_ui_command(
             toasts.lock().await.retain(|t| t.id != id);
             sync_toasts(ui, toasts).await;
         }
+        UiCommand::DismissCommandOutput => {
+            state.lock().await.command_output = None;
+            sync_command_output(ui, state).await;
+        }
+        UiCommand::QuitApp => {
+            let _ = cmd_tx.send(UiCommand::Shutdown);
+        }
+        UiCommand::SettingsSaveMcpJson(raw_json) => {
+            let parsed: Value = match serde_json::from_str::<Value>(&raw_json) {
+                Ok(v) if v.is_object() => v,
+                Ok(_) => {
+                    push_toast(ui, toasts, "mcp.json must be a JSON object", "error").await;
+                    return;
+                }
+                Err(e) => {
+                    push_toast(ui, toasts, format!("Invalid JSON: {e}"), "error").await;
+                    return;
+                }
+            };
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c.save_config("globalMcp", parsed, true, None).await {
+                    Ok(cfg) => {
+                        state_c.lock().await.config = cfg;
+                        sync_settings(&ui_c, &state_c).await;
+                        push_toast(&ui_c, &toasts_c, "Global mcp.json saved", "success").await;
+                    }
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                    }
+                }
+            });
+        }
         UiCommand::Shutdown => {}
     }
 }
@@ -6528,7 +6829,21 @@ async fn sync_models_catalog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>
 
     let (ui_providers, ui_models, sel_snap, adding_new) = {
         let mut st = state.lock().await;
+        let catalog_empty = st.models_catalog.providers.is_empty();
+        if !st.adding_custom_provider && !st.selected_catalog_provider.is_empty() {
+            let wanted = st.selected_catalog_provider.to_lowercase();
+            if let Some(found) = st
+                .models_catalog
+                .providers
+                .iter()
+                .find(|p| p.id.to_lowercase() == wanted || p.name.to_lowercase() == wanted)
+                .map(|p| p.id.clone())
+            {
+                st.selected_catalog_provider = found;
+            }
+        }
         if !st.adding_custom_provider
+            && !(catalog_empty && !st.selected_catalog_provider.is_empty())
             && (st.selected_catalog_provider.is_empty()
                 || !st
                     .models_catalog
@@ -6806,6 +7121,7 @@ async fn sync_all(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     sync_widgets(ui, state).await;
     sync_footer(ui, state).await;
     sync_dialog(ui, state).await;
+    sync_command_output(ui, state).await;
 }
 
 async fn cleanup_abandoned_draft(pool: &Arc<SessionPool>, state: &Arc<Mutex<AppState>>) {
@@ -9139,6 +9455,8 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     let crit_at = (st.status_bar_config.context_crit_at as i32).to_string();
     let agent_dir = st.config.agent_dir.clone();
     let theme_mode = st.theme_mode.clone();
+    let mcp_json =
+        serde_json::to_string_pretty(&st.config.global_mcp).unwrap_or_else(|_| "{}".to_string());
     drop(st);
 
     let _ = slint::invoke_from_event_loop({
@@ -9179,6 +9497,7 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 ))));
                 u.set_settings_packages(ModelRc::from(Rc::new(VecModel::from(packages))));
                 u.set_settings_ext_paths(ModelRc::from(Rc::new(VecModel::from(ext_paths))));
+                u.set_settings_mcp_json(SharedString::from(mcp_json));
                 let ui_mods: Vec<StatusBarModuleItem> = status_modules
                     .into_iter()
                     .map(|(k, l, d, e)| StatusBarModuleItem {

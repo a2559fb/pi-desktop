@@ -6,6 +6,7 @@ use super::*;
 use anyhow::{Result, anyhow, ensure};
 use pi_desktop::rpc_client::RpcWorker;
 use pi_desktop::session_pool::SessionHandshake;
+use tokio::process::Command;
 
 fn parts(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim().strip_prefix('/')?;
@@ -37,11 +38,38 @@ pub(super) fn normalize(text: String) -> String {
 pub(super) fn needs_worker(cmd: &UiCommand) -> bool {
     !matches!(
         cmd,
-        UiCommand::NewChatInProject(_)
+        UiCommand::NewChatGlobal
+            | UiCommand::NewChatInProject(_)
             | UiCommand::SelectPage(_)
-            | UiCommand::CommandInfo(_)
+            | UiCommand::OpenSettingsTab { .. }
+            | UiCommand::OpenSessionSearch
+            | UiCommand::OpenTrustSettings
+            | UiCommand::OpenMcpSettings
+            | UiCommand::ShowOutput(_, _)
             | UiCommand::CopyText(_)
+            | UiCommand::CommandCopy(_)
+            | UiCommand::QuitApp
+            | UiCommand::LogoutProvider(_)
+            | UiCommand::BugReport(_)
+            | UiCommand::OpenProjectSettings(_)
     )
+}
+
+pub(super) async fn show_output(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    title: impl Into<String>,
+    text: impl Into<String>,
+) {
+    show_command_output(ui, state, title, text).await;
+}
+
+fn hotkeys_text() -> String {
+    tr(
+        "Pi Desktop shortcuts\n\nEnter — Send message\nShift+Enter — Insert newline\nAlt+Enter — Queue follow-up while running\nEscape — Abort active run\nTab — Complete selected slash command\nUp / Down — Move through command suggestions\nCtrl? Copy / dismiss cards use their buttons\n\n/ Slash commands  ·  ! shell command  ·  !! shell command without context",
+        "Pi Desktop 快捷键\n\nEnter — 发送消息\nShift+Enter — 插入换行\nAlt+Enter — 运行中排队跟进消息\nEscape — 中止当前运行\nTab — 补全选中的斜杠指令\n上 / 下方向键 — 在指令建议间移动\n输出卡片可通过按钮复制或关闭\n\n/ 斜杠指令  ·  ! shell 指令  ·  !! 不加入上下文的 shell 指令",
+    )
+    .to_string()
 }
 
 /// Only ordinary input and commands actually advertised by Pi may reach `prompt`.
@@ -58,45 +86,71 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
     };
     let bare = args.is_empty();
     let cmd = match name {
-        "login" | "logout" => {
-            return Err(tr(
-                "Run /login or /logout in the Pi terminal, then /reload here. Nothing sent.",
-                "请在终端运行 pi 并执行 /login 或 /logout，再回到此处执行 /reload。未发送消息。",
-            ));
-        }
+        "login" => OpenSettingsTab {
+            tab: 3,
+            provider: args.trim().to_string(),
+        },
+        "logout" if bare => OpenSettingsTab {
+            tab: 3,
+            provider: String::new(),
+        },
+        "logout" => LogoutProvider(args.trim().to_string()),
         "new" if bare => NewChatInProject(sv.cwd.clone()),
         "fork" if bare => OpenForkModal,
         "tree" if bare => OpenTreeModal,
         "clone" if bare => TreeClone,
         "settings" if bare => SelectPage(2),
+        "scoped-models" if bare => OpenSettingsTab {
+            tab: 3,
+            provider: String::new(),
+        },
+        "llama" => OpenSettingsTab {
+            tab: 3,
+            provider: if bare {
+                "llama".into()
+            } else {
+                args.trim().into()
+            },
+        },
+        "resume" => OpenSessionSearch,
+        "import" => ImportSession(args.trim().to_string()),
+        "share" if bare => ShareSession,
+        "bug" => BugReport(args.to_string()),
+        "trust" if bare => OpenTrustSettings,
+        "mcp" if bare => OpenMcpSettings,
+        "hotkeys" if bare => ShowOutput(tr("Hotkeys", "快捷键").to_string(), hotkeys_text()),
+        "changelog" if bare => ShowOutput(
+            tr("Changelog", "更新日志").to_string(),
+            include_str!("../../CHANGELOG.md").to_string(),
+        ),
+        "quit" if bare => QuitApp,
         "reload" if bare => ReloadRuntime,
         "compact" => CompactSession(args.into()),
-        "export" if args.to_ascii_lowercase().ends_with(".jsonl") => {
-            return Err(tr(
-                "Use the Pi terminal for JSONL export.",
-                "请在 Pi 终端中导出 JSONL。",
-            ));
-        }
+        "export" if args.to_ascii_lowercase().ends_with(".jsonl") => ExportJsonl(args.into()),
         "export" => ExportHtml(args.into()),
-        "name" if bare => CommandInfo(
+        "name" if bare => ShowOutput(
+            tr("Session", "会话").to_string(),
             sv.state
                 .session_name
                 .clone()
                 .unwrap_or_else(|| tr("Unnamed session", "未命名会话").into()),
         ),
         "name" => SetSessionName(args.into()),
-        "session" if bare => CommandInfo(format!(
-            "{} · {} {} · {} tokens · ${:.4}",
-            sv.state
-                .session_name
-                .as_deref()
-                .unwrap_or(tr("Session", "会话")),
-            sv.messages.len(),
-            tr("messages", "条消息"),
-            sv.stats.tokens.total,
-            sv.stats.cost
-        )),
-        "copy" if bare => CopyText(
+        "session" if bare => ShowOutput(
+            tr("Session", "会话").to_string(),
+            format!(
+                "{} · {} {} · {} tokens · ${:.4}",
+                sv.state
+                    .session_name
+                    .as_deref()
+                    .unwrap_or(tr("Session", "会话")),
+                sv.messages.len(),
+                tr("messages", "条消息"),
+                sv.stats.tokens.total,
+                sv.stats.cost
+            ),
+        ),
+        "copy" if bare => CommandCopy(
             sv.messages
                 .iter()
                 .rev()
@@ -132,24 +186,12 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
                 ))?;
             SelectModelWithEffort(model.provider.clone(), model.id.clone(), args.into())
         }
-        "resume" => {
-            return Err(tr(
-                "Select a session in the sidebar.",
-                "请在侧栏选择要恢复的会话。",
-            ));
-        }
-        "new" | "fork" | "tree" | "clone" | "settings" | "reload" | "copy" | "session" => {
+        "new" | "fork" | "tree" | "clone" | "settings" | "reload" | "copy" | "session"
+        | "scoped-models" | "share" | "hotkeys" | "changelog" | "quit" | "trust" | "mcp" => {
             return Err(tr("This command takes no arguments.", "此指令不接受参数。"));
         }
         _ if name.starts_with("desktop:") => return Err(tr("Internal command", "这是内部指令。")),
         _ if sv.commands.iter().any(|c| c.name == name) => return Ok(None),
-        "scoped-models" | "llama" | "import" | "share" | "bug" | "trust" | "mcp" | "hotkeys"
-        | "changelog" | "quit" => {
-            return Err(tr(
-                "Use this command in the Pi terminal. Nothing sent.",
-                "请在 Pi 终端中使用此指令。未发送消息。",
-            ));
-        }
         _ if name.contains('/') => return Ok(None), // absolute file path
         _ => {
             return Err(tr(
@@ -323,9 +365,10 @@ struct Context {
 }
 
 impl Context {
-    async fn run(&self, cmd: UiCommand) -> Result<Option<&'static str>> {
+    async fn run(&self, cmd: UiCommand) -> Result<Option<(String, String)>> {
         use UiCommand::*;
         let worker = &self.worker;
+        let title = |text: &str| text.to_string();
         match cmd {
             OpenTreeModal | OpenForkModal => {
                 let fork_only = matches!(cmd, OpenForkModal);
@@ -351,14 +394,20 @@ impl Context {
                     sv.state.session_name = Some(name);
                 }
                 sync_all(&self.ui, &self.state).await;
-                Ok(Some(tr("Session renamed", "已重命名会话")))
+                Ok(Some((
+                    title(tr("Session", "会话")),
+                    tr("Session renamed", "已重命名会话").to_string(),
+                )))
             }
             ReloadRuntime => {
                 worker
                     .call_bridge::<Value>("reload", None, Duration::from_secs(30))
                     .await?;
                 self.refresh(None).await?;
-                Ok(Some(tr("Pi runtime reloaded", "已重新加载 Pi")))
+                Ok(Some((
+                    title(tr("Pi runtime", "Pi 运行时")),
+                    tr("Pi runtime reloaded", "已重新加载 Pi").to_string(),
+                )))
             }
             TreeFork(_) | TreeClone => {
                 let payload = match cmd {
@@ -367,7 +416,10 @@ impl Context {
                 };
                 let data = rpc(worker, payload).await?;
                 if data["cancelled"] == true {
-                    return Ok(Some(tr("Cancelled", "已取消")));
+                    return Ok(Some((
+                        title(tr("Session branch", "会话分支")),
+                        tr("Cancelled", "已取消").to_string(),
+                    )));
                 }
                 let draft = data["text"].as_str().unwrap_or_default().to_owned();
                 // The Pi process now owns a different session. Never leave it under the old key.
@@ -375,7 +427,161 @@ impl Context {
                     self.pool.remove_worker(&self.key).await;
                     return Err(err);
                 }
-                Ok(Some(tr("New branch opened", "已打开新分支")))
+                Ok(Some((
+                    title(tr("Session branch", "会话分支")),
+                    tr("New branch opened", "已打开新分支").to_string(),
+                )))
+            }
+            ImportSession(path) => {
+                let cwd = self
+                    .state
+                    .lock()
+                    .await
+                    .sessions
+                    .get(&self.key)
+                    .map(|sv| sv.cwd.clone())
+                    .unwrap_or_default();
+                let selected = if path.trim().is_empty() {
+                    super::pick_session_file_dialog().await
+                } else {
+                    let raw = PathBuf::from(path.trim());
+                    Some(if raw.is_absolute() {
+                        raw
+                    } else {
+                        PathBuf::from(&cwd).join(raw)
+                    })
+                };
+                let Some(selected) = selected else {
+                    return Ok(Some((
+                        title(tr("Import session", "导入会话")),
+                        tr("Import cancelled", "已取消导入").to_string(),
+                    )));
+                };
+                ensure!(
+                    selected.is_file(),
+                    "Session file not found: {}",
+                    selected.display()
+                );
+                let selected = selected.to_string_lossy().to_string();
+                let data = rpc(
+                    worker,
+                    json!({"type":"switch_session", "sessionPath": selected}),
+                )
+                .await?;
+                if data["cancelled"] == true {
+                    return Ok(Some((
+                        title(tr("Import session", "导入会话")),
+                        tr("Import cancelled", "已取消导入").to_string(),
+                    )));
+                }
+                if let Err(err) = self.refresh(None).await {
+                    self.pool.remove_worker(&self.key).await;
+                    return Err(err);
+                }
+                Ok(Some((
+                    title(tr("Import session", "导入会话")),
+                    format!("Opened session: {selected}"),
+                )))
+            }
+            ExportJsonl(path) => {
+                let (source, cwd) = {
+                    let st = self.state.lock().await;
+                    let Some(sv) = st.sessions.get(&self.key) else {
+                        return Ok(None);
+                    };
+                    (
+                        sv.session_path
+                            .clone()
+                            .or_else(|| sv.state.session_file.clone())
+                            .filter(|p| !p.trim().is_empty()),
+                        sv.cwd.clone(),
+                    )
+                };
+                let source = source.ok_or_else(|| {
+                    anyhow!(
+                        "{}",
+                        tr(
+                            "Session has not been saved yet. Send a message first.",
+                            "会话尚未保存，请先发送一条消息。"
+                        )
+                    )
+                })?;
+                let raw = PathBuf::from(path.trim());
+                let target = if raw.is_absolute() {
+                    raw
+                } else {
+                    PathBuf::from(cwd).join(raw)
+                };
+                if target == PathBuf::from(&source) {
+                    return Err(anyhow!(
+                        "{}",
+                        tr(
+                            "Destination is the active session file. Choose another path.",
+                            "目标路径就是当前会话文件，请选择其他路径。"
+                        )
+                    ));
+                }
+                if let Some(parent) = target.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                tokio::fs::copy(&source, &target).await?;
+                Ok(Some((
+                    title(tr("Export session", "导出会话")),
+                    format!("Exported to {}", target.display()),
+                )))
+            }
+            ShareSession => {
+                let temp =
+                    std::env::temp_dir().join(format!("pi-desktop-share-{}", Uuid::new_v4()));
+                tokio::fs::create_dir_all(&temp).await?;
+                let html = temp.join("session.html");
+                let data = rpc(
+                    worker,
+                    json!({"type":"export_html", "outputPath": html.to_string_lossy()}),
+                )
+                .await?;
+                let exported = data["path"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| html.to_string_lossy().to_string());
+                let run = tokio::time::timeout(
+                    Duration::from_secs(45),
+                    Command::new("gh")
+                        .args(["gist", "create", "--desc", "Pi session export", &exported])
+                        .output(),
+                )
+                .await;
+                let text = match run {
+                    Ok(Ok(out)) if out.status.success() => {
+                        let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        let _ = tokio::fs::remove_dir_all(&temp).await;
+                        if url.is_empty() {
+                            format!("Shared: {exported}")
+                        } else {
+                            url
+                        }
+                    }
+                    Ok(Ok(out)) => {
+                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        format!(
+                            "Exported to {exported}\nGitHub CLI share failed: {}",
+                            if err.is_empty() {
+                                "unknown error"
+                            } else {
+                                &err
+                            }
+                        )
+                    }
+                    Ok(Err(e)) => {
+                        format!("Exported to {exported}\nGitHub CLI (gh) is not available: {e}")
+                    }
+                    Err(_) => format!(
+                        "Exported to {exported}\nSharing timed out; the export is still available at this path."
+                    ),
+                };
+                Ok(Some((title(tr("Share session", "分享会话")), text)))
             }
             _ => unreachable!(),
         }
@@ -468,6 +674,48 @@ fn apply_handshake(sv: &mut SessionViewState, hs: SessionHandshake) {
     sv.commands = hs.commands;
 }
 
+fn bug_report_text(state: &AppState, hint: &str) -> String {
+    let mut lines = vec![
+        format!("Pi Desktop {}", env!("CARGO_PKG_VERSION")),
+        format!(
+            "Platform: {} {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        format!(
+            "User description: {}",
+            if hint.trim().is_empty() {
+                "(none)"
+            } else {
+                hint.trim()
+            }
+        ),
+    ];
+    if let Some(sv) = state.active_session() {
+        lines.push(format!("Working directory: {}", sv.cwd));
+        lines.push(format!(
+            "Session ID: {}",
+            sv.state.session_id.as_deref().unwrap_or("(unsaved)")
+        ));
+        lines.push(format!(
+            "Session file: {}",
+            sv.session_path.as_deref().unwrap_or("(not persisted)")
+        ));
+        lines.push(format!(
+            "Model: {}",
+            sv.state
+                .model
+                .as_ref()
+                .map(|m| format!("{}/{}", m.provider, m.id))
+                .unwrap_or_else(|| "(none)".into())
+        ));
+        lines.push(format!("Messages: {}", sv.messages.len()));
+        lines.push(format!("Commands discovered: {}", sv.commands.len()));
+    }
+    lines.push("\nNo credentials or transcript contents are included in this report.".to_string());
+    lines.join("\n")
+}
+
 pub(super) async fn execute(
     cmd: UiCommand,
     ui: &Weak<MainWindow>,
@@ -475,20 +723,58 @@ pub(super) async fn execute(
     state: &Arc<Mutex<AppState>>,
     toasts: &Arc<Mutex<Vec<ToastRecord>>>,
 ) {
+    match &cmd {
+        UiCommand::BugReport(hint) => {
+            let st = state.lock().await;
+            let text = bug_report_text(&st, hint);
+            drop(st);
+            let path = std::env::temp_dir().join("pi-desktop-bug-report.txt");
+            let saved = tokio::fs::write(&path, &text).await.is_ok();
+            let text = if saved {
+                format!("{text}\n\nSaved to {}", path.display())
+            } else {
+                text
+            };
+            show_command_output(ui, state, tr("Bug report", "问题报告"), text).await;
+            return;
+        }
+        UiCommand::LogoutProvider(provider) => {
+            let provider = provider.trim().to_string();
+            let on_settings = state.lock().await.active_page == ActivePage::Settings;
+            let result = pool.auth_logout(&provider).await;
+            let (text, kind) = match result {
+                Ok(msg) => (
+                    format!("{msg}\nRun /reload to refresh provider state."),
+                    "success",
+                ),
+                Err(e) => (e.to_string(), "error"),
+            };
+            if on_settings {
+                push_toast(ui, toasts, text, kind).await;
+            } else {
+                show_command_output(ui, state, tr("Sign out", "退出登录"), text).await;
+            }
+            return;
+        }
+        _ => {}
+    }
     let Some(key) = state.lock().await.active_session_key.clone() else {
         return;
     };
     let Some(worker) = pool.get_worker(&key).await else {
-        push_toast(
+        show_command_output(
             ui,
-            toasts,
+            state,
+            tr("Command", "指令"),
             tr("Session disconnected", "会话已断开"),
-            "error",
         )
         .await;
         return;
     };
-    let switching = matches!(cmd, UiCommand::TreeClone | UiCommand::TreeFork(_));
+    let switching = matches!(
+        cmd,
+        UiCommand::TreeClone | UiCommand::TreeFork(_) | UiCommand::ImportSession(_)
+    );
     if switching {
         let mut st = state.lock().await;
         let Some(sv) = st.sessions.get_mut(&key) else {
@@ -496,11 +782,11 @@ pub(super) async fn execute(
         };
         if sv.switching_session || sv.is_streaming || sv.is_compacting {
             drop(st);
-            push_toast(
+            show_command_output(
                 ui,
-                toasts,
-                tr("Session busy", "会话忙，请稍后重试"),
-                "warning",
+                state,
+                tr("Session", "会话"),
+                tr("Session busy. Try again when idle.", "会话忙，请稍后重试。"),
             )
             .await;
             return;
@@ -527,10 +813,21 @@ pub(super) async fn execute(
             sv.switching_session = false;
         }
         match result {
-            Ok(Some(msg)) => push_toast(&ctx.ui, &toasts, msg, "info").await,
-            Err(e) => push_toast(&ctx.ui, &toasts, e.to_string(), "error").await,
+            Ok(Some((title, msg))) => {
+                show_command_output(&ctx.ui, &ctx.state, title, msg).await;
+            }
+            Err(e) => {
+                show_command_output(
+                    &ctx.ui,
+                    &ctx.state,
+                    tr("Command failed", "指令执行失败"),
+                    e.to_string(),
+                )
+                .await;
+            }
             Ok(None) => {}
         }
+        let _ = toasts;
     });
 }
 
