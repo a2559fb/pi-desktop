@@ -273,7 +273,10 @@ impl SessionPool {
             let mut idle_candidates: Vec<(String, Instant)> = guard
                 .iter()
                 .filter(|(k, e)| {
-                    *k != session_key && !e.is_busy && !e.has_pending_dialog && e.worker.is_alive()
+                    *k != session_key
+                        && !e.is_busy
+                        && !e.has_pending_dialog
+                        && e.worker.is_alive()
                         && Arc::strong_count(&e.worker) == 1
                 })
                 .map(|(k, e)| (k.clone(), e.last_used))
@@ -354,8 +357,8 @@ impl SessionPool {
                 state_resp.error.unwrap_or_default()
             ));
         }
-        let state: SessionState = serde_json::from_value(state_resp.data.unwrap_or(Value::Null))
-            .unwrap_or_default();
+        let state: SessionState =
+            serde_json::from_value(state_resp.data.unwrap_or(Value::Null)).unwrap_or_default();
 
         let messages_resp = worker.call(json!({ "type": "get_messages" })).await.ok();
         let messages = messages_resp
@@ -363,7 +366,10 @@ impl SessionPool {
             .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
             .unwrap_or_default();
 
-        let stats_resp = worker.call(json!({ "type": "get_session_stats" })).await.ok();
+        let stats_resp = worker
+            .call(json!({ "type": "get_session_stats" }))
+            .await
+            .ok();
         let stats: SessionStats = stats_resp
             .and_then(|r| if r.success { r.data } else { None })
             .and_then(|d| serde_json::from_value(d).ok())

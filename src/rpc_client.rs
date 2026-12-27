@@ -22,7 +22,10 @@ pub enum WorkerEvent {
     SessionEvent(Value),
     ExtensionUi(ExtensionUiRequest),
     Telemetry(BridgeTelemetry),
-    Exited { code: Option<i32>, stderr_tail: String },
+    Exited {
+        code: Option<i32>,
+        stderr_tail: String,
+    },
 }
 
 pub struct RpcSpawnOptions {

@@ -68,7 +68,8 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<ParsedBlock> {
         return Vec::new();
     }
 
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(input, options);
 
     let mut blocks: Vec<ParsedBlock> = Vec::new();
@@ -415,7 +416,10 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<ParsedBlock> {
                     } else if in_quote && list_stack.is_empty() {
                         md_buf.push('\n');
                         plain_buf.push('\n');
-                    } else if in_list_item && !item_plain_buf.ends_with('\n') && !item_plain_buf.is_empty() {
+                    } else if in_list_item
+                        && !item_plain_buf.ends_with('\n')
+                        && !item_plain_buf.is_empty()
+                    {
                         item_md_buf.push(' ');
                         item_plain_buf.push(' ');
                     }

@@ -2,22 +2,23 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pi_desktop::status_bar::{
-    StatusBarConfig, StatusBarInput, extract_percent_from_text, parse_ansi_text, render_status_bar,
-};
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::protocol::{
     DiscoverableCommand, RpcIncoming, filter_user_commands, parse_jsonl_record,
 };
 use pi_desktop::rpc_client::{RpcSpawnOptions, RpcWorker};
 use pi_desktop::session_pool::SessionPool;
+use pi_desktop::status_bar::{
+    StatusBarConfig, StatusBarInput, extract_percent_from_text, parse_ansi_text, render_status_bar,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 #[test]
 fn jsonl_strict_lf_preserves_unicode_separators() {
     let raw = "{\"type\":\"message_update\",\"usage\":{},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"hello\u{2028}world\u{2029}!\"}}\r\n";
-    let parsed = parse_jsonl_record(raw.as_bytes()).expect("should parse record with U+2028/U+2029");
+    let parsed =
+        parse_jsonl_record(raw.as_bytes()).expect("should parse record with U+2028/U+2029");
     match parsed {
         RpcIncoming::Event(v) => {
             let delta = v["assistantMessageEvent"]["delta"].as_str().unwrap();
@@ -83,10 +84,26 @@ def foo():
 "#;
 
     let blocks = parse_markdown_blocks(sample);
-    assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::Heading { level: 1, .. })));
-    assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::CodeBlock { lang, .. } if lang == "rust")));
-    assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::CodeBlock { lang, .. } if lang == "python")));
-    assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::Quote { .. })));
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, ParsedBlock::Heading { level: 1, .. }))
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, ParsedBlock::CodeBlock { lang, .. } if lang == "rust"))
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, ParsedBlock::CodeBlock { lang, .. } if lang == "python"))
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, ParsedBlock::Quote { .. }))
+    );
     assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::List { items, .. } if items.len() == 2 && items.iter().all(|it| it.marker == "•"))));
     assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::Table { headers, rows, .. } if headers == &["Col A", "Col B"] && rows.len() == 1 && rows[0] == ["1", "2"])));
     assert!(blocks.iter().any(|b| matches!(b, ParsedBlock::Rule)));
@@ -118,7 +135,9 @@ def foo():
     let extra = parse_markdown_blocks(
         "## Title `33dc7c1`\n\nUse foo_bar_baz and Vec<T> with `33dc7c1`.\n\n- [x] Done\n- [ ] Todo\n",
     );
-    assert!(extra.iter().any(|b| matches!(b, ParsedBlock::Heading { inline_md, .. } if inline_md.contains("`33dc7c1`"))));
+    assert!(extra.iter().any(
+        |b| matches!(b, ParsedBlock::Heading { inline_md, .. } if inline_md.contains("`33dc7c1`"))
+    ));
     assert!(extra.iter().any(|b| matches!(b, ParsedBlock::Paragraph { inline_md, .. } if inline_md.contains("foo\\_bar\\_baz") && inline_md.contains("Vec\\<T\\>"))));
     assert!(extra.iter().any(|b| matches!(b, ParsedBlock::List { items, .. } if items.len() == 2 && items[0].task_state == 2 && items[1].task_state == 1)));
 }
@@ -234,13 +253,19 @@ fn thinking_preview_three_tier_fallback_and_tool_summary() {
     let mut t3a = base.clone();
     t3a.has_thinking_block = true;
     t3a.is_streaming = true;
-    assert_eq!(format_thinking_preview(&t3a), ("Thinking…".to_string(), false));
+    assert_eq!(
+        format_thinking_preview(&t3a),
+        ("Thinking…".to_string(), false)
+    );
 
     // Tier 3b: redacted / empty completed thinking block -> "Thought"
     let mut t3b = base;
     t3b.has_thinking_block = true;
     t3b.thinking_redacted = true;
-    assert_eq!(format_thinking_preview(&t3b), ("Thought".to_string(), false));
+    assert_eq!(
+        format_thinking_preview(&t3b),
+        ("Thought".to_string(), false)
+    );
 
     let mk_tc = |name: &str| ToolCallState {
         id: name.into(),
@@ -302,8 +327,18 @@ fn ansi_parser_and_status_bar_render_from_bridge_telemetry() {
     let rendered = render_status_bar(&cfg, &input);
     assert!(rendered.has_context);
     assert_eq!(rendered.context_tone, "warning");
-    assert!(rendered.left.iter().any(|c| c.key == "project" && c.text == "demo-project"));
-    assert!(rendered.left.iter().any(|c| c.key == "branch" && c.text == "main"));
+    assert!(
+        rendered
+            .left
+            .iter()
+            .any(|c| c.key == "project" && c.text == "demo-project")
+    );
+    assert!(
+        rendered
+            .left
+            .iter()
+            .any(|c| c.key == "branch" && c.text == "main")
+    );
 
     let ctx_chip = rendered
         .right

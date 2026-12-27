@@ -94,7 +94,10 @@ pub struct ModelInfo {
 
 impl ModelInfo {
     pub fn display_name(&self) -> &str {
-        self.name.as_deref().filter(|s| !s.is_empty()).unwrap_or(&self.id)
+        self.name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.id)
     }
 
     pub fn supports_images(&self) -> bool {
@@ -262,9 +265,9 @@ pub fn parse_jsonl_record(raw_line: &[u8]) -> anyhow::Result<RpcIncoming> {
     let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match kind {
         "response" => Ok(RpcIncoming::Response(serde_json::from_value(value)?)),
-        "extension_ui_request" => {
-            Ok(RpcIncoming::ExtensionUiRequest(serde_json::from_value(value)?))
-        }
+        "extension_ui_request" => Ok(RpcIncoming::ExtensionUiRequest(serde_json::from_value(
+            value,
+        )?)),
         _ => Ok(RpcIncoming::Event(value)),
     }
 }

@@ -155,17 +155,57 @@ impl<'a> Default for StatusBarInput<'a> {
 }
 
 pub const STATUS_BAR_MODULES: &[(&str, &str, &str)] = &[
-    ("showProject", "Project name", "Current workspace folder name"),
+    (
+        "showProject",
+        "Project name",
+        "Current workspace folder name",
+    ),
     ("showBranch", "Git branch", "Active branch from .git/HEAD"),
-    ("showContext", "Context usage", "Context window occupancy and progress bar"),
-    ("showCacheHit", "Cache hit rate", "Prompt cache hit ratio of latest turn"),
-    ("showTps", "Speed (tok/s)", "Live output generation throughput"),
-    ("showTokens", "Session tokens", "Total input / output tokens in session"),
-    ("showCost", "Session cost", "Accumulated cost for the active session"),
-    ("showCostToday", "Today's spend", "Total spend across all sessions today"),
-    ("showTools", "Tool count", "Active tools & cumulative tool calls"),
-    ("showWorkers", "Warm sessions", "Number of live background RPC workers"),
-    ("showExtensionStatuses", "Extension statuses", "Generic status text published by Pi extensions"),
+    (
+        "showContext",
+        "Context usage",
+        "Context window occupancy and progress bar",
+    ),
+    (
+        "showCacheHit",
+        "Cache hit rate",
+        "Prompt cache hit ratio of latest turn",
+    ),
+    (
+        "showTps",
+        "Speed (tok/s)",
+        "Live output generation throughput",
+    ),
+    (
+        "showTokens",
+        "Session tokens",
+        "Total input / output tokens in session",
+    ),
+    (
+        "showCost",
+        "Session cost",
+        "Accumulated cost for the active session",
+    ),
+    (
+        "showCostToday",
+        "Today's spend",
+        "Total spend across all sessions today",
+    ),
+    (
+        "showTools",
+        "Tool count",
+        "Active tools & cumulative tool calls",
+    ),
+    (
+        "showWorkers",
+        "Warm sessions",
+        "Number of live background RPC workers",
+    ),
+    (
+        "showExtensionStatuses",
+        "Extension statuses",
+        "Generic status text published by Pi extensions",
+    ),
 ];
 
 pub fn format_compact_tokens(n: u64) -> String {
@@ -349,7 +389,10 @@ pub fn render_status_bar(cfg: &StatusBarConfig, input: &StatusBarInput<'_>) -> S
 
     if cfg.show_tools && input.active_tools_count > 0 {
         let txt = if input.total_tool_calls > 0 {
-            format!("{} tools ({} calls)", input.active_tools_count, input.total_tool_calls)
+            format!(
+                "{} tools ({} calls)",
+                input.active_tools_count, input.total_tool_calls
+            )
         } else {
             format!("{} tools", input.active_tools_count)
         };
