@@ -41,7 +41,7 @@ export component TitleBar inherits Rectangle {
         height: parent.height;
         spacing: 0px;
 
-        // Left Chrome Zone (merges seamlessly into sidebar — no borders)
+        // Left Chrome Zone (matches sidebar width and divider)
         Rectangle {
             width: root.sidebar-collapsed ? 58px : 288px;
             horizontal-stretch: 0;
@@ -90,6 +90,15 @@ export component TitleBar inherits Rectangle {
                         }
                     }
                 }
+            }
+
+            // Continuous sidebar divider extending through the titlebar
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: Theme.is-dark ? #202025 : #efefef;
             }
         }
 
