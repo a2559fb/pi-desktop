@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## 0.1.0
+
 - 整体放大界面排版与控件尺寸：提高字号层级、标题栏、侧栏行高、输入框、卡片间距、消息列宽与弹窗尺寸，保持原有布局比例与信息密度
 - 删除对话、删除项目、删除服务商、删除自定义模型与重置模型覆盖等不可逆操作新增二次确认弹窗
 - 软件显示名称统一为 Pi Desktop（含窗口标题、系统托盘、通知、Linux desktop 入口与三端安装包显示名称），包名与可执行文件名继续使用 `pi-coding-agent-desktop`
@@ -14,7 +16,7 @@
 - 终端专属能力改为桌面端弹窗实现：Provider 登录/退出、模型范围切换、llama 配置、历史会话恢复、项目信任设置与全局/项目 MCP JSON 编辑器均在当前对话上方居中弹出，支持退出登录、会话 JSONL 导入导出、分享尝试、本地诊断报告、桌面快捷键与更新日志及退出指令。
 - 修复重载或快速切换分支后桥接扩展访问失效上下文导致 Pi 退出的问题，流式对话中的扩展指令也可正常交互。
 
-- 新增仅 GitHub Release 触发的自动化打包发布流程：Linux 使用 nFPM 生成 deb / rpm / Arch pkg.tar.zst，Windows 使用 Inno Setup 6 生成安装包，macOS 使用 lipo 与 hdiutil 生成 Universal DMG；打包脚本从 Cargo.toml 读取版本号
+- 新增由版本标签或 GitHub Release 触发的自动化打包发布流程：Linux 使用 nFPM 生成 deb / rpm / Arch pkg.tar.zst，Windows 使用 Inno Setup 6 生成安装包，macOS 使用 lipo 与 hdiutil 生成 Universal DMG；打包脚本从 Cargo.toml 读取版本号
 - 新增带背景的应用图标与系统托盘图标，并统一使用 `pi-coding-agent-desktop` 作为发行包名与可执行文件名
 - 接入系统通知：任务完成、失败或会话中断时发送桌面通知
 - 新增系统托盘图标与后台运行：关闭主窗口后隐藏到托盘，会话继续在后台执行，可通过托盘显示窗口、新建对话或退出

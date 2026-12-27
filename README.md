@@ -24,7 +24,7 @@ cargo build --release
 
 ## 打包与发布
 
-发布 GitHub Release 时，[release.yml](.github/workflows/release.yml) 会自动构建并上传 Linux（deb / rpm / Arch `pkg.tar.zst`）、Windows（Inno Setup 6 安装包）与 macOS（Universal DMG）产物。包名统一使用 `pi-coding-agent-desktop`，详见 [打包与发布文档](docs/packaging.md)。
+推送正式版本标签或发布 GitHub Release 时，[release.yml](.github/workflows/release.yml) 会自动构建并上传 Linux（deb / rpm / Arch `pkg.tar.zst`）、Windows（Inno Setup 6 安装包）与 macOS（Universal DMG）产物。包名统一使用 `pi-coding-agent-desktop`，详见 [打包与发布文档](docs/packaging.md)。
 
 应用图标源文件为 [assets/icons/app-icon.svg](assets/icons/app-icon.svg)，可通过 `packaging/icons/build-icons.sh` 重新生成各尺寸 PNG、ICO 与 ICNS。
 

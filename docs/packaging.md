@@ -5,7 +5,7 @@
 
 ## 1. 发布触发
 
-[release.yml](../.github/workflows/release.yml) 仅在 GitHub Release 发布（`release: types: [published]`）时触发，不响应普通分支推送或拉取请求。工作流按任务并行构建 Linux、Windows 与 macOS 产物，最后统一上传到对应 Release，并生成 `SHA256SUMS`。
+[release.yml](../.github/workflows/release.yml) 在推送 `v主版本.次版本.修订号` 标签或手动发布 GitHub Release 时触发，不响应普通分支推送或拉取请求。标签须与 Cargo 包版本一致。工作流并行构建 Linux、Windows 与 macOS 产物，核对安装包并生成 `SHA256SUMS`。标签推送触发时，工作流使用附注标签中的说明创建 Release 并上传产物；手动发布触发时，仅向已有 Release 上传产物。
 
 所有打包脚本均从 [Cargo.toml](../Cargo.toml) 的 `[package] version` 读取版本号，不依赖命令行参数或 Release 标签传入版本。
 
