@@ -82,7 +82,7 @@ export component Composer inherits Rectangle {
         y: 0px;
         width: Math.min(840px, Math.max(0px, root.width - 64px));
         padding-top: 8px;
-        padding-bottom: 16px;
+        padding-bottom: 12px;
         spacing: 10px;
 
         // Extension Widgets (above editor)
@@ -143,16 +143,16 @@ export component Composer inherits Rectangle {
             drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
 
             VerticalLayout {
-                padding: 10px;
-                spacing: 7px;
+                padding: 8px;
+                spacing: 5px;
 
                 HorizontalLayout {
-                    height: 24px;
+                    height: 22px;
                     alignment: space-between;
                     spacing: 8px;
                     Text {
                         text: root.command-output-title != "" ? root.command-output-title : @tr("Command output");
-                        font-size: 13px;
+                        font-size: 12px;
                         font-weight: 600;
                         color: Theme.text-primary;
                         vertical-alignment: center;
@@ -183,15 +183,16 @@ export component Composer inherits Rectangle {
 
                 cmd-scroll := ScrollView {
                     width: parent.width;
-                    height: 116px;
+                    height: 96px;
                     horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     content-height: max(self.visible-height, cmd-text.preferred-height);
                     cmd-text := Text {
                         width: cmd-scroll.visible-width;
                         text: root.command-output-text;
                         font-family: Theme.font-mono;
-                        font-size: 12.5px;
+                        font-size: 12px;
                         color: Theme.text-secondary;
                         wrap: word-wrap;
                     }
@@ -201,7 +202,7 @@ export component Composer inherits Rectangle {
 
         // Slash Command Autocomplete Popup
         if root.suggesting : Rectangle {
-            height: Math.min(300px, root.command-suggestions.length * 38px + 12px);
+            height: Math.min(272px, root.command-suggestions.length * 34px + 10px);
             border-radius: Theme.radius-md;
             background: Theme.bg-surface-elevated;
             border-width: 1px;
@@ -216,17 +217,18 @@ export component Composer inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: cmd-list.preferred-height;
 
                 cmd-list := VerticalLayout {
                     width: cmd-scroll-list.visible-width;
-                    padding: 6px;
-                    spacing: 2px;
+                    padding: 5px;
+                    spacing: 1px;
                     for cmd[i] in command-suggestions : Rectangle {
-                        height: 36px;
+                        height: 32px;
                         vertical-stretch: 0;
-                        border-radius: 8px;
+                        border-radius: 7px;
                         background: cta.has-hover || i == root.choice ? Theme.bg-surface-hover : transparent;
                         cta := TouchArea {
                             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -234,20 +236,20 @@ export component Composer inherits Rectangle {
                             clicked => { root.complete(cmd.name); }
                         }
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            spacing: 11px;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 9px;
                             Text {
                                 text: "/" + cmd.name;
                                 font-family: Theme.font-mono;
-                                font-size: 13.5px;
+                                font-size: 12.5px;
                                 font-weight: 600;
                                 color: Theme.text-primary;
                                 vertical-alignment: center;
                             }
                             Text {
                                 text: cmd.description;
-                                font-size: 13px;
+                                font-size: 12px;
                                 color: Theme.text-muted;
                                 overflow: elide;
                                 vertical-alignment: center;
@@ -408,9 +410,9 @@ export component Composer inherits Rectangle {
                     VerticalLayout {
                         padding-left: 16px;
                         padding-right: 12px;
-                        padding-top: 12px;
-                        padding-bottom: 10px;
-                        spacing: 8px;
+                        padding-top: 10px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
 
                         // Attachments row
                         if attachments.length > 0 : HorizontalLayout {
@@ -448,8 +450,8 @@ export component Composer inherits Rectangle {
 
                         // Seamless themed multi-line editor
                         Rectangle {
-                            height: min(200px, max(56px, editor.preferred-height + 8px));
-                            changed height => { root.editor-resized(self.height - 56px); }
+                            height: min(176px, max(48px, editor.preferred-height + 6px));
+                            changed height => { root.editor-resized(self.height - 48px); }
                             vertical-stretch: 0;
                             background: transparent;
                             clip: true;
@@ -471,6 +473,7 @@ export component Composer inherits Rectangle {
                                 width: parent.width - 4px;
                                 height: parent.height - 4px;
                                 horizontal-scrollbar-policy: always-off;
+                                vertical-scrollbar-policy: always-off;
                                 content-width: self.visible-width;
                                 content-height: max(self.visible-height, editor.preferred-height);
                                 editor := TextInput {

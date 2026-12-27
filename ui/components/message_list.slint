@@ -554,6 +554,7 @@ component WorkSegmentView inherits VerticalLayout {
             content-width: live-scroll.visible-width;
             content-height: Math.max(live-scroll.visible-height, live-col.preferred-height);
             horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: always-off;
             changed content-height => {
                 live-scroll.content-y = live-scroll.content-height > live-scroll.visible-height
                     ? -(live-scroll.content-height - live-scroll.visible-height)
@@ -913,6 +914,7 @@ export component MessageList inherits Rectangle {
         content-width: scroll.visible-width;
         content-height: Math.max(scroll.visible-height, msg-col.preferred-height);
         horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
 
         scrolled => {
             root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 8px;

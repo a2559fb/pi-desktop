@@ -153,6 +153,7 @@ export component SettingsView inherits Rectangle {
         scroll := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: always-off;
 
             VerticalLayout {
                 width: scroll.visible-width;
@@ -517,6 +518,7 @@ export component SettingsView inherits Rectangle {
                                 width: parent.width;
                                 height: parent.height;
                                 horizontal-scrollbar-policy: always-off;
+                                vertical-scrollbar-policy: always-off;
 
                                 VerticalLayout {
                                     padding: 6px;

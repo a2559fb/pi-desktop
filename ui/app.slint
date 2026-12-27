@@ -312,9 +312,9 @@ export component MainWindow inherits Window {
     property <length> pane-w: Math.max(0px, root.width - root.pane-x - root.frame-inset);
     property <length> composer-left-x: root.pane-x + Math.max(32px, (root.pane-w - 840px) / 2);
     property <length> composer-right-x: root.composer-left-x + Math.min(840px, Math.max(0px, root.pane-w - 64px));
-    property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 65px;
-    property <length> command-output-growth: root.command-output-open ? 160px : 0px;
-    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 211px : 175px) - root.command-output-growth - root.editor-growth;
+    property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 59px;
+    property <length> command-output-growth: root.command-output-open ? 132px : 0px;
+    property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 191px : 157px) - root.command-output-growth - root.editor-growth;
     property <length> editor-growth;
 
     // Callbacks — Custom Window Chrome

@@ -52,6 +52,8 @@ export component ExtensionDialogModal inherits Rectangle {
 
             if dialog.method == "select" : ScrollView {
                 height: Math.min(280px, dialog.options.length * 44px);
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: always-off;
                 VerticalLayout {
                     spacing: 4px;
                     for opt in dialog.options : Rectangle {
@@ -152,6 +154,7 @@ export component SessionTreeModal inherits Rectangle {
             ScrollView {
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: always-off;
                 VerticalLayout {
                     spacing: 3px;
                     for n in root.nodes : Rectangle {
@@ -351,6 +354,7 @@ export component ModelConfigModal inherits Rectangle {
             body-scroll := ScrollView {
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: always-off;
 
                 VerticalLayout {
                     width: body-scroll.visible-width;
