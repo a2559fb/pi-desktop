@@ -60,7 +60,16 @@ fn unique_link_name(folder: &str, used: &mut HashSet<String>) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("folder");
     let mut base = sanitize_name(raw);
-    if base == ".pi" || base == ".git" {
+    if matches!(
+        base.as_str(),
+        ".pi"
+            | ".git"
+            | "AGENTS.md"
+            | "AGENTS.override.md"
+            | "AGENTS.MD"
+            | "CLAUDE.md"
+            | "CLAUDE.MD"
+    ) {
         base = format!("{base}-folder");
     }
     if used.insert(base.clone()) {
@@ -145,21 +154,6 @@ fn create_dir_link(_target: &Path, _link: &Path) -> io::Result<()> {
     ))
 }
 
-#[cfg(unix)]
-fn create_file_link(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(windows)]
-fn create_file_link(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_file(target, link).or_else(|_| fs::copy(target, link).map(|_| ()))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn create_file_link(target: &Path, link: &Path) -> io::Result<()> {
-    fs::copy(target, link).map(|_| ())
-}
-
 fn ensure_dir_link(target: &Path, link: &Path) -> io::Result<()> {
     if link_points_to(link, target) {
         return Ok(());
@@ -175,11 +169,75 @@ fn ensure_dir_link(target: &Path, link: &Path) -> io::Result<()> {
     create_dir_link(target, link)
 }
 
+/// Detects the current git branch from a real directory by reading `.git/HEAD`.
+pub fn detect_git_branch(start_dir: &str) -> Option<String> {
+    let mut current = PathBuf::from(start_dir);
+    for _ in 0..32 {
+        let dot_git = current.join(".git");
+        if dot_git.exists() {
+            let git_dir = if dot_git.is_file() {
+                let raw = fs::read_to_string(&dot_git).ok()?;
+                let line = raw.lines().next()?.trim();
+                let target = line.strip_prefix("gitdir:")?.trim();
+                let target_path = PathBuf::from(target);
+                if target_path.is_absolute() {
+                    target_path
+                } else {
+                    current.join(target_path)
+                }
+            } else {
+                dot_git
+            };
+            let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+            let trimmed = head.trim();
+            if let Some(reference) = trimmed.strip_prefix("ref: ") {
+                let reference = reference.trim();
+                if let Some(branch) = reference.strip_prefix("refs/heads/") {
+                    return Some(branch.to_string());
+                }
+                if let Some(tag) = reference.strip_prefix("refs/tags/") {
+                    return Some(format!("tag:{tag}"));
+                }
+                return Some(reference.to_string());
+            }
+            if (7..=40).contains(&trimmed.len()) && trimmed.chars().all(|ch| ch.is_ascii_hexdigit())
+            {
+                return Some(trimmed.chars().take(7).collect());
+            }
+            return None;
+        }
+        let parent = current.parent()?;
+        if parent == current {
+            break;
+        }
+        current = parent.to_path_buf();
+    }
+    None
+}
+
+fn write_workspace_context(workspace: &Path, desired: &[(String, PathBuf)]) -> io::Result<()> {
+    let mut content = String::from(
+        "# Multi-folder workspace\n\n\
+         This directory is a generated multi-folder workspace. It is not itself a git repository.\n\
+         Each project folder is linked below; run repository and git commands inside the corresponding folder.\n\
+         Read the target folder's own AGENTS.md or CLAUDE.md before editing files in that folder.\n\n",
+    );
+    for (name, target) in desired {
+        content.push_str(&format!("- `{name}/` -> `{}`\n", target.display()));
+    }
+    let agents = workspace.join("AGENTS.md");
+    if is_link_like(&agents) {
+        remove_link(&agents);
+    }
+    fs::write(agents, content)
+}
+
 /// Synchronizes the aggregate workspace directory with `folders`.
 ///
-/// The primary `root` folder supplies `.pi` (project-local settings/MCP) and,
-/// when present, `.git`, so Pi and git commands behave as expected in the root
-/// workspace while all folders are reachable through the generated links.
+/// The primary `root` folder supplies `.pi` (project-local settings/MCP).
+/// Each real folder is exposed through a directory link. `.git` is deliberately
+/// not linked at the workspace root: git would otherwise compare its index
+/// against the wrong working tree, so repository commands run in the linked folders.
 pub fn sync_workspace(workspace: &Path, root: &str, folders: &[String]) -> io::Result<()> {
     if folders.is_empty() {
         return Ok(());
@@ -198,43 +256,19 @@ pub fn sync_workspace(workspace: &Path, root: &str, folders: &[String]) -> io::R
         {
             let _ = fs::create_dir_all(&pi_link);
         }
+    }
 
-        let git_target = root_path.join(".git");
-        let git_link = workspace.join(".git");
-        if git_target.exists() {
-            let _ = if git_target.is_dir() {
-                ensure_dir_link(&git_target, &git_link)
-            } else if !link_points_to(&git_link, &git_target) {
-                if is_link_like(&git_link) {
-                    remove_link(&git_link);
-                }
-                create_file_link(&git_target, &git_link)
-            } else {
-                Ok(())
-            };
-        } else if is_link_like(&git_link) {
-            remove_link(&git_link);
-        }
-
-        for context_name in [
-            "AGENTS.override.md",
-            "AGENTS.md",
-            "AGENTS.MD",
-            "CLAUDE.md",
-            "CLAUDE.MD",
-        ] {
-            let target = root_path.join(context_name);
-            let link = workspace.join(context_name);
-            if target.is_file() {
-                if !link_points_to(&link, &target) {
-                    if is_link_like(&link) || link.is_file() {
-                        remove_link(&link);
-                    }
-                    let _ = create_file_link(&target, &link);
-                }
-            } else if is_link_like(&link) {
-                remove_link(&link);
-            }
+    // Remove the old .git symlink and root context-file links from previous layouts.
+    let git_link = workspace.join(".git");
+    if is_link_like(&git_link) {
+        remove_link(&git_link);
+    }
+    for context_name in ["AGENTS.override.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
+        let path = workspace.join(context_name);
+        if is_link_like(&path) {
+            remove_link(&path);
+        } else if path.is_file() {
+            let _ = fs::remove_file(path);
         }
     }
 
@@ -248,18 +282,12 @@ pub fn sync_workspace(workspace: &Path, root: &str, folders: &[String]) -> io::R
         let name = unique_link_name(folder, &mut used);
         desired.push((name, target));
     }
+    write_workspace_context(workspace, &desired)?;
 
     if let Ok(entries) = fs::read_dir(workspace) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name == ".pi"
-                || name == ".git"
-                || matches!(
-                    name.as_str(),
-                    "AGENTS.override.md" | "AGENTS.md" | "AGENTS.MD" | "CLAUDE.md" | "CLAUDE.MD"
-                )
-                || desired.iter().any(|(n, _)| n == &name)
-            {
+            if name == ".pi" || name == "AGENTS.md" || desired.iter().any(|(n, _)| n == &name) {
                 continue;
             }
             let path = entry.path();
@@ -311,7 +339,7 @@ mod tests {
         assert_eq!(state.projects.root(&effective), root_str.as_str());
         assert!(Path::new(&effective).join("root").is_dir());
         assert!(Path::new(&effective).join("extra").is_dir());
-        assert!(Path::new(&effective).join(".git").is_dir());
+        assert!(!Path::new(&effective).join(".git").exists());
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -323,6 +351,7 @@ mod tests {
         let extra = temp.join("extra");
         let workspace = temp.join("workspace");
         fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::create_dir_all(&extra).unwrap();
         let folders = vec![
             root.to_string_lossy().to_string(),
@@ -332,8 +361,11 @@ mod tests {
         assert!(workspace.join("root").is_dir());
         assert!(workspace.join("extra").is_dir());
         assert!(workspace.join(".pi").is_dir());
-        assert!(workspace.join(".git").is_dir());
+        assert!(!workspace.join(".git").exists());
+        assert_eq!(detect_git_branch(&folders[0]).as_deref(), Some("main"));
         assert!(link_points_to(&workspace.join("extra"), &extra));
+        let agents = fs::read_to_string(workspace.join("AGENTS.md")).unwrap();
+        assert!(agents.contains(&extra.to_string_lossy().to_string()));
         let _ = fs::remove_dir_all(&temp);
     }
 }

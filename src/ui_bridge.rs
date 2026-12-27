@@ -1024,6 +1024,15 @@ async fn run_event_loop(
                                     .git_branch
                                     .as_ref()
                                     .map(|b| (telemetry.cwd.clone(), b.clone()))
+                                    .or_else(|| {
+                                        let root = st.projects.root(&telemetry.cwd).to_string();
+                                        if root != telemetry.cwd {
+                                            pi_desktop::workspace::detect_git_branch(&root)
+                                                .map(|b| (root, b))
+                                        } else {
+                                            None
+                                        }
+                                    })
                             } else {
                                 None
                             };
@@ -7557,6 +7566,7 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     .get(&cwd)
                     .or_else(|| st.branches.get(&workspace_cwd))
                     .cloned()
+                    .or_else(|| pi_desktop::workspace::detect_git_branch(&cwd))
                     .unwrap_or_default();
                 let activity = sessions.iter().map(|s| s.activity).max().unwrap_or(0);
                 let expanded = !q.is_empty() || st.projects.expanded(&cwd, activity, now);
@@ -7714,11 +7724,14 @@ async fn prepare_chat_update(
                         })
                 })
                 .unwrap_or_else(|| tr("New Conversation", "新对话").to_string());
+            let root_cwd = st.projects.root(&sv.cwd);
             let branch = sv
                 .telemetry
                 .git_branch
                 .clone()
                 .or_else(|| st.branches.get(&sv.cwd).cloned())
+                .or_else(|| st.branches.get(root_cwd).cloned())
+                .or_else(|| pi_desktop::workspace::detect_git_branch(root_cwd))
                 .unwrap_or_default();
             let model_label = sv
                 .state
@@ -8992,13 +9005,15 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         } else {
             sv.map(|s| st.projects.root(&s.cwd)).unwrap_or(cwd)
         };
-        let branch = if is_standalone {
+        let branch_owned = if is_standalone {
             None
         } else {
-            sv.and_then(|s| s.telemetry.git_branch.as_deref())
-                .or_else(|| st.branches.get(display_cwd).map(|s| s.as_str()))
-                .or_else(|| st.branches.get(cwd).map(|s| s.as_str()))
+            sv.and_then(|s| s.telemetry.git_branch.clone())
+                .or_else(|| st.branches.get(display_cwd).cloned())
+                .or_else(|| st.branches.get(cwd).cloned())
+                .or_else(|| pi_desktop::workspace::detect_git_branch(display_cwd))
         };
+        let branch = branch_owned.as_deref();
         let ctx_usage = sv
             .and_then(|s| s.telemetry.context_usage.as_ref())
             .or_else(|| sv.and_then(|s| s.stats.context_usage.as_ref()));
