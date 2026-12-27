@@ -1561,8 +1561,8 @@ impl AppState {
             .filter(|s| !s.is_empty())
     }
 
-    pub fn conversations_dir(&self) -> std::path::PathBuf {
-        let base = if !self.config.agent_dir.trim().is_empty() {
+    pub fn agent_dir(&self) -> std::path::PathBuf {
+        if !self.config.agent_dir.trim().is_empty() {
             std::path::PathBuf::from(self.config.agent_dir.trim())
         } else if let Some(agent_dir) =
             std::env::var_os("PI_CODING_AGENT_DIR").filter(|s| !s.is_empty())
@@ -1573,8 +1573,56 @@ impl AppState {
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
                 .join(".pi")
                 .join("agent")
-        };
-        base.join("pi-desktop-conversations")
+        }
+    }
+
+    pub fn conversations_dir(&self) -> std::path::PathBuf {
+        self.agent_dir().join("pi-desktop-conversations")
+    }
+
+    pub fn workspaces_dir(&self) -> std::path::PathBuf {
+        self.agent_dir().join(crate::workspace::WORKSPACES_DIR)
+    }
+
+    /// Rebuilds runtime workspace aliases and synchronizes aggregate workspaces on disk.
+    pub fn refresh_project_workspaces(&mut self) {
+        self.projects.clear_aliases();
+        let roots = self.projects.roots();
+        let base = self.workspaces_dir();
+        for root in roots {
+            let folders = self.projects.folders(&root);
+            let workspace = crate::workspace::workspace_path(&base, &root);
+            if folders.len() > 1 || workspace.exists() {
+                let _ = crate::workspace::sync_workspace(&workspace, &root, &folders);
+                self.projects
+                    .register_workspace(&workspace.to_string_lossy(), &root);
+            }
+        }
+    }
+
+    /// Returns the effective working directory used for a project path.
+    ///
+    /// Single-folder projects keep using their real folder path; multi-folder
+    /// projects use the aggregate workspace directory so Pi sees all folders in
+    /// one working directory.
+    pub fn effective_project_cwd(&self, cwd: &str) -> String {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() || self.is_conversations_cwd(trimmed) {
+            return trimmed.to_string();
+        }
+        let root = self.projects.root(trimmed).to_string();
+        let folders = self.projects.folders(&root);
+        let workspace = crate::workspace::workspace_path(&self.workspaces_dir(), &root);
+        if folders.len() > 1 || workspace.exists() {
+            workspace.to_string_lossy().into_owned()
+        } else {
+            root
+        }
+    }
+
+    pub fn project_settings_effective_cwd(&self) -> String {
+        let cwd = self.project_settings_cwd.clone();
+        self.effective_project_cwd(&cwd)
     }
 
     pub fn is_conversations_cwd(&self, cwd: &str) -> bool {

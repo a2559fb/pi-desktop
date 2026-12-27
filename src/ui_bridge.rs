@@ -633,7 +633,7 @@ fn session_notification(st: &AppState, sv: &SessionViewState) -> (String, String
             if st.is_conversations_cwd(&sv.cwd) {
                 "Pi Desktop".to_string()
             } else {
-                folder_display_name(&sv.cwd)
+                folder_display_name(st.projects.root(&sv.cwd))
             }
         });
     let body = match sv.messages.iter().rev().find(|m| m.role == "assistant") {
@@ -840,6 +840,7 @@ async fn run_event_loop(
                     st.projects = loaded;
                     st.config = cfg;
                     st.sync_desktop_config();
+                    st.refresh_project_workspaces();
                     drop(st);
                     if let Some(p) = pi_path {
                         pool_b.set_pi_binary(PathBuf::from(p)).await;
@@ -1027,7 +1028,9 @@ async fn run_event_loop(
                                 None
                             };
                             if let Some((cwd, b)) = branch_update {
-                                st.branches.insert(cwd, b);
+                                let root = st.projects.root(&cwd).to_string();
+                                st.branches.insert(cwd, b.clone());
+                                st.branches.entry(root).or_insert(b);
                             }
                             let mut sig_changed = false;
                             if let Some(sv) = st.sessions.get_mut(&session_key) {
@@ -1694,12 +1697,12 @@ async fn handle_ui_command(
                 let is_standalone = active_cwd.is_empty() || st.is_conversations_cwd(&active_cwd);
 
                 let mut seen: BTreeMap<String, (i64, usize)> = BTreeMap::new();
-                for p in st.projects.0.keys() {
-                    if !st.is_conversations_cwd(p)
-                        && !st.projects.archived(p)
-                        && !st.projects.hidden(p)
+                for root in st.projects.roots() {
+                    if !st.is_conversations_cwd(&root)
+                        && !st.projects.archived(&root)
+                        && !st.projects.hidden(&root)
                     {
-                        seen.entry(p.clone()).or_insert((0, 0));
+                        seen.entry(root).or_insert((0, 0));
                     }
                 }
                 for s in &st.sessions_list {
@@ -1710,7 +1713,8 @@ async fn handle_ui_command(
                     {
                         continue;
                     }
-                    let entry = seen.entry(s.cwd.clone()).or_insert((0, 0));
+                    let root = st.projects.root(&s.cwd).to_string();
+                    let entry = seen.entry(root).or_insert((0, 0));
                     entry.0 = entry.0.max(pi_desktop::projects::sort_time(
                         &st.workspace_sort,
                         s.modified_ms,
@@ -1738,19 +1742,12 @@ async fn handle_ui_command(
                         .get(st.projects.root(cwd))
                         .is_some_and(|p| p.pinned)
                 });
+                let active_root = st.projects.root(&active_cwd).to_string();
                 let opts: Vec<ProjectPickerOption> = list
                     .into_iter()
                     .map(|(cwd, _, _)| ProjectPickerOption {
-                        is_selected: !is_standalone && cwd == active_cwd,
-                        name: SharedString::from(if st.projects.root(&cwd) == cwd {
-                            folder_display_name(&cwd)
-                        } else {
-                            format!(
-                                "{} / {}",
-                                folder_display_name(st.projects.root(&cwd)),
-                                folder_display_name(&cwd)
-                            )
-                        }),
+                        is_selected: !is_standalone && cwd == active_root,
+                        name: SharedString::from(folder_display_name(&cwd)),
                         branch: SharedString::from(
                             st.branches.get(&cwd).cloned().unwrap_or_default(),
                         ),
@@ -1795,24 +1792,26 @@ async fn handle_ui_command(
                     } else {
                         target_cwd.trim().to_string()
                     };
-                    if old_sv.cwd == next_cwd {
+                    let effective_cwd = st.effective_project_cwd(&next_cwd);
+                    if old_sv.cwd == effective_cwd {
                         return;
                     }
                     let draft_text = old_sv.draft_text.clone();
                     let attachments = old_sv.attachments.clone();
                     st.sessions.remove(&old_key);
                     let new_key = format!("ephemeral:{}", Uuid::new_v4());
-                    let mut new_sv = SessionViewState::new(new_key.clone(), next_cwd.clone(), None);
+                    let mut new_sv =
+                        SessionViewState::new(new_key.clone(), effective_cwd.clone(), None);
                     new_sv.draft_text = draft_text;
                     new_sv.attachments = attachments;
                     st.sessions.insert(new_key.clone(), new_sv);
                     st.active_session_key = Some(new_key.clone());
                     st.select_request_seq = st.select_request_seq.wrapping_add(1);
                     st.active_page = ActivePage::Conversations;
-                    Some((old_key, new_key, next_cwd))
+                    Some((old_key, new_key, next_cwd, effective_cwd))
                 }
             };
-            let Some((old_key, new_key, next_cwd)) = switch_info else {
+            let Some((old_key, new_key, next_cwd, effective_cwd)) = switch_info else {
                 return;
             };
             let added = {
@@ -1840,7 +1839,7 @@ async fn handle_ui_command(
             tokio::spawn(async move {
                 pool_c.remove_worker(&old_key).await;
                 match pool_c
-                    .ensure_session_worker(&new_key, PathBuf::from(&next_cwd), None)
+                    .ensure_session_worker(&new_key, PathBuf::from(&effective_cwd), None)
                     .await
                 {
                     Ok((worker, is_new)) => {
@@ -1973,16 +1972,19 @@ async fn handle_ui_command(
             }
             cleanup_abandoned_draft(pool, state).await;
             let key = format!("ephemeral:{}", Uuid::new_v4());
-            {
+            let cwd = {
                 let mut st = state.lock().await;
+                st.refresh_project_workspaces();
+                let effective_cwd = st.effective_project_cwd(&cwd);
                 st.sessions.insert(
                     key.clone(),
-                    SessionViewState::new(key.clone(), cwd.clone(), None),
+                    SessionViewState::new(key.clone(), effective_cwd.clone(), None),
                 );
                 st.active_session_key = Some(key.clone());
                 st.select_request_seq = st.select_request_seq.wrapping_add(1);
                 st.active_page = ActivePage::Conversations;
-            }
+                effective_cwd
+            };
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
@@ -2066,7 +2068,7 @@ async fn handle_ui_command(
                     .await;
                     return;
                 }
-                match parent {
+                let result = match parent {
                     Some(root_hint) => {
                         let root = st.projects.root(&root_hint).to_string();
                         let mut attached = false;
@@ -2110,7 +2112,9 @@ async fn handle_ui_command(
                             matches!(st.active_page, ActivePage::ProjectSettings),
                         )
                     }
-                }
+                };
+                st.refresh_project_workspaces();
+                result
             };
             save_projects(ui, pool, state, toasts).await;
             if settings_active {
@@ -2147,13 +2151,19 @@ async fn handle_ui_command(
                 }
                 return;
             }
-            let project = st.projects.0.entry(cwd).or_default();
-            match action.as_str() {
-                "pin" => project.pinned = !project.pinned,
-                "archive" => project.archived = !project.archived,
-                "detach" => project.parent = None,
-                "expand" | "collapse" => project.collapsed = Some(action == "collapse"),
-                _ => return,
+            let folders_changed = action == "detach";
+            {
+                let project = st.projects.0.entry(cwd).or_default();
+                match action.as_str() {
+                    "pin" => project.pinned = !project.pinned,
+                    "archive" => project.archived = !project.archived,
+                    "detach" => project.parent = None,
+                    "expand" | "collapse" => project.collapsed = Some(action == "collapse"),
+                    _ => return,
+                }
+            }
+            if folders_changed {
+                st.refresh_project_workspaces();
             }
             let settings_active = matches!(st.active_page, ActivePage::ProjectSettings);
             drop(st);
@@ -3437,13 +3447,16 @@ async fn handle_ui_command(
             if cwd.is_empty() {
                 return;
             }
-            let proj_name = folder_display_name(&cwd);
-            {
+            let (root_cwd, effective_cwd) = {
                 let mut st = state.lock().await;
-                st.project_settings_cwd = cwd.clone();
+                let root = st.projects.root(&cwd).to_string();
+                let effective = st.effective_project_cwd(&root);
+                st.project_settings_cwd = root.clone();
                 st.active_page = ActivePage::ProjectSettings;
-            }
-            let cwd_ui = cwd.clone();
+                (root, effective)
+            };
+            let proj_name = folder_display_name(&root_cwd);
+            let cwd_ui = root_cwd.clone();
             let _ = slint::invoke_from_event_loop({
                 let ui = ui.clone();
                 move || {
@@ -3464,11 +3477,11 @@ async fn handle_ui_command(
             let ui_c = ui.clone();
             let toasts_c = toasts.clone();
             tokio::spawn(async move {
-                match pool_c.fetch_config(Some(&cwd)).await {
+                match pool_c.fetch_config(Some(&effective_cwd)).await {
                     Ok(cfg) => {
                         let is_still_same = {
                             let mut st = state_c.lock().await;
-                            let same = st.project_settings_cwd == cwd;
+                            let same = st.project_settings_cwd == root_cwd;
                             if same {
                                 st.project_config = cfg;
                             }
@@ -3913,10 +3926,13 @@ async fn handle_ui_command(
                 }
             });
             if target == "project" {
-                let cwd = state.lock().await.project_settings_cwd.clone();
-                if cwd.is_empty() {
-                    return;
-                }
+                let cwd = {
+                    let st = state.lock().await;
+                    if st.project_settings_cwd.trim().is_empty() {
+                        return;
+                    }
+                    st.project_settings_effective_cwd()
+                };
                 save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
             } else {
                 let cwd = state.lock().await.active_cwd();
@@ -4893,6 +4909,7 @@ async fn handle_ui_command(
                     if let Some(p) = st.projects.0.get_mut(&path) {
                         p.parent = None;
                     }
+                    st.refresh_project_workspaces();
                     true
                 }
             };
@@ -4919,10 +4936,13 @@ async fn handle_ui_command(
             }
         }
         UiCommand::ProjectSettingsSaveTrust(decision) => {
-            let cwd = state.lock().await.project_settings_cwd.clone();
-            if cwd.is_empty() {
-                return;
-            }
+            let cwd = {
+                let st = state.lock().await;
+                if st.project_settings_cwd.trim().is_empty() {
+                    return;
+                }
+                st.project_settings_effective_cwd()
+            };
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
@@ -4980,10 +5000,13 @@ async fn handle_ui_command(
             steering_mode,
             follow_up_mode,
         } => {
-            let cwd = state.lock().await.project_settings_cwd.clone();
-            if cwd.is_empty() {
-                return;
-            }
+            let cwd = {
+                let st = state.lock().await;
+                if st.project_settings_cwd.trim().is_empty() {
+                    return;
+                }
+                st.project_settings_effective_cwd()
+            };
             let prov_trim = provider.trim();
             let model_trim = model.trim();
             let patch = json!({
@@ -5004,10 +5027,13 @@ async fn handle_ui_command(
             retry_max,
             transport,
         } => {
-            let cwd = state.lock().await.project_settings_cwd.clone();
-            if cwd.is_empty() {
-                return;
-            }
+            let cwd = {
+                let st = state.lock().await;
+                if st.project_settings_cwd.trim().is_empty() {
+                    return;
+                }
+                st.project_settings_effective_cwd()
+            };
             let patch = json!({
                 "compaction": {
                     "enabled": compaction_enabled,
@@ -5036,7 +5062,7 @@ async fn handle_ui_command(
                             .collect()
                     })
                     .unwrap_or_default();
-                (st.project_settings_cwd.clone(), list)
+                (st.project_settings_effective_cwd(), list)
             };
             if cwd.is_empty() {
                 return;
@@ -5084,10 +5110,13 @@ async fn handle_ui_command(
                     return;
                 }
             };
-            let cwd = state.lock().await.project_settings_cwd.clone();
-            if cwd.is_empty() {
-                return;
-            }
+            let cwd = {
+                let st = state.lock().await;
+                if st.project_settings_cwd.trim().is_empty() {
+                    return;
+                }
+                st.project_settings_effective_cwd()
+            };
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
@@ -5372,7 +5401,7 @@ async fn save_project_settings_patch(
             Ok(cfg) => {
                 let is_same = {
                     let mut st = state_c.lock().await;
-                    let same = st.project_settings_cwd == cwd;
+                    let same = st.project_settings_effective_cwd() == cwd;
                     if same {
                         st.project_config = cfg;
                     }
@@ -5414,7 +5443,7 @@ async fn update_project_string_array(
                     .collect()
             })
             .unwrap_or_default();
-        (st.project_settings_cwd.clone(), arr)
+        (st.project_settings_effective_cwd(), arr)
     };
     if cwd.is_empty() {
         return;
@@ -7213,6 +7242,15 @@ fn folder_display_name(cwd: &str) -> String {
         .to_string()
 }
 
+fn project_display_name(st: &AppState, cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() || st.is_conversations_cwd(trimmed) {
+        String::new()
+    } else {
+        folder_display_name(st.projects.root(trimmed))
+    }
+}
+
 fn relative_time(now_ms: i64, timestamp_ms: i64) -> String {
     if timestamp_ms <= 0 {
         return String::new();
@@ -7366,6 +7404,9 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         };
         let mut pending_paths = HashSet::new();
         for p in st.projects.0.keys() {
+            if st.projects.is_alias(p) {
+                continue;
+            }
             if !standalone(p) && !st.projects.hidden(p) {
                 let root = st.projects.root(p);
                 if root != p {
@@ -7510,7 +7551,13 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 !st.projects.hidden(cwd) && (st.show_archived || !st.projects.archived(cwd))
             })
             .map(|(cwd, mut sessions)| {
-                let branch = st.branches.get(&cwd).cloned().unwrap_or_default();
+                let workspace_cwd = st.effective_project_cwd(&cwd);
+                let branch = st
+                    .branches
+                    .get(&cwd)
+                    .or_else(|| st.branches.get(&workspace_cwd))
+                    .cloned()
+                    .unwrap_or_default();
                 let activity = sessions.iter().map(|s| s.activity).max().unwrap_or(0);
                 let expanded = !q.is_empty() || st.projects.expanded(&cwd, activity, now);
                 sessions.sort_by_key(|s| std::cmp::Reverse((s.sort_ms, s.activity)));
@@ -7706,7 +7753,7 @@ async fn prepare_chat_update(
                 project_name: if is_standalone {
                     String::new()
                 } else {
-                    folder_display_name(&sv.cwd)
+                    project_display_name(&st, &sv.cwd)
                 },
                 branch: if is_standalone { String::new() } else { branch },
                 model_label,
@@ -8940,10 +8987,16 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 && s.messages.is_empty()
                 && !s.is_streaming
         });
+        let display_cwd = if is_standalone {
+            cwd
+        } else {
+            sv.map(|s| st.projects.root(&s.cwd)).unwrap_or(cwd)
+        };
         let branch = if is_standalone {
             None
         } else {
             sv.and_then(|s| s.telemetry.git_branch.as_deref())
+                .or_else(|| st.branches.get(display_cwd).map(|s| s.as_str()))
                 .or_else(|| st.branches.get(cwd).map(|s| s.as_str()))
         };
         let ctx_usage = sv
@@ -8968,7 +9021,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         };
 
         let input = StatusBarInput {
-            cwd,
+            cwd: display_cwd,
             git_branch: branch,
             session_name: sv.and_then(|s| s.state.session_name.as_deref()),
             input_tokens,

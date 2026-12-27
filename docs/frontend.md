@@ -49,7 +49,7 @@
 
 - **防闪烁悬停行**：[sidebar.slint](../ui/components/sidebar.slint) 中包含操作按钮的项目行与会话行统一由单个父 `TouchArea` 包裹整行及子 `IconButton`，避免鼠标移入右侧按钮时触发行悬停状态反复切换。
 - **上下文菜单**：侧栏项目行、会话行以及对话中的用户消息/助手消息块使用 Slint 内置 `ContextMenuArea` 提供右键菜单（项目新建对话、设置、置顶、归档、删除；会话打开、重命名、删除；消息复制与分叉/会话树），由平台原生菜单或内置菜单回退渲染。
-- **项目文件夹管理**：侧栏项目行不再提供单独的“添加文件夹”按钮，项目文件夹的添加、移除与删除项目统一收敛到项目设置页的 `Project Folders` 卡片，各目录仍作为独立配置作用域。
+- **项目文件夹管理**：侧栏项目行不再提供单独的“添加文件夹”按钮，也不再把附加文件夹展示成带独立设置/新建入口的子项目；文件夹的添加、移除与删除项目统一收敛到项目设置页的 `Project Folders` 卡片。多文件夹项目对模型呈现为聚合工作目录，新增会话使用该工作区作为 cwd。
 - **全局悬浮提示**：[theme.slint](../ui/theme.slint) 中的 `TooltipHub`（由 [app.slint](../ui/app.slint) 重新导出）配合延迟 `Timer` 驱动顶层 [TooltipOverlay](../ui/components/common.slint)。提示框本身不挂载 `TouchArea`，确保不遮挡点击、不被 `ScrollView` 裁剪。
 - **动态锚定浮层**（[popovers.slint](../ui/components/popovers.slint)）：
   - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；底部仅保留 `Manage Models`。

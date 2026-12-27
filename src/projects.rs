@@ -1,5 +1,5 @@
-//! Sidebar grouping only: a worker's cwd, trust and settings never follow its group.
-use serde::{Deserialize, Serialize};
+//! Project grouping and workspace-folder metadata.
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
@@ -10,11 +10,40 @@ pub struct Project {
     pub pinned: bool,
     pub archived: bool,
     pub hidden: bool,
+    #[serde(skip)]
+    pub alias_of: Option<String>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(transparent)]
+#[derive(Default)]
 pub struct Projects(pub BTreeMap<String, Project>);
+
+impl Serialize for Projects {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let visible: BTreeMap<&String, &Project> = self
+            .0
+            .iter()
+            .filter(|(_, p)| p.alias_of.is_none())
+            .collect();
+        visible.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Projects {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = BTreeMap::<String, Project>::deserialize(deserializer)?;
+        Ok(Projects(
+            map.into_iter()
+                .filter(|(_, p)| p.alias_of.is_none())
+                .collect(),
+        ))
+    }
+}
 
 impl Projects {
     pub fn from_config(config: &serde_json::Value) -> Self {
@@ -45,11 +74,55 @@ impl Projects {
     }
 
     pub fn root<'a>(&'a self, path: &'a str) -> &'a str {
-        self.0
-            .get(path)
-            .and_then(|p| p.parent.as_deref())
+        let Some(entry) = self.0.get(path) else {
+            return path;
+        };
+        if let Some(alias) = entry.alias_of.as_deref() {
+            return self.root(alias);
+        }
+        entry
+            .parent
+            .as_deref()
             .filter(|root| self.0.get(*root).is_some_and(|p| p.parent.is_none()))
             .unwrap_or(path)
+    }
+
+    pub fn is_alias(&self, path: &str) -> bool {
+        self.0.get(path).is_some_and(|p| p.alias_of.is_some())
+    }
+
+    pub fn register_workspace(&mut self, workspace: &str, root: &str) {
+        if workspace.is_empty() || root.is_empty() || workspace == root {
+            return;
+        }
+        let root = self.root(root).to_string();
+        self.0.insert(
+            workspace.to_string(),
+            Project {
+                parent: Some(root.clone()),
+                alias_of: Some(root),
+                ..Default::default()
+            },
+        );
+    }
+
+    pub fn clear_aliases(&mut self) {
+        self.0.retain(|_, p| p.alias_of.is_none());
+    }
+
+    pub fn roots(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(_, p)| p.alias_of.is_none() && p.parent.is_none())
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    pub fn folders(&self, root: &str) -> Vec<String> {
+        let root = self.root(root).to_string();
+        let mut folders = vec![root.clone()];
+        folders.extend(self.members(&root).into_iter().filter(|path| path != &root));
+        folders
     }
 
     pub fn archived(&self, path: &str) -> bool {
@@ -64,7 +137,9 @@ impl Projects {
         let root = self.root(root);
         self.0
             .iter()
-            .filter(|(path, p)| p.parent.as_deref() == Some(root) && path.as_str() != root)
+            .filter(|(path, p)| {
+                p.alias_of.is_none() && p.parent.as_deref() == Some(root) && path.as_str() != root
+            })
             .map(|(path, _)| path.clone())
             .collect()
     }
@@ -81,6 +156,8 @@ impl Projects {
         if path.is_empty()
             || root.is_empty()
             || path == root
+            || self.is_alias(path)
+            || self.is_alias(root)
             || self.root(root) != root
             || self.root(path) != path
             || self.0.values().any(|p| p.parent.as_deref() == Some(path))
@@ -132,6 +209,20 @@ mod tests {
         assert!(!restored.archived("b"));
         assert_eq!(restored.root("c"), "a");
     }
+    #[test]
+    fn workspace_aliases_resolve_but_are_not_serialized() {
+        let mut groups = Projects::default();
+        assert!(groups.attach("a", "b"));
+        groups.register_workspace("/workspaces/a", "a");
+        assert_eq!(groups.root("/workspaces/a"), "a");
+        assert!(groups.is_alias("/workspaces/a"));
+        assert_eq!(groups.members("a"), vec!["b".to_string()]);
+        assert_eq!(groups.folders("a"), vec!["a".to_string(), "b".to_string()]);
+        let raw = serde_json::to_value(&groups).unwrap();
+        assert!(raw.get("/workspaces/a").is_none());
+        assert!(raw.get("a").is_some());
+    }
+
     #[test]
     fn hidden_project_and_members_are_tracked() {
         let mut groups = Projects::default();

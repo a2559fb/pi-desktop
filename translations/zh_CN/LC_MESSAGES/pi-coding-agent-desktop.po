@@ -904,8 +904,8 @@ msgstr "复制回复"
 msgid "Project Folders"
 msgstr "项目文件夹"
 
-msgid "Folders grouped under this project. Removing a folder does not delete files on disk"
-msgstr "此项目包含的文件夹。移除文件夹不会删除磁盘上的文件"
+msgid "All folders are exposed to the model as one working directory. Removing a folder does not delete files on disk"
+msgstr "所有文件夹作为一个工作目录提供给模型。移除文件夹不会删除磁盘上的文件"
 
 msgid "Main"
 msgstr "主文件夹"
