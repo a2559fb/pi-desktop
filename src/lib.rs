@@ -1,4 +1,5 @@
 pub mod composer;
+pub mod instance;
 pub mod markdown;
 pub mod platform;
 pub mod projects;

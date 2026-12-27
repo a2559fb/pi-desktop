@@ -44,6 +44,19 @@ fn main() -> Result<(), slint::PlatformError> {
         .with_max_level(tracing::Level::INFO)
         .init();
 
+    let mut instance_guard = None;
+    let mut instance_listener = None;
+    match pi_desktop::instance::acquire_instance("pi-coding-agent-desktop") {
+        Ok(pi_desktop::instance::InstanceState::Forwarded) => return Ok(()),
+        Ok(pi_desktop::instance::InstanceState::Primary { guard, listener }) => {
+            instance_guard = Some(guard);
+            instance_listener = Some(listener);
+        }
+        Err(err) => {
+            tracing::warn!(%err, "Single-instance lock unavailable; continuing without it");
+        }
+    }
+
     // Prefer Skia's OpenGL/EGL surface on Linux to avoid slow Vulkan/wgpu driver teardown on exit
     // while keeping identical Skia subpixel text rendering & fractional-DPI crispness.
     #[cfg(target_os = "linux")]
@@ -115,10 +128,24 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.window()
         .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
 
+    if let Some(listener) = instance_listener.take() {
+        let weak = ui.as_weak();
+        pi_desktop::instance::spawn_activation_listener(listener, move || {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = weak.upgrade() {
+                    u.window().set_minimized(false);
+                    let _ = u.show();
+                }
+            });
+        });
+    }
+
     ui.show()?;
     tray.show()?;
     let result = slint::run_event_loop_until_quit();
     ui_bridge::wait_for_shutdown(std::time::Duration::from_secs(3));
+    drop(instance_guard);
     result
 }
 
@@ -1398,6 +1425,31 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("light.ppm"),
     )
     .expect("write light.ppm");
+
+    ui.set_tree_nodes(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+        (1..=20)
+            .map(|n| TreeNodeItem {
+                role: "user".into(),
+                label: format!("{n}. 从这条消息分叉 / {}", "long-message".repeat(8)).into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    ))));
+    ui.set_tree_modal_open(true);
+    ui.set_fork_only(true);
+    for theme in ["light", "dark"] {
+        ui.set_theme_mode(theme.into());
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("fork_{theme}.ppm")),
+        )
+        .expect("write fork preview");
+    }
+    ui.set_tree_modal_open(false);
+    ui.set_fork_only(false);
+    ui.set_theme_mode("light".into());
 
     ui.set_chat_loading(true);
     render_frame_ppm(

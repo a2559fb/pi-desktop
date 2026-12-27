@@ -103,6 +103,7 @@ export component ExtensionDialogModal inherits Rectangle {
 export component SessionTreeModal inherits Rectangle {
     in property <bool> open: false;
     in property <[TreeNodeItem]> nodes;
+    in property <bool> fork-only;
 
     callback navigate-to(string);
     callback fork-from(string);
@@ -140,10 +141,10 @@ export component SessionTreeModal inherits Rectangle {
             HorizontalLayout {
                 height: 28px;
                 alignment: space-between;
-                Text { text: @tr("Session Tree & Fork"); font-size: Theme.text-md; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
+                Text { text: root.fork-only ? @tr("Fork") : @tr("Session Tree & Fork"); font-size: Theme.text-md; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
                 HorizontalLayout {
                     spacing: 6px;
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Clone Branch"); btn-height: 26px; clicked => { root.clone-session(); } } }
+                    if !root.fork-only : VerticalLayout { alignment: center; ActionButton { label: @tr("Clone Branch"); btn-height: 26px; clicked => { root.clone-session(); } } }
                     VerticalLayout { alignment: center; IconButton { size: 26px; icon-size: 14px; icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close"); clicked => { root.close(); } } }
                 }
             }
@@ -168,13 +169,14 @@ export component SessionTreeModal inherits Rectangle {
                             VerticalLayout { alignment: center; TagBadge { label: n.role; tone: n.is-leaf ? "accent" : "muted"; } }
                             Text {
                                 text: n.label;
+                                min-width: 0px;
                                 font-size: 12px;
                                 color: Theme.text-primary;
                                 overflow: elide;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
-                            VerticalLayout { alignment: center; ActionButton { label: @tr("Jump"); btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.navigate-to(n.entry-id); } } }
+                            if !root.fork-only : VerticalLayout { alignment: center; ActionButton { label: @tr("Jump"); btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.navigate-to(n.entry-id); } } }
                             if n.role == "user" : VerticalLayout { alignment: center; ActionButton { label: @tr("Fork"); btn-height: 22px; pad-h: 7px; font-size: 11px; clicked => { root.fork-from(n.entry-id); } } }
                         }
                     }

@@ -287,6 +287,7 @@ export component MainWindow inherits Window {
     in-out property <ExtensionDialogState> ext-dialog;
     in-out property <string> ext-dialog-input: "";
     in-out property <bool> tree-modal-open: false;
+    in-out property <bool> fork-only: false;
     in-out property <[TreeNodeItem]> tree-nodes;
     in-out property <bool> input-modal-open: false;
     in-out property <string> input-modal-title: "";
@@ -971,6 +972,7 @@ export component MainWindow inherits Window {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.tree-modal-open;
         nodes: root.tree-nodes;
+        fork-only: root.fork-only;
         navigate-to(id) => { root.tree-navigate(id); }
         fork-from(id) => { root.tree-fork(id); }
         clone-session => { root.tree-clone(); }

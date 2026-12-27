@@ -1,0 +1,282 @@
+use super::*;
+use std::fs;
+
+#[test]
+fn terminal_commands_never_fall_through_to_prompt() {
+    let mut sv = SessionViewState::default();
+    for name in [
+        "settings",
+        "model",
+        "thinking",
+        "scoped-models",
+        "login",
+        "logout",
+        "llama",
+        "new",
+        "resume",
+        "name",
+        "session",
+        "tree",
+        "fork",
+        "clone",
+        "compact",
+        "import",
+        "copy",
+        "export",
+        "share",
+        "bug",
+        "trust",
+        "mcp",
+        "reload",
+        "hotkeys",
+        "changelog",
+        "quit",
+        "desktop:ping",
+        "missing",
+        "skill:missing",
+    ] {
+        for suffix in ["", " example", "\nexample"] {
+            sv.draft_text = format!(" /{name}{suffix} ");
+            assert!(!matches!(route(&sv), Ok(None)), "{name}");
+        }
+    }
+    sv.draft_text = "/compact\n保留代码".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::CompactSession(s))) if s == "保留代码"));
+    sv.draft_text = "/export report 1.html".into();
+    assert!(matches!(route(&sv), Ok(Some(UiCommand::ExportHtml(s))) if s == "report 1.html"));
+    for text in ["hello /fork", "/tmp/project/main.rs", "!pwd", "!!pwd"] {
+        sv.draft_text = text.into();
+        assert!(matches!(route(&sv), Ok(None)));
+    }
+    assert_eq!(
+        prompt_payload("/ask test", "followUp", true),
+        json!({"type":"prompt","message":"/ask test","streamingBehavior":"followUp"})
+    );
+    assert_eq!(
+        prompt_payload("test", "followUp", true)["type"],
+        "follow_up"
+    );
+}
+
+#[test]
+fn deep_session_keeps_branch_order_and_leaf() {
+    let mut entries: Vec<_> = (1..=250).map(|i| json!({"id":i.to_string(),"parentId":(i-1).to_string(),"type":"message","message":{"role":"user","content":"question"}})).collect();
+    entries.push(json!({"id":"other","parentId":"1","type":"message","message":{"role":"user","content":"alternative"}}));
+    let nodes = ordered_entries(entries, "250");
+    assert_eq!(nodes.len(), 251);
+    assert_eq!(nodes[249].depth, 249);
+    assert!(nodes[249].is_leaf);
+    assert_eq!(nodes[250].entry_id, "other");
+    assert_eq!(nodes[250].depth, 1);
+}
+
+#[tokio::test]
+async fn live_commands_and_branch_identity() {
+    let root = std::env::temp_dir().join(format!("pi-commands-{}", Uuid::new_v4()));
+    let cwd = root.join("work");
+    for folder in [
+        cwd.clone(),
+        root.join("extensions"),
+        root.join("prompts"),
+        root.join("skills/demo"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(root.join("prompts/example.md"), "Test $1").unwrap();
+    fs::write(
+        root.join("skills/demo/SKILL.md"),
+        "---\nname: demo\ndescription: Example skill\n---\nDemo",
+    )
+    .unwrap();
+    fs::write(
+        root.join("extensions/test.ts"),
+        r#"export default function(pi) {
+      pi.registerCommand('ask-test', { handler: async (args, ctx) => {
+        const value = await ctx.ui.input('test', args);
+        ctx.ui.setEditorText(value);
+      }});
+      pi.on('session_before_fork', e => e.entryId === 'cancel' ? {cancel:true} : undefined);
+      pi.on('input', () => ({action:'handled'}));
+    }"#,
+    )
+    .unwrap();
+    // Pi migrates loose JSONL files at the agent root on startup.
+    let file = cwd.join("source.jsonl");
+    let timestamp = Utc::now().to_rfc3339();
+    let entries = [
+        json!({"type":"session","version":3,"id":Uuid::new_v4().to_string(),"timestamp":timestamp,"cwd":cwd}),
+        json!({"type":"message","id":"11111111","parentId":null,"timestamp":timestamp,"message":{"role":"user","content":"first","timestamp":1}}),
+        json!({"type":"message","id":"22222222","parentId":"11111111","timestamp":timestamp,"message":{"role":"assistant","content":[{"type":"text","text":"reply"}],"timestamp":2,"provider":"example","api":"example","model":"test","stopReason":"stop","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}}}}),
+        json!({"type":"message","id":"33333333","parentId":"22222222","timestamp":timestamp,"message":{"role":"user","content":[{"type":"text","text":"second\n完整文本"}],"timestamp":3}}),
+    ].map(|e| e.to_string()).join("\n") + "\n";
+    fs::write(&file, &entries).unwrap();
+    let key = file.to_string_lossy().into_owned();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let pool = Arc::new(SessionPool::new(
+        "pi".into(),
+        Some(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("extensions/pi-desktop-bridge/src/index.ts"),
+        ),
+        cwd.clone(),
+        3,
+        vec![
+            ("PI_CODING_AGENT_DIR".into(), root.to_string_lossy().into()),
+            ("PI_OFFLINE".into(), "1".into()),
+        ],
+        tx,
+    ));
+    let (worker, _) = pool
+        .ensure_session_worker(&key, cwd.clone(), Some(file.clone()))
+        .await
+        .unwrap();
+    let mut st = AppState::default();
+    st.config.agent_dir = root.to_string_lossy().into();
+    let mut source =
+        SessionViewState::new(key.clone(), cwd.to_string_lossy().into(), Some(key.clone()));
+    let hs = pool.handshake(&worker).await.unwrap();
+    assert_eq!(hs.messages.len(), 3);
+    source.load_messages_from_rpc(&hs.messages);
+    apply_handshake(&mut source, hs);
+    for text in ["/example abc", "/skill:demo abc", "/ask-test\tvalue"] {
+        source.draft_text = text.into();
+        assert!(
+            matches!(route(&source), Ok(None)),
+            "{text}: {:?}",
+            source.commands
+        );
+    }
+    st.active_session_key = Some(key.clone());
+    st.sessions.insert(key.clone(), source);
+    let ctx = Context {
+        ui: Weak::default(),
+        state: Arc::new(Mutex::new(st)),
+        pool: pool.clone(),
+        worker: worker.clone(),
+        key: key.clone(),
+    };
+    let toasts = Arc::default();
+    let input = Arc::default();
+    let (cmd_tx, _rx) = mpsc::unbounded_channel();
+    let send = || {
+        handle_ui_command(
+            UiCommand::SendPrompt("default".into()),
+            &ctx.ui,
+            &pool,
+            &ctx.state,
+            &toasts,
+            &input,
+            &cmd_tx,
+        )
+    };
+    send().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = events.recv().await {
+            if let PoolEvent::ExtensionUi { request, .. } = ev {
+                if request.method == "input" {
+                    assert_eq!(request.placeholder.as_deref(), Some("value"));
+                    worker.send_ui_value(&request.id, "answer").await.unwrap();
+                } else if request.method == "set_editor_text" {
+                    assert_eq!(request.text.as_deref(), Some("answer"));
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    ctx.state
+        .lock()
+        .await
+        .active_session_mut()
+        .unwrap()
+        .draft_text = "/login example".into();
+    send().await;
+    assert_eq!(
+        ctx.state.lock().await.sessions[&key].draft_text,
+        "/login example"
+    );
+    assert_eq!(toasts.lock().await.last().unwrap().kind, "warning");
+    ctx.run(UiCommand::ReloadRuntime).await.unwrap();
+    assert!(
+        ctx.state.lock().await.sessions[&key]
+            .commands
+            .iter()
+            .any(|c| c.name == "ask-test")
+    );
+    // Pi may append a thinking_level_change when opening an old session.
+    assert!(
+        send_prompt(&worker, prompt_payload("/removed", "default", false), true)
+            .await
+            .is_err()
+    );
+    let before_fork = fs::read_to_string(&file).unwrap();
+    assert!(before_fork.starts_with(&entries));
+    let nodes = tree_nodes(&worker, true).await.unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].entry_id, "33333333");
+    assert!(
+        tree_nodes(&worker, false)
+            .await
+            .unwrap()
+            .iter()
+            .any(|n| n.entry_id == "33333333")
+    );
+    ctx.run(UiCommand::TreeFork("cancel".into())).await.unwrap();
+    assert!(
+        ctx.run(UiCommand::TreeFork("invalid".into()))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        ctx.state.lock().await.active_session_key.as_ref(),
+        Some(&key)
+    );
+    ctx.run(UiCommand::TreeFork(nodes[0].entry_id.to_string()))
+        .await
+        .unwrap();
+    let fork = ctx.state.lock().await.active_session_key.clone().unwrap();
+    assert_ne!(fork, key);
+    assert!(pool.get_worker(&key).await.is_none());
+    assert!(Arc::ptr_eq(&worker, &pool.get_worker(&fork).await.unwrap()));
+    {
+        let st = ctx.state.lock().await;
+        assert_eq!(st.sessions[&key].messages.len(), 3);
+        assert_eq!(st.sessions[&fork].messages.len(), 2);
+        assert_eq!(st.sessions[&fork].draft_text, "second\n完整文本");
+        assert_eq!(st.sessions[&fork].state.session_file.as_ref(), Some(&fork));
+    }
+    let ctx = Context {
+        key: fork.clone(),
+        ..ctx
+    };
+    ctx.run(UiCommand::TreeClone).await.unwrap();
+    let clone = ctx.state.lock().await.active_session_key.clone().unwrap();
+    assert_ne!(clone, fork);
+    assert_eq!(ctx.state.lock().await.sessions[&clone].messages.len(), 2);
+    let ctx = Context { key: clone, ..ctx };
+    ctx.run(UiCommand::TreeFork("11111111".into()))
+        .await
+        .unwrap();
+    let first = ctx.state.lock().await.active_session().unwrap().clone();
+    assert!(first.session_key.starts_with("ephemeral:"));
+    assert_eq!(first.draft_text, "first");
+    assert!(!first.has_sent_message);
+    // The old session_start's delayed telemetry must not terminate the new worker.
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    let ping: Value = worker
+        .call_bridge("ping", None, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(ping["pong"], true);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before_fork);
+    let (original, created) = pool
+        .ensure_session_worker(&key, cwd, Some(file))
+        .await
+        .unwrap();
+    assert!(created && !Arc::ptr_eq(&worker, &original));
+    assert_eq!(pool.handshake(&original).await.unwrap().messages.len(), 3);
+    assert!(tree_nodes(&worker, true).await.is_err());
+    pool.shutdown_all().await;
+    fs::remove_dir_all(root).unwrap();
+}

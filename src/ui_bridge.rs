@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
+mod commands;
 use crate::tr;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -29,7 +30,9 @@ use pi_desktop::platform::{
     pick_folders_dialog, pick_image_files_dialog, resolve_bridge_extension, resolve_pi_binary,
     send_system_notification,
 };
-use pi_desktop::protocol::{BridgeModelsCatalog, ExtensionUiRequest, ModelInfo};
+use pi_desktop::protocol::{
+    BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo,
+};
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
     ActivePage, AppState, ChatMessageState, EffortMapEntry, PendingAttachment, SessionViewState,
@@ -100,9 +103,13 @@ pub enum UiCommand {
     CopyText(String),
     LinkClicked(String),
     LoadOlderTurns,
-    CompactSession,
-    ExportHtml,
+    CompactSession(String),
+    ExportHtml(String),
     OpenTreeModal,
+    OpenForkModal,
+    ReloadRuntime,
+    SetSessionName(String),
+    CommandInfo(String),
     TreeNavigate(String),
     TreeFork(String),
     TreeClone,
@@ -392,8 +399,8 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_copy_text, s => UiCommand::CopyText(s.to_string()));
     bind!(on_link_clicked, u => UiCommand::LinkClicked(u.to_string()));
     bind!(on_load_older_turns, => UiCommand::LoadOlderTurns);
-    bind!(on_compact_session, => UiCommand::CompactSession);
-    bind!(on_export_session_html, => UiCommand::ExportHtml);
+    bind!(on_compact_session, => UiCommand::CompactSession(String::new()));
+    bind!(on_export_session_html, => UiCommand::ExportHtml(String::new()));
     bind!(on_open_tree_modal, => UiCommand::OpenTreeModal);
     bind!(on_tree_navigate, id => UiCommand::TreeNavigate(id.to_string()));
     bind!(on_tree_fork, id => UiCommand::TreeFork(id.to_string()));
@@ -791,6 +798,13 @@ async fn run_event_loop(
     let mut dirty_sidebar = false;
     let mut flush_interval = tokio::time::interval(Duration::from_millis(32));
     let mut toast_interval = tokio::time::interval(Duration::from_secs(2));
+    let mut session_list_interval = tokio::time::interval(Duration::from_secs(3));
+    session_list_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let _ = session_list_interval.tick().await;
+    let mut file_watch_interval = tokio::time::interval(Duration::from_millis(800));
+    file_watch_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let _ = file_watch_interval.tick().await;
+    let external_list_busy = Arc::new(AtomicBool::new(false));
 
     loop {
         tokio::select! {
@@ -801,6 +815,9 @@ async fn run_event_loop(
                         if etype == "agent_start" {
                             pool.mark_busy(&session_key, true).await;
                             dirty_sidebar = true;
+                        } else if etype == "extension_error" {
+                            // Pi acknowledges a command as handled even if its handler throws.
+                            push_toast(&ui, &toasts, tr("Pi extension failed. Check the extension in the Pi terminal.", "Pi 扩展执行失败，请在 Pi 终端中检查扩展。"), "error").await;
                         } else if etype == "agent_settled" {
                             pool.mark_busy(&session_key, false).await;
                             dirty_sidebar = true;
@@ -851,6 +868,9 @@ async fn run_event_loop(
                                 }
                                 if matches!(etype, "session_info_changed" | "message_start" | "message_end") {
                                     dirty_sidebar = true;
+                                }
+                                if matches!(etype, "agent_settled" | "message_end") {
+                                    refresh_session_file_signature(sv);
                                 }
                                 if etype == "agent_settled" && was_streaming {
                                     settled = true;
@@ -996,6 +1016,131 @@ async fn run_event_loop(
                     sync_toasts(&ui, &toasts).await;
                 }
             }
+            _ = session_list_interval.tick() => {
+                if !external_list_busy.swap(true, Ordering::AcqRel) {
+                    let busy = external_list_busy.clone();
+                    let pool_c = pool.clone();
+                    let state_c = state.clone();
+                    let ui_c = ui.clone();
+                    tokio::spawn(async move {
+                        if let Ok(sess_data) = pool_c.fetch_sessions().await {
+                            let (changed, active_changed) = {
+                                let mut st = state_c.lock().await;
+                                let sessions_changed =
+                                    sessions_list_changed(&st.sessions_list, &sess_data.sessions);
+                                let branches_changed = st.branches != sess_data.branches;
+                                let mut active_changed = false;
+                                if sessions_changed || branches_changed {
+                                    let active_key = st.active_session_key.clone();
+                                    for sv in st.sessions.values_mut() {
+                                        let Some(path) = session_file_path(sv) else {
+                                            continue;
+                                        };
+                                        if let Some(summary) = sess_data
+                                            .sessions
+                                            .iter()
+                                            .find(|s| s.path == path)
+                                        {
+                                            if let Some(name) = summary
+                                                .name
+                                                .as_ref()
+                                                .filter(|n| !n.trim().is_empty())
+                                            {
+                                                let before = sv.state.session_name.clone();
+                                                sv.state.session_name = Some(name.clone());
+                                                if Some(&sv.session_key) == active_key.as_ref()
+                                                    && before.as_deref() != Some(name.as_str())
+                                                {
+                                                    active_changed = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    st.sessions_list = sess_data.sessions;
+                                    st.branches = sess_data.branches;
+                                }
+                                (
+                                    sessions_changed || branches_changed,
+                                    active_changed,
+                                )
+                            };
+                            if changed {
+                                sync_sidebar(&ui_c, &state_c).await;
+                            }
+                            if active_changed {
+                                sync_active_chat(&ui_c, &state_c, false).await;
+                            }
+                        }
+                        busy.store(false, Ordering::Release);
+                    });
+                }
+            }
+            _ = file_watch_interval.tick() => {
+                let mut to_reload: Vec<(String, String, String)> = Vec::new();
+                {
+                    let mut st = state.lock().await;
+                    let active_key = st.active_session_key.clone();
+                    let active_loading = st.chat_loading;
+                    let keys: Vec<String> = st.sessions.keys().cloned().collect();
+                    for key in keys {
+                        if key.starts_with("ephemeral:") {
+                            continue;
+                        }
+                        let Some(sv) = st.sessions.get_mut(&key) else {
+                            continue;
+                        };
+                        let Some(path) = session_file_path(sv) else {
+                            continue;
+                        };
+                        let Some(signature) = session_file_signature(&path) else {
+                            continue;
+                        };
+                        if sv.is_streaming
+                            || sv.is_compacting
+                            || sv.switching_session
+                            || (Some(&key) == active_key.as_ref() && active_loading)
+                        {
+                            sv.file_signature = Some(signature);
+                            sv.pending_file_signature = None;
+                            continue;
+                        }
+                        match sv.file_signature {
+                            None => {
+                                sv.file_signature = Some(signature);
+                                sv.pending_file_signature = None;
+                            }
+                            Some(seen) if seen == signature => {
+                                sv.pending_file_signature = None;
+                            }
+                            Some(_) => {
+                                if sv.pending_file_signature == Some(signature) {
+                                    sv.pending_file_signature = None;
+                                    sv.file_signature = Some(signature);
+                                    to_reload.push((key.clone(), sv.cwd.clone(), path));
+                                } else {
+                                    sv.pending_file_signature = Some(signature);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (session_key, cwd, path) in to_reload {
+                    let pool_c = pool.clone();
+                    let state_c = state.clone();
+                    let ui_c = ui.clone();
+                    tokio::spawn(async move {
+                        reload_session_from_external(
+                            &ui_c,
+                            &pool_c,
+                            &state_c,
+                            session_key,
+                            cwd,
+                            path,
+                        )
+                        .await;
+                    });
+                }
+            }
             else => break,
         }
     }
@@ -1128,22 +1273,50 @@ async fn handle_ui_command(
     input_mode: &Arc<Mutex<Option<InputModalMode>>>,
     cmd_tx: &mpsc::UnboundedSender<UiCommand>,
 ) {
-    // Route /new before marking a prompt sent or requiring a running worker.
-    // Release the state lock before the sidebar's new-chat handler takes it.
-    let cmd = if matches!(cmd, UiCommand::SendPrompt(_)) {
-        let mut st = state.lock().await;
-        if let Some(sv) = st.active_session_mut()
-            && sv.draft_text.trim() == "/new"
-        {
-            sv.draft_text.clear();
-            sv.attachments.clear();
-            UiCommand::NewChatInProject(sv.cwd.clone())
-        } else {
-            cmd
+    // Resolve commands before consuming the draft or recording a sent message.
+    let mut cmd = cmd;
+    if matches!(cmd, UiCommand::SendPrompt(_)) {
+        let (key, route) = {
+            let st = state.lock().await;
+            let Some(sv) = st.active_session() else {
+                return;
+            };
+            (sv.session_key.clone(), commands::route(sv))
+        };
+        match route {
+            Err(reason) => {
+                push_toast(ui, toasts, reason, "warning").await;
+                return;
+            }
+            Ok(Some(local)) => {
+                if commands::needs_worker(&local) && pool.get_worker(&key).await.is_none() {
+                    let _ = cmd_tx.send(UiCommand::SelectSession(key));
+                    push_toast(
+                        ui,
+                        toasts,
+                        tr(
+                            "Reconnecting. Retry the command when ready.",
+                            "正在重连，请稍后重试指令。",
+                        ),
+                        "warning",
+                    )
+                    .await;
+                    return;
+                }
+                {
+                    let mut st = state.lock().await;
+                    let Some(sv) = st.active_session_mut().filter(|sv| sv.session_key == key)
+                    else {
+                        return;
+                    };
+                    sv.draft_text.clear();
+                }
+                sync_composer_from_active(ui, state).await;
+                cmd = local;
+            }
+            _ => {}
         }
-    } else {
-        cmd
-    };
+    }
     match cmd {
         UiCommand::SelectPage(page) => {
             {
@@ -1835,6 +2008,7 @@ async fn handle_ui_command(
                                         sv.commands = hs.commands;
                                         if !sv.is_streaming {
                                             sv.load_messages_from_rpc(&hs.messages);
+                                            refresh_session_file_signature(sv);
                                         }
                                     }
                                     drop(st);
@@ -1901,6 +2075,7 @@ async fn handle_ui_command(
                                                     sv.commands = hs.commands;
                                                     if !sv.is_streaming {
                                                         sv.load_messages_from_rpc(&hs.messages);
+                                                        refresh_session_file_signature(sv);
                                                     }
                                                 }
                                                 (false, None)
@@ -1924,6 +2099,7 @@ async fn handle_ui_command(
                                                 sv.commands = hs.commands;
                                                 if !sv.is_streaming {
                                                     sv.load_messages_from_rpc(&hs.messages);
+                                                    refresh_session_file_signature(&mut sv);
                                                 }
                                                 sv.visible_turn_limit =
                                                     pi_desktop::state::INITIAL_VISIBLE_TURNS;
@@ -2064,9 +2240,16 @@ async fn handle_ui_command(
                 }
             });
         }
+        UiCommand::CommandInfo(message) => push_toast(ui, toasts, message, "info").await,
         UiCommand::ComposerTextChanged(text) => {
             let desktop_cmds: &[(&str, &str)] = &[
                 ("new", tr("Start a new conversation", "新建对话")),
+                ("fork", tr("Fork from a user message", "从用户消息分叉")),
+                ("settings", tr("Open settings", "打开设置")),
+                ("model", tr("Select a model", "选择模型")),
+                ("thinking", tr("Set thinking level", "设置思考级别")),
+                ("session", tr("Session statistics", "会话统计")),
+                ("copy", tr("Copy last reply", "复制最后一条回复")),
                 (
                     "compact",
                     tr("Compact conversation context", "压缩对话上下文"),
@@ -2173,12 +2356,13 @@ async fn handle_ui_command(
                 .await;
                 return;
             };
-            let (text, attachments, is_streaming, had_sent) = {
+            let (text, attachments, is_streaming, had_sent, extension) = {
                 let mut st = state.lock().await;
                 let Some(sv) = st.active_session_mut() else {
                     return;
                 };
-                if sv.session_key != key {
+                // An extension may have replaced the editor contents while the worker was acquired.
+                if sv.session_key != key || !matches!(commands::route(sv), Ok(None)) {
                     return;
                 }
                 let had_sent = sv.has_sent_message;
@@ -2188,11 +2372,18 @@ async fn handle_ui_command(
                     return;
                 }
                 sv.draft_text.clear();
-                sv.has_sent_message = true;
-                if sv.visible_turn_limit > 0 {
+                let extension = commands::is_extension(sv, &t);
+                sv.has_sent_message |= !extension;
+                if !extension && sv.visible_turn_limit > 0 {
                     sv.visible_turn_limit = sv.visible_turn_limit.saturating_add(1);
                 }
-                (t, atts, sv.is_streaming, had_sent)
+                (
+                    commands::normalize(t),
+                    atts,
+                    sv.is_streaming,
+                    had_sent,
+                    extension,
+                )
             };
             sync_sidebar(ui, state).await;
             sync_active_chat(ui, state, false).await;
@@ -2217,138 +2408,6 @@ async fn handle_ui_command(
             let state_c = state.clone();
             let toasts_c = toasts.clone();
             tokio::spawn(async move {
-                // Intercept desktop-handled built-in slash commands (not executed by RPC prompt)
-                match text.as_str() {
-                    "/compact" => {
-                        match worker
-                            .call_timeout(json!({ "type": "compact" }), Duration::from_secs(120))
-                            .await
-                        {
-                            Ok(r) if r.success => {
-                                push_toast(&ui_c, &toasts_c, "Context compacted", "success").await;
-                                refresh_session_messages(&worker, &state_c, &ui_c, &key).await;
-                            }
-                            Ok(r) => {
-                                push_toast(
-                                    &ui_c,
-                                    &toasts_c,
-                                    r.error.unwrap_or_else(|| "Compaction failed".to_string()),
-                                    "error",
-                                )
-                                .await;
-                            }
-                            Err(e) => {
-                                push_toast(
-                                    &ui_c,
-                                    &toasts_c,
-                                    format!("Compact error: {e}"),
-                                    "error",
-                                )
-                                .await;
-                            }
-                        }
-                        return;
-                    }
-                    "/tree" => {
-                        if let Ok(resp) = worker.call(json!({ "type": "get_tree" })).await
-                            && resp.success
-                            && let Some(data) = resp.data
-                        {
-                            let leaf = data.get("leafId").and_then(|v| v.as_str()).unwrap_or("");
-                            let mut nodes = Vec::new();
-                            if let Some(arr) = data.get("tree").and_then(|v| v.as_array()) {
-                                flatten_tree_nodes(arr, 0, leaf, &mut nodes);
-                            }
-                            let ui_t = ui_c.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(u) = ui_t.upgrade() {
-                                    u.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(nodes))));
-                                    u.set_tree_modal_open(true);
-                                }
-                            });
-                        }
-                        return;
-                    }
-                    "/clone" => {
-                        if let Ok(r) = worker.call(json!({ "type": "clone" })).await
-                            && r.success
-                        {
-                            if let Ok(sess) = pool_c.fetch_sessions().await {
-                                let mut st = state_c.lock().await;
-                                st.sessions_list = sess.sessions;
-                                st.branches = sess.branches;
-                                drop(st);
-                                sync_sidebar(&ui_c, &state_c).await;
-                            }
-                            push_toast(&ui_c, &toasts_c, "Cloned session", "success").await;
-                        }
-                        return;
-                    }
-                    "/export" => {
-                        if let Ok(r) = worker.call(json!({ "type": "export_html" })).await
-                            && r.success
-                        {
-                            let path = r
-                                .data
-                                .as_ref()
-                                .and_then(|d| d.get("path"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("exported");
-                            push_toast(&ui_c, &toasts_c, format!("Exported to {path}"), "success")
-                                .await;
-                        }
-                        return;
-                    }
-                    "/reload" => {
-                        match worker
-                            .call_bridge::<Value>("reload", None, Duration::from_secs(20))
-                            .await
-                        {
-                            Ok(_) => {
-                                if let Ok(hs) = pool_c.handshake(&worker).await {
-                                    let mut st = state_c.lock().await;
-                                    if let Some(sv) = st.sessions.get_mut(&key) {
-                                        sv.last_models_signature =
-                                            compute_models_signature(&hs.models);
-                                        sv.available_models = hs.models;
-                                        sv.available_thinking_levels = hs.thinking_levels;
-                                        sv.commands = hs.commands;
-                                    }
-                                }
-                                sync_all(&ui_c, &state_c).await;
-                                push_toast(&ui_c, &toasts_c, "Pi runtime reloaded", "success")
-                                    .await;
-                            }
-                            Err(e) => {
-                                push_toast(
-                                    &ui_c,
-                                    &toasts_c,
-                                    format!("Reload failed: {e}"),
-                                    "error",
-                                )
-                                .await;
-                            }
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-                if let Some(new_name) = text.strip_prefix("/name ") {
-                    let trimmed = new_name.trim().to_string();
-                    if !trimmed.is_empty() {
-                        let _ = worker
-                            .call(json!({ "type": "set_session_name", "name": trimmed }))
-                            .await;
-                        if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
-                            sv.state.session_name = Some(trimmed);
-                        }
-                        sync_active_chat(&ui_c, &state_c, false).await;
-                        sync_footer(&ui_c, &state_c).await;
-                        push_toast(&ui_c, &toasts_c, "Session renamed", "success").await;
-                    }
-                    return;
-                }
-
                 // Handle !cmd / !!cmd bash shortcuts
                 if let Some(shell_cmd) = text.strip_prefix("!!") {
                     let cmd_str = shell_cmd.trim();
@@ -2372,15 +2431,7 @@ async fn handle_ui_command(
                     }
                 }
 
-                let mut payload = if behavior == "followUp" && is_streaming {
-                    json!({ "type": "follow_up", "message": text })
-                } else if (behavior == "steer" || is_streaming) && !text.starts_with('/') {
-                    json!({ "type": "steer", "message": text })
-                } else if is_streaming {
-                    json!({ "type": "prompt", "message": text, "streamingBehavior": "steer" })
-                } else {
-                    json!({ "type": "prompt", "message": text })
-                };
+                let mut payload = commands::prompt_payload(&text, &behavior, is_streaming);
 
                 if !attachments.is_empty() {
                     let imgs: Vec<Value> = attachments
@@ -2390,7 +2441,7 @@ async fn handle_ui_command(
                     payload["images"] = Value::Array(imgs);
                 }
 
-                let result = worker.call_timeout(payload, Duration::from_secs(30)).await;
+                let result = commands::send_prompt(&worker, payload, extension).await;
                 if !result.as_ref().is_ok_and(|r| r.success) {
                     let mut st = state_c.lock().await;
                     if let Some(sv) = st.sessions.get_mut(&key) {
@@ -2422,10 +2473,13 @@ async fn handle_ui_command(
                     Err(e) => {
                         push_toast(&ui_c, &toasts_c, format!("Send failed: {e}"), "error").await;
                     }
-                    Ok(_) => {
-                        // Keep routing stable during a run. agent_settled performs the re-key
-                        // once, after Pi has actually persisted the first response.
+                    Ok(_) if extension => {
+                        commands::refresh_extension(
+                            &pool_c, &state_c, &ui_c, &toasts_c, &worker, &key,
+                        )
+                        .await;
                     }
+                    Ok(_) => {}
                 }
             });
         }
@@ -2929,7 +2983,7 @@ async fn handle_ui_command(
                 sync_active_chat(ui, state, false).await;
             }
         }
-        UiCommand::CompactSession => {
+        UiCommand::CompactSession(instructions) => {
             let Some(key) = state.lock().await.active_session_key.clone() else {
                 return;
             };
@@ -2938,10 +2992,11 @@ async fn handle_ui_command(
                 let state_c = state.clone();
                 let toasts_c = toasts.clone();
                 tokio::spawn(async move {
-                    match w
-                        .call_timeout(json!({ "type": "compact" }), Duration::from_secs(120))
-                        .await
-                    {
+                    let mut payload = json!({"type":"compact"});
+                    if !instructions.is_empty() {
+                        payload["customInstructions"] = instructions.into();
+                    }
+                    match w.call_timeout(payload, Duration::from_secs(120)).await {
                         Ok(r) if r.success => {
                             push_toast(&ui_c, &toasts_c, "Context compacted", "success").await;
                             refresh_session_messages(&w, &state_c, &ui_c, &key).await;
@@ -2963,7 +3018,7 @@ async fn handle_ui_command(
                 });
             }
         }
-        UiCommand::ExportHtml => {
+        UiCommand::ExportHtml(path) => {
             let Some(key) = state.lock().await.active_session_key.clone() else {
                 return;
             };
@@ -2971,7 +3026,11 @@ async fn handle_ui_command(
                 let ui_c = ui.clone();
                 let toasts_c = toasts.clone();
                 tokio::spawn(async move {
-                    match w.call(json!({ "type": "export_html" })).await {
+                    let mut payload = json!({"type":"export_html"});
+                    if !path.is_empty() {
+                        payload["outputPath"] = path.into();
+                    }
+                    match w.call(payload).await {
                         Ok(r) if r.success => {
                             let path = r
                                 .data
@@ -2999,31 +3058,13 @@ async fn handle_ui_command(
                 });
             }
         }
-        UiCommand::OpenTreeModal => {
-            let Some(key) = state.lock().await.active_session_key.clone() else {
-                return;
-            };
-            if let Some(w) = pool.get_worker(&key).await {
-                let ui_c = ui.clone();
-                tokio::spawn(async move {
-                    if let Ok(resp) = w.call(json!({ "type": "get_tree" })).await
-                        && resp.success
-                        && let Some(data) = resp.data
-                    {
-                        let leaf = data.get("leafId").and_then(|v| v.as_str()).unwrap_or("");
-                        let mut nodes = Vec::new();
-                        if let Some(arr) = data.get("tree").and_then(|v| v.as_array()) {
-                            flatten_tree_nodes(arr, 0, leaf, &mut nodes);
-                        }
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(u) = ui_c.upgrade() {
-                                u.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(nodes))));
-                                u.set_tree_modal_open(true);
-                            }
-                        });
-                    }
-                });
-            }
+        UiCommand::OpenTreeModal
+        | UiCommand::OpenForkModal
+        | UiCommand::ReloadRuntime
+        | UiCommand::SetSessionName(_)
+        | UiCommand::TreeFork(_)
+        | UiCommand::TreeClone => {
+            commands::execute(cmd, ui, pool, state, toasts).await;
         }
         UiCommand::TreeNavigate(target_id) => {
             let _ = slint::invoke_from_event_loop({
@@ -3058,73 +3099,6 @@ async fn handle_ui_command(
                             push_toast(&ui_c, &toasts_c, format!("Navigate failed: {e}"), "error")
                                 .await;
                         }
-                    }
-                });
-            }
-        }
-        UiCommand::TreeFork(entry_id) => {
-            let _ = slint::invoke_from_event_loop({
-                let ui = ui.clone();
-                move || {
-                    if let Some(u) = ui.upgrade() {
-                        u.set_tree_modal_open(false);
-                    }
-                }
-            });
-            let Some(key) = state.lock().await.active_session_key.clone() else {
-                return;
-            };
-            if let Some(w) = pool.get_worker(&key).await {
-                let ui_c = ui.clone();
-                let state_c = state.clone();
-                let pool_c = pool.clone();
-                let toasts_c = toasts.clone();
-                tokio::spawn(async move {
-                    if let Ok(r) = w.call(json!({ "type": "fork", "entryId": entry_id })).await
-                        && r.success
-                    {
-                        refresh_session_messages(&w, &state_c, &ui_c, &key).await;
-                        if let Ok(sess) = pool_c.fetch_sessions().await {
-                            let mut st = state_c.lock().await;
-                            st.sessions_list = sess.sessions;
-                            st.branches = sess.branches;
-                            drop(st);
-                            sync_sidebar(&ui_c, &state_c).await;
-                        }
-                        push_toast(&ui_c, &toasts_c, "Forked session", "success").await;
-                    }
-                });
-            }
-        }
-        UiCommand::TreeClone => {
-            let _ = slint::invoke_from_event_loop({
-                let ui = ui.clone();
-                move || {
-                    if let Some(u) = ui.upgrade() {
-                        u.set_tree_modal_open(false);
-                    }
-                }
-            });
-            let Some(key) = state.lock().await.active_session_key.clone() else {
-                return;
-            };
-            if let Some(w) = pool.get_worker(&key).await {
-                let ui_c = ui.clone();
-                let state_c = state.clone();
-                let pool_c = pool.clone();
-                let toasts_c = toasts.clone();
-                tokio::spawn(async move {
-                    if let Ok(r) = w.call(json!({ "type": "clone" })).await
-                        && r.success
-                    {
-                        if let Ok(sess) = pool_c.fetch_sessions().await {
-                            let mut st = state_c.lock().await;
-                            st.sessions_list = sess.sessions;
-                            st.branches = sess.branches;
-                            drop(st);
-                            sync_sidebar(&ui_c, &state_c).await;
-                        }
-                        push_toast(&ui_c, &toasts_c, "Cloned session", "success").await;
                     }
                 });
             }
@@ -5111,8 +5085,117 @@ async fn refresh_session_messages(
     {
         if let Some(sv) = state.lock().await.sessions.get_mut(session_key) {
             sv.load_messages_from_rpc(&arr);
+            refresh_session_file_signature(sv);
         }
         sync_active_chat(ui, state, true).await;
+    }
+}
+
+async fn reload_session_from_external(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    session_key: String,
+    cwd: String,
+    session_path: String,
+) {
+    let is_active_now =
+        |st: &AppState| st.active_session_key.as_deref() == Some(session_key.as_str());
+    let active = {
+        let st = state.lock().await;
+        is_active_now(&st)
+    };
+
+    let mut worker = pool.get_worker(&session_key).await;
+    if let Some(candidate) = worker.take() {
+        match candidate
+            .call(json!({ "type": "switch_session", "sessionPath": session_path }))
+            .await
+        {
+            Ok(resp) if resp.success => worker = Some(candidate),
+            Ok(resp) => {
+                warn!(
+                    "External session reload rejected for {}: {:?}",
+                    session_key, resp.error
+                );
+                pool.remove_worker(&session_key).await;
+            }
+            Err(err) => {
+                warn!("External session reload failed for {}: {err}", session_key);
+                pool.remove_worker(&session_key).await;
+            }
+        }
+    }
+
+    let worker = if let Some(worker) = worker {
+        worker
+    } else if active {
+        match pool
+            .ensure_session_worker(
+                &session_key,
+                PathBuf::from(&cwd),
+                Some(PathBuf::from(&session_path)),
+            )
+            .await
+        {
+            Ok((worker, _)) => worker,
+            Err(err) => {
+                warn!(
+                    "Failed to reopen externally updated session {}: {err}",
+                    session_key
+                );
+                return;
+            }
+        }
+    } else {
+        if let Some(sv) = state.lock().await.sessions.get_mut(&session_key) {
+            sv.history_loaded = false;
+        }
+        return;
+    };
+
+    let hs = match pool.handshake(&worker).await {
+        Ok(hs) => hs,
+        Err(err) => {
+            warn!(
+                "Failed to fetch externally updated session {}: {err}",
+                session_key
+            );
+            return;
+        }
+    };
+
+    let active_updated = {
+        let mut st = state.lock().await;
+        let is_active = is_active_now(&st);
+        let Some(sv) = st.sessions.get_mut(&session_key) else {
+            return;
+        };
+        if sv.is_streaming || sv.is_compacting || sv.switching_session {
+            return;
+        }
+        let previous_limit = sv.visible_turn_limit;
+        sv.state = hs.state;
+        sv.stats = hs.stats;
+        sv.last_models_signature = compute_models_signature(&hs.models);
+        sv.available_models = hs.models;
+        sv.available_thinking_levels = hs.thinking_levels;
+        sv.commands = hs.commands;
+        sv.load_messages_from_rpc(&hs.messages);
+        sv.visible_turn_limit = previous_limit.max(pi_desktop::state::INITIAL_VISIBLE_TURNS);
+        sv.file_signature = session_file_signature(&session_path);
+        sv.pending_file_signature = None;
+        is_active
+    };
+
+    if active_updated {
+        sync_sidebar(ui, state).await;
+        sync_active_chat(ui, state, true).await;
+        sync_widgets(ui, state).await;
+        sync_footer(ui, state).await;
+        sync_dialog(ui, state).await;
+    } else {
+        sync_sidebar(ui, state).await;
     }
 }
 
@@ -9398,12 +9481,56 @@ async fn maybe_rekey_ephemeral(
         sv.session_key = real_path.clone();
         sv.session_path = Some(real_path.clone());
         sv.history_loaded = true;
+        sv.file_signature = session_file_signature(&real_path);
+        sv.pending_file_signature = None;
         st.sessions.insert(real_path.clone(), sv);
     }
     if st.active_session_key.as_deref() == Some(old_key) {
         st.active_session_key = Some(real_path.clone());
     }
     real_path
+}
+
+fn session_file_signature(path: &str) -> Option<(u64, u128)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((metadata.len(), modified))
+}
+
+fn session_file_path(sv: &SessionViewState) -> Option<String> {
+    sv.session_path
+        .clone()
+        .filter(|p| !p.is_empty())
+        .or_else(|| sv.state.session_file.clone().filter(|p| !p.is_empty()))
+}
+
+fn refresh_session_file_signature(sv: &mut SessionViewState) {
+    sv.file_signature = session_file_path(sv)
+        .as_deref()
+        .and_then(session_file_signature);
+    sv.pending_file_signature = None;
+}
+
+fn sessions_list_changed(old: &[BridgeSessionSummary], new: &[BridgeSessionSummary]) -> bool {
+    old.len() != new.len()
+        || old.iter().zip(new.iter()).any(|(a, b)| {
+            a.id != b.id
+                || a.path != b.path
+                || a.cwd != b.cwd
+                || a.name != b.name
+                || a.parent_session_path != b.parent_session_path
+                || a.modified_ms != b.modified_ms
+                || a.last_prompt_ms != b.last_prompt_ms
+                || a.last_response_ms != b.last_response_ms
+                || a.message_count != b.message_count
+                || a.first_message != b.first_message
+                || a.git_branch != b.git_branch
+        })
 }
 
 async fn sync_chat_load_state(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {

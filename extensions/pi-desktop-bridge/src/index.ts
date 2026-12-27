@@ -37,6 +37,12 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
     delayedModelSyncTimer.unref?.();
   });
 
+  pi.on("session_shutdown", () => {
+    // Fork, clone and reload invalidate the old context, including its getters.
+    clearTimeout(delayedModelSyncTimer);
+    delayedModelSyncTimer = undefined;
+  });
+
   pi.on("model_select", async (_event, ctx) => {
     telemetry.onModelSelect();
     telemetry.emit(pi, ctx, true);
@@ -208,12 +214,13 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
     handler: async (args, ctx) => {
       const { reqId } = parseBridgeArgs(args);
       if (ctx.mode !== "rpc") return;
+      // Keep only the RPC reply channel. The new session_start emits telemetry.
+      const reply = { hasUI: ctx.hasUI, ui: ctx.ui };
       try {
         await ctx.reload();
-        sendResponse(ctx, reqId, { reloaded: true });
-        telemetry.emit(pi, ctx, true);
+        sendResponse(reply, reqId, { reloaded: true });
       } catch (err) {
-        sendError(ctx, reqId, err);
+        sendError(reply, reqId, err);
       }
     },
   });
