@@ -514,6 +514,9 @@ export component SectionCard inherits Rectangle {
                 font-size: Theme.text-base;
                 font-weight: 600;
                 color: Theme.text-primary;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
             }
             if subtitle != "" : Text {
                 text: root.subtitle;
