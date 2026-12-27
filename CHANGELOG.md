@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 新增仅 GitHub Release 触发的自动化打包发布流程：Linux 使用 nFPM 生成 deb / rpm / Arch pkg.tar.zst，Windows 使用 Inno Setup 6 生成安装包，macOS 使用 lipo 与 hdiutil 生成 Universal DMG；打包脚本从 Cargo.toml 读取版本号
+- 新增带背景的应用图标与系统托盘图标，并统一使用 `pi-coding-agent-desktop` 作为发行包名与可执行文件名
 - 接入系统通知：任务完成、失败或会话中断时发送桌面通知
 - 新增系统托盘图标与后台运行：关闭主窗口后隐藏到托盘，会话继续在后台执行，可通过托盘显示窗口、新建对话或退出
 - 侧栏项目/会话与会话消息支持右键菜单，可新建对话、打开项目设置、置顶、归档、删除项目、重命名/删除会话及复制消息、分叉导航

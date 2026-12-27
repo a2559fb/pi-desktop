@@ -1,0 +1,103 @@
+name: pi-coding-agent-desktop
+arch: amd64
+platform: linux
+version: "@@VERSION@@"
+release: "1"
+section: editors
+priority: optional
+maintainer: "a2559fb <a2559fb@users.noreply.github.com>"
+description: |
+  Native desktop frontend for the Pi coding agent.
+  Pi Coding Agent Desktop is a native Rust and Slint desktop frontend that
+  communicates with the real pi --mode rpc subprocess and keeps full
+  compatibility with the Pi extension ecosystem.
+vendor: a2559fb
+homepage: https://github.com/a2559fb/pi-desktop
+license: Unspecified
+contents:
+  - src: "@@BINARY@@"
+    dst: /usr/bin/pi-coding-agent-desktop
+    file_info:
+      mode: 0755
+  - src: "@@ROOT_DIR@@/packaging/linux/pi-coding-agent-desktop.desktop"
+    dst: /usr/share/applications/pi-coding-agent-desktop.desktop
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app-icon.svg"
+    dst: /usr/share/icons/hicolor/scalable/apps/pi-coding-agent-desktop.svg
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-16.png"
+    dst: /usr/share/icons/hicolor/16x16/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-24.png"
+    dst: /usr/share/icons/hicolor/24x24/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-32.png"
+    dst: /usr/share/icons/hicolor/32x32/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-48.png"
+    dst: /usr/share/icons/hicolor/48x48/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-64.png"
+    dst: /usr/share/icons/hicolor/64x64/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-128.png"
+    dst: /usr/share/icons/hicolor/128x128/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-256.png"
+    dst: /usr/share/icons/hicolor/256x256/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-512.png"
+    dst: /usr/share/icons/hicolor/512x512/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/assets/icons/app/pi-coding-agent-desktop-1024.png"
+    dst: /usr/share/icons/hicolor/1024x1024/apps/pi-coding-agent-desktop.png
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/extensions/pi-desktop-bridge/package.json"
+    dst: /usr/share/pi-coding-agent-desktop/extensions/pi-desktop-bridge/package.json
+    file_info:
+      mode: 0644
+  - src: "@@ROOT_DIR@@/extensions/pi-desktop-bridge/src"
+    dst: /usr/share/pi-coding-agent-desktop/extensions/pi-desktop-bridge/src
+  - src: "@@ROOT_DIR@@/README.md"
+    dst: /usr/share/doc/pi-coding-agent-desktop/README.md
+    file_info:
+      mode: 0644
+depends:
+  - fontconfig
+  - freetype
+overrides:
+  deb:
+    depends:
+      - libc6
+      - libfontconfig1
+      - libfreetype6
+      - libstdc++6
+      - libgcc-s1
+      - zlib1g
+      - libbz2-1.0
+  rpm:
+    depends:
+      - fontconfig
+      - freetype
+      - zlib
+      - libstdc++
+      - libgcc
+  archlinux:
+    depends:
+      - fontconfig
+      - freetype2
+      - glibc
+      - gcc-libs
+      - zlib
+      - bzip2

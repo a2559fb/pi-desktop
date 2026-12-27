@@ -14,13 +14,19 @@ cargo build
 cargo build --release
 
 # 启动桌面端
-./target/release/pi-desktop
+./target/release/pi-coding-agent-desktop
 
 # 离屏导出 UI 预览帧（PPM）
-./target/release/pi-desktop --render-preview /tmp/pi-desktop-preview
+./target/release/pi-coding-agent-desktop --render-preview /tmp/pi-desktop-preview
 ```
 
 离线环境若已缓存预编译 Skia 压缩包，可通过 `SKIA_BINARIES_URL="file://<缓存包绝对路径>"` 执行 `cargo build --release --offline`。
+
+## 打包与发布
+
+发布 GitHub Release 时，[release.yml](.github/workflows/release.yml) 会自动构建并上传 Linux（deb / rpm / Arch `pkg.tar.zst`）、Windows（Inno Setup 6 安装包）与 macOS（Universal DMG）产物。包名统一使用 `pi-coding-agent-desktop`，详见 [打包与发布文档](docs/packaging.md)。
+
+应用图标源文件为 [assets/icons/app-icon.svg](assets/icons/app-icon.svg)，可通过 `packaging/icons/build-icons.sh` 重新生成各尺寸 PNG、ICO 与 ICNS。
 
 ## 测试
 
@@ -45,7 +51,7 @@ cargo test --offline
 
 1. 基础对话与多会话工作流
 2. 设置体系、动态模型目录与扩展生态完善
-3. 跨平台打包与分发
+3. 跨平台打包与分发（GitHub Release 自动构建）
 
 ## 鸣谢
 

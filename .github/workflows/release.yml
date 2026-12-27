@@ -1,0 +1,153 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  linux:
+    name: Linux packages (deb / rpm / Arch)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev pkg-config \
+            libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libgl1-mesa-dev \
+            desktop-file-utils
+      - name: Install nFPM
+        run: |
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz" | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Build deb, rpm and Arch packages
+        shell: bash
+        run: |
+          bash packaging/linux/package.sh target/release/pi-coding-agent-desktop dist
+          desktop-file-validate packaging/linux/pi-coding-agent-desktop.desktop
+          ls -lh dist
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/pi-coding-agent-desktop-*.deb
+            dist/pi-coding-agent-desktop-*.rpm
+            dist/pi-coding-agent-desktop-*.pkg.tar.zst
+          if-no-files-found: error
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Ensure Inno Setup 6 is available
+        run: |
+          $candidates = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source,
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          if (-not ($candidates | Where-Object { $_ -and (Test-Path $_) })) {
+            choco install innosetup --no-progress -y
+          }
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Build Windows installer
+        run: |
+          ./packaging/windows/package.ps1 -Binary "target\release\pi-coding-agent-desktop.exe" -OutDir "dist"
+          Get-ChildItem dist
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/pi-coding-agent-desktop-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal DMG
+    runs-on: macos-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install Rust toolchain with macOS targets
+        uses: dtolnay/rust-toolchain@stable
+      - name: Add cross-compilation targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build release binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Build macOS universal DMG
+        shell: bash
+        run: |
+          bash packaging/macos/package.sh \
+            target/aarch64-apple-darwin/release/pi-coding-agent-desktop \
+            target/x86_64-apple-darwin/release/pi-coding-agent-desktop \
+            dist
+          ls -lh dist
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/pi-coding-agent-desktop-*-macos-universal.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find artifacts -type f -exec cp {} release-assets/ \;
+          (
+            cd release-assets
+            sha256sum * > SHA256SUMS
+            gh release upload "${RELEASE_TAG}" * --clobber
+          )
+          ls -lh release-assets

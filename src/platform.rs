@@ -43,14 +43,28 @@ pub fn resolve_bridge_extension() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let c1 = dir.join(&rel);
-        if c1.exists() {
-            return Some(c1);
+        let mut candidates = vec![dir.join(&rel)];
+        // Installed Linux layout: /usr/bin/<exe> + /usr/share/<app>/extensions/...
+        if let Some(prefix) = dir.parent() {
+            candidates.push(
+                prefix
+                    .join("share")
+                    .join("pi-coding-agent-desktop")
+                    .join(&rel),
+            );
         }
+        // macOS app bundle layout: Contents/MacOS/<exe> + Contents/Resources/extensions/...
+        candidates.push(
+            dir.parent()
+                .map(|contents| contents.join("Resources").join(&rel))
+                .unwrap_or_else(|| dir.join("Resources").join(&rel)),
+        );
         if let Some(p2) = dir.parent().and_then(|p| p.parent()) {
-            let c2 = p2.join(&rel);
-            if c2.exists() {
-                return Some(c2);
+            candidates.push(p2.join(&rel));
+        }
+        for candidate in candidates {
+            if candidate.exists() {
+                return Some(candidate);
             }
         }
     }

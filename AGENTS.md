@@ -12,6 +12,7 @@
 | [frontend.md](docs/frontend.md) | Skia 渲染后端、字体补丁、无边框窗口、对话排版、渐进加载与浮层规范 |
 | [errors.md](docs/errors.md) | 错误分层与传播、非阻塞提示、异步失效保护、日志与敏感信息安全边界 |
 | [documentation.md](docs/documentation.md) | 仓库文档分类、边界、格式约定与维护检查清单 |
+| [packaging.md](docs/packaging.md) | 发布触发条件、跨平台安装包、应用图标与包名约定 |
 | [patches/README.md](patches/README.md) | `i-slint-core` 最小本地补丁说明 |
 
 ## 模块分工

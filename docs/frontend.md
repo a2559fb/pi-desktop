@@ -11,7 +11,7 @@
 - 离屏预览通过 `--render-preview <输出目录>` 使用 `MinimalSoftwareWindow` 渲染主要页面、弹出层、模态弹窗、Tooltip、对齐检查与长单行折行回归帧，产物写入临时目录（建议 `/tmp/pi-desktop-preview/`）。
 - 离线构建 Release 时，若 `skia-bindings` 缺少目标目录缓存，可通过 `SKIA_BINARIES_URL="file://<预编译包路径>"` 复用本地已缓存压缩包。
 
-界面使用 Slint `@tr` 与[简体中文翻译目录](../translations/zh_CN/LC_MESSAGES/pi-desktop.po)，由 [build.rs](../build.rs) 打包。配置选项只翻译显示标签，不改变保存值、命令名或扩展返回内容。
+界面使用 Slint `@tr` 与[简体中文翻译目录](../translations/zh_CN/LC_MESSAGES/pi-coding-agent-desktop.po)，由 [build.rs](../build.rs) 打包。配置选项只翻译显示标签，不改变保存值、命令名或扩展返回内容。
 
 ## 2. 字体与本地补丁协作
 

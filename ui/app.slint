@@ -41,7 +41,7 @@ import { TooltipOverlay } from "components/common.slint";
 
 export component MainWindow inherits Window {
     title: window-title;
-    icon: @image-url("../assets/icons/pi-window-icon.svg");
+    icon: @image-url("../assets/icons/app-icon.svg");
     no-frame: true;
     resize-border-width: 6px;
     min-width: 920px;
@@ -1013,9 +1013,9 @@ export component MainWindow inherits Window {
 }
 
 export component AppTray inherits SystemTrayIcon {
-    icon: @image-url("../assets/icons/pi-logo.svg");
-    tooltip: "Pi Desktop";
-    title: "Pi Desktop";
+    icon: @image-url("../assets/icons/app-icon.svg");
+    tooltip: "Pi Coding Agent Desktop";
+    title: "Pi Coding Agent Desktop";
 
     callback show-window;
     callback new-conversation;
