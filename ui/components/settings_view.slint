@@ -1,4 +1,3 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Interaction } from "../theme.slint";
 import {
     CatalogModelItem,
@@ -8,7 +7,7 @@ import {
     StatusChipItem,
     StringEntryItem,
 } from "../types.slint";
-import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, StatusDot, TagBadge, ToggleSwitch } from "common.slint";
+import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
 export component SettingsView inherits Rectangle {
     in-out property <int> tab: 0; // 0=General, 1=Tools&Context, 2=Extensions, 3=Providers & Models, 4=Composer Bar
@@ -152,8 +151,6 @@ export component SettingsView inherits Rectangle {
 
         scroll := ScrollView {
             vertical-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            vertical-scrollbar-policy: always-off;
 
             VerticalLayout {
                 width: scroll.visible-width;
@@ -517,8 +514,6 @@ export component SettingsView inherits Rectangle {
                                 y: 0;
                                 width: parent.width;
                                 height: parent.height;
-                                horizontal-scrollbar-policy: always-off;
-                                vertical-scrollbar-policy: always-off;
 
                                 VerticalLayout {
                                     padding: 6px;

@@ -1,7 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Interaction } from "../theme.slint";
 import { ProjectFolderItem, SettingToggleItem, StringEntryItem } from "../types.slint";
-import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, TagBadge, ToggleSwitch } from "common.slint";
+import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
 export component ProjectSettingsView inherits Rectangle {
     in property <string> project-name: "";
@@ -58,8 +57,6 @@ export component ProjectSettingsView inherits Rectangle {
         y: 0;
         width: parent.width;
         height: parent.height;
-        horizontal-scrollbar-policy: always-off;
-        vertical-scrollbar-policy: always-off;
 
         VerticalLayout {
             width: scroll.visible-width;

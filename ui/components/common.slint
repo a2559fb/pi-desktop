@@ -1,5 +1,125 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView as SlintScrollView } from "std-widgets.slint";
 import { Theme, TooltipHub, Interaction } from "../theme.slint";
+
+export component ScrollView inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> mouse-drag-pan-enabled: false;
+
+    out property <length> visible-width <=> inner.visible-width;
+    out property <length> visible-height <=> inner.visible-height;
+    in-out property <length> content-width <=> inner.content-width;
+    in-out property <length> content-height <=> inner.content-height;
+    in-out property <length> content-x <=> inner.content-x;
+    in-out property <length> content-y <=> inner.content-y;
+
+    callback scrolled;
+
+    min-height: 50px;
+    min-width: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-height: 100%;
+    preferred-width: 100%;
+
+    private property <bool> hover-near: false;
+    private property <bool> dragging: false;
+    private property <length> drag-start-y: 0px;
+    private property <length> drag-start-content-y: 0px;
+    private property <length> max-scroll-y: Math.max(0px, root.content-height - root.visible-height);
+    private property <float> scroll-ratio: root.max-scroll-y > 0px ? Math.max(0.0, Math.min(1.0, -root.content-y / root.max-scroll-y)) : 0.0;
+    private property <length> thumb-height: root.max-scroll-y > 0px
+        ? Math.max(16px, Math.min(Math.max(1px, root.height - 8px), root.height * root.visible-height / Math.max(1px, root.content-height)))
+        : 0px;
+    private property <length> thumb-travel: Math.max(0px, root.height - 8px - root.thumb-height);
+    private property <length> thumb-y: 4px + root.thumb-travel * root.scroll-ratio;
+
+    changed max-scroll-y => {
+        if (root.max-scroll-y <= 0px) {
+            root.hover-near = false;
+            root.dragging = false;
+        }
+    }
+
+    inner := SlintScrollView {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        mouse-drag-pan-enabled: root.mouse-drag-pan-enabled;
+        scrolled => { root.scrolled(); }
+        @children
+    }
+
+    if root.max-scroll-y > 0px && root.enabled : Rectangle {
+        x: parent.width - 8px;
+        y: 0px;
+        width: 8px;
+        height: parent.height;
+        background: transparent;
+
+        zone := TouchArea {
+            changed pressed => {
+                if (!self.pressed) {
+                    root.dragging = false;
+                }
+            }
+            changed has-hover => {
+                root.hover-near = self.has-hover;
+            }
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                    if (self.mouse-y >= root.thumb-y && self.mouse-y <= root.thumb-y + root.thumb-height) {
+                        root.dragging = true;
+                        root.drag-start-y = self.mouse-y;
+                        root.drag-start-content-y = root.content-y;
+                    }
+                }
+            }
+            moved => {
+                if (root.dragging && root.max-scroll-y > 0px) {
+                    let travel = Math.max(1px, root.thumb-travel);
+                    let delta = (self.mouse-y - root.drag-start-y) * (root.max-scroll-y / travel);
+                    let next = Math.max(-root.max-scroll-y, Math.min(0px, root.drag-start-content-y - delta));
+                    if (next != root.content-y) {
+                        root.content-y = next;
+                        root.scrolled();
+                    }
+                }
+            }
+            scroll-event(event) => {
+                if (event.delta-y != 0 && root.max-scroll-y > 0px) {
+                    let next = Math.max(-root.max-scroll-y, Math.min(0px, root.content-y + event.delta-y));
+                    if (next != root.content-y) {
+                        root.content-y = next;
+                        root.scrolled();
+                        return accept;
+                    }
+                }
+                reject
+            }
+        }
+    }
+
+    if root.max-scroll-y > 0px && root.enabled : Rectangle {
+        x: parent.width - 7px;
+        y: 4px;
+        width: 4px;
+        height: Math.max(0px, root.height - 8px);
+        border-radius: 2px;
+        background: Theme.bg-surface-hover;
+        opacity: (root.hover-near || root.dragging) ? 1.0 : 0.0;
+        animate opacity { duration: 120ms; easing: ease-out; }
+
+        Rectangle {
+            y: root.thumb-y - 4px;
+            width: parent.width;
+            height: root.thumb-height;
+            border-radius: 2px;
+            background: Theme.text-muted;
+        }
+    }
+}
 
 export component StatusDot inherits Rectangle {
     in property <color> dot-color: Theme.text-muted;
@@ -610,8 +730,6 @@ export component FlatSelect inherits Rectangle {
                 y: 1px;
                 width: parent.width - 2px;
                 height: parent.height - 2px;
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: always-off;
 
                 VerticalLayout {
                     padding: 4px;
@@ -688,8 +806,6 @@ export component FlatTextArea inherits Rectangle {
         y: 1px;
         width: parent.width - 2px;
         height: parent.height - 2px;
-        horizontal-scrollbar-policy: always-off;
-        vertical-scrollbar-policy: always-off;
 
         VerticalLayout {
             padding: 12px;

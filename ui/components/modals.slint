@@ -1,7 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Interaction } from "../theme.slint";
 import { CommandDialogItem, EffortMapRow, ExtensionDialogState, ToastItem, TreeNodeItem } from "../types.slint";
-import { ActionButton, FlatInput, FlatSelect, FlatTextArea, IconButton, TagBadge, ToggleSwitch } from "common.slint";
+import { ActionButton, FlatInput, FlatSelect, FlatTextArea, IconButton, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
 export component ExtensionDialogModal inherits Rectangle {
     in-out property <ExtensionDialogState> dialog;
@@ -52,8 +51,6 @@ export component ExtensionDialogModal inherits Rectangle {
 
             if dialog.method == "select" : ScrollView {
                 height: Math.min(280px, dialog.options.length * 44px);
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: always-off;
                 VerticalLayout {
                     spacing: 4px;
                     for opt in dialog.options : Rectangle {
@@ -153,8 +150,6 @@ export component SessionTreeModal inherits Rectangle {
 
             ScrollView {
                 vertical-stretch: 1;
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: always-off;
                 VerticalLayout {
                     spacing: 3px;
                     for n in root.nodes : Rectangle {
@@ -310,8 +305,6 @@ export component CommandDialogModal inherits Rectangle {
                 spacing: 10px;
                 ScrollView {
                     height: Math.min(340px, Math.max(44px, root.items.length * 53px + 6px));
-                    horizontal-scrollbar-policy: always-off;
-                    vertical-scrollbar-policy: as-needed;
                     content-width: self.visible-width;
                     content-height: Math.max(self.visible-height, root.items.length * 53px + 6px);
                     VerticalLayout {
@@ -527,8 +520,6 @@ export component ModelConfigModal inherits Rectangle {
             // Scrollable Body
             body-scroll := ScrollView {
                 vertical-stretch: 1;
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: always-off;
 
                 VerticalLayout {
                     width: body-scroll.visible-width;

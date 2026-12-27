@@ -1,4 +1,3 @@
-import { ScrollView } from "std-widgets.slint";
 import { EditorChange } from "../types.slint";
 import { Theme, TooltipHub, Interaction } from "../theme.slint";
 import {
@@ -7,7 +6,7 @@ import {
     StatusChipItem,
     WidgetCardItem,
 } from "../types.slint";
-import { ActionButton, IconButton, RingProgress, TagBadge } from "common.slint";
+import { ActionButton, IconButton, RingProgress, TagBadge, ScrollView } from "common.slint";
 
 export component Composer inherits Rectangle {
     // Controlled by MainWindow (root.composer-text); never assigned internally so
@@ -206,8 +205,6 @@ export component Composer inherits Rectangle {
                         y: 0;
                         width: parent.width;
                         height: parent.height;
-                        horizontal-scrollbar-policy: always-off;
-                        vertical-scrollbar-policy: always-off;
                         content-width: self.visible-width;
                         content-height: max(self.visible-height, cmd-text.preferred-height);
                         content-y <=> root.command-output-scroll-y;
@@ -218,21 +215,6 @@ export component Composer inherits Rectangle {
                             font-size: 12px;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
-                        }
-                    }
-                    if cmd-scroll.content-height > cmd-scroll.visible-height : Rectangle {
-                        x: parent.width - 8px;
-                        y: 3px;
-                        width: 3px;
-                        height: parent.height - 6px;
-                        border-radius: 1.5px;
-                        background: Theme.bg-surface-hover;
-                        Rectangle {
-                            width: 3px;
-                            border-radius: 1.5px;
-                            background: Theme.border-strong;
-                            height: Math.max(18px, parent.height * cmd-scroll.visible-height / cmd-scroll.content-height);
-                            y: (parent.height - self.height) * Math.max(0.0, Math.min(1.0, -root.command-output-scroll-y / Math.max(1px, cmd-scroll.content-height - cmd-scroll.visible-height)));
                         }
                     }
                 }
@@ -280,8 +262,6 @@ export component Composer inherits Rectangle {
                 cmd-scroll-list := ScrollView {
                     width: parent.width;
                     height: root.command-list-view-height;
-                    horizontal-scrollbar-policy: always-off;
-                    vertical-scrollbar-policy: always-off;
                     mouse-drag-pan-enabled: true;
                     content-width: self.visible-width;
                     content-height: Math.max(self.visible-height, root.command-suggestions.length * 33px + 10px);
@@ -350,21 +330,6 @@ export component Composer inherits Rectangle {
                 }
             }
 
-            if root.command-list-content-height > root.command-list-view-height : Rectangle {
-                x: parent.width - 9px;
-                y: 33px;
-                width: 4px;
-                height: root.command-list-view-height - 10px;
-                border-radius: 2px;
-                background: Theme.bg-surface-hover;
-                Rectangle {
-                    width: 4px;
-                    border-radius: 2px;
-                    background: Theme.border-strong;
-                    height: Math.max(18px, parent.height * root.command-list-view-height / root.command-list-content-height);
-                    y: (parent.height - self.height) * Math.max(0.0, Math.min(1.0, -root.command-scroll-y / Math.max(1px, root.command-list-content-height - root.command-list-view-height)));
-                }
-            }
         }
 
         // Antigravity Soft-Gray Outer Tray wrapping Top Info Strip + Inner Input Card (Image 4)
@@ -570,8 +535,6 @@ export component Composer inherits Rectangle {
                                 x: 2px; y: 2px;
                                 width: parent.width - 4px;
                                 height: parent.height - 4px;
-                                horizontal-scrollbar-policy: always-off;
-                                vertical-scrollbar-policy: always-off;
                                 content-width: self.visible-width;
                                 content-height: max(self.visible-height, editor.preferred-height);
                                 editor := TextInput {

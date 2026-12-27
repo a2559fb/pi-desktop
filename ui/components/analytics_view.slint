@@ -1,7 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Interaction } from "../theme.slint";
 import { BreakdownRowItem, DailyMetricBar, StatusKvItem } from "../types.slint";
-import { ActionButton, SectionCard, SimpleProgressBar, TagBadge } from "common.slint";
+import { ActionButton, SectionCard, SimpleProgressBar, TagBadge, ScrollView } from "common.slint";
 
 component KpiCard inherits Rectangle {
     in property <string> label;
@@ -76,8 +75,6 @@ export component AnalyticsView inherits Rectangle {
         y: 0;
         width: parent.width;
         height: parent.height;
-        horizontal-scrollbar-policy: always-off;
-        vertical-scrollbar-policy: always-off;
 
         VerticalLayout {
             width: scroll.visible-width;

@@ -1,7 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, TooltipHub, Interaction } from "../theme.slint";
 import { ProjectGroupItem, SessionListItem } from "../types.slint";
-import { FlatInput, IconButton, NavRowButton, StatusDot } from "common.slint";
+import { FlatInput, IconButton, NavRowButton, StatusDot, ScrollView } from "common.slint";
 
 component SessionRow inherits Rectangle {
     in property <SessionListItem> sess;
@@ -236,8 +235,6 @@ export component Sidebar inherits Rectangle {
         // Projects & Standalone Conversations Tree
         if !collapsed : ScrollView {
             vertical-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            vertical-scrollbar-policy: always-off;
 
             VerticalLayout {
                 spacing: 8px;

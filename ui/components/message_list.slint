@@ -1,4 +1,3 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Interaction } from "../theme.slint";
 import {
     ChatTurnItem,
@@ -8,7 +7,7 @@ import {
     TurnSegmentItem,
     WorkEntryItem,
 } from "../types.slint";
-import { ActionButton, IconButton, StatusDot, TagBadge } from "common.slint";
+import { ActionButton, IconButton, StatusDot, TagBadge, ScrollView } from "common.slint";
 
 component CodeCard inherits Rectangle {
     in property <string> lang;
@@ -553,8 +552,6 @@ component WorkSegmentView inherits VerticalLayout {
             height: parent.height;
             content-width: live-scroll.visible-width;
             content-height: Math.max(live-scroll.visible-height, live-col.preferred-height);
-            horizontal-scrollbar-policy: always-off;
-            vertical-scrollbar-policy: always-off;
             changed content-height => {
                 live-scroll.content-y = live-scroll.content-height > live-scroll.visible-height
                     ? -(live-scroll.content-height - live-scroll.visible-height)
@@ -913,8 +910,6 @@ export component MessageList inherits Rectangle {
         height: parent.height;
         content-width: scroll.visible-width;
         content-height: Math.max(scroll.visible-height, msg-col.preferred-height);
-        horizontal-scrollbar-policy: always-off;
-        vertical-scrollbar-policy: always-off;
 
         scrolled => {
             root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 8px;
