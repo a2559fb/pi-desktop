@@ -424,7 +424,16 @@ test("live Orchestrator projects each physical identity into provider requests",
       const system = JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
       assert.ok(system.includes("fixture/"+r.model+". Current mode: "+["plan","execute","review"][i]),system);
       assert.ok(system.includes("Thinking effort: "+["low","high","low"][i]),system);
-      assert.ok(r.tools.some(t=>t.function.name==="switch_mode"));
+      const modeTool = r.tools.find(t=>t.function.name==="switch_mode").function;
+      assert.match(modeTool.description, /not to delegate unfinished investigation or design/);
+      assert.deepEqual(Object.keys(modeTool.parameters.properties), ["mode"]);
+      if (i === 0) {
+        assert.match(system, /stay in plan and continue the work/);
+        assert.match(system, /without rediscovering the design/);
+      } else if (i === 1) {
+        assert.match(system, /return to plan rather than guessing or redesigning here/);
+        assert.doesNotMatch(system, /Planning owns the investigation/);
+      }
     }
     assert.match(JSON.stringify(requests[1].messages), /execute mode active/);
     assert.equal((await client.callRpc({type:"get_state"})).data.model.provider,"pi-harness");

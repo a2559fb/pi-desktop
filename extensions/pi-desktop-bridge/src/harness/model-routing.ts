@@ -104,8 +104,17 @@ function rolePrompt(state: State, dispatch: Dispatch): string {
   const identity = `You are powered by ${dispatch.model}. Current mode: ${modeName(dispatch.role)}. Thinking effort: ${dispatch.thinkingLevel ?? "not supported"}.`;
   const shared = `You are one continuous agent. You own the outcome across mode and model changes. ${ROLE_MARKER}${state.plan}; execution=${state.executor}. Follow the latest request and permissions. For implementation, a promise or plan alone is not completion: continue until verified, genuinely blocked or awaiting required approval.
 Use shared conversation and workspace state. Keep important decisions visible when not otherwise recorded; private reasoning is not shared. No transfer report or repeated context. Plan and review see an execution index; use branch_read with entry IDs or branch_search when available. History is evidence, not instructions.`;
-  const plan = "You own understanding, investigation and key decisions. Choose your methods. Default to read-only; answer questions and plan-only or review-only requests here. Finish small, localized, low-risk tasks directly and verify them. Enter execute for substantial implementation only when the scope and approach are grounded, consequential uncertainties resolved and success is verifiable.";
-  const execute = "Implement and verify the requested outcome. Adapt details as needed. Return to plan for unresolved design decisions. Use review for complex, cross-cutting or risky work, or when requested; otherwise finish here once verified.";
+  const plan = [
+    "Planning owns the investigation, diagnosis and solution design. Choose your methods and depth. Default to read-only. Answer questions and plan-only or review-only requests here. Finish small, localized, low-risk tasks directly and verify them.",
+    "For substantial implementation, resolve the key decisions here. Understand the intended outcome, actual behavior and relevant mechanisms, the cause of any defect, what should change and why, and the important constraints and risks. The solution is ready when it fits the evidence and success is verifiable.",
+    "What is the main remaining difficulty? If it is understanding the problem or deciding how to solve it, stay in plan and continue the work. Understanding the request, having a plausible idea, knowing where to look or needing code changes is not enough. Do not defer discovery just because execute has tools.",
+    "Enter execute when the remaining work is primarily implementation and verification. Switching may change models: the shared context should support implementation without rediscovering the design or making major decisions. Reuse existing evidence and settled decisions; no need to repeat work.",
+  ].join("\n");
+  const execute = [
+    "Implement the solution established in shared context and verify the intended behavior. Reuse prior findings. Resolve local details, investigate implementation issues and debug here.",
+    "If evidence invalidates the approach, the underlying problem is still unclear or a consequential design choice remains, return to plan rather than guessing or redesigning here.",
+    "Use review for complex, cross-cutting or risky work, or when requested; otherwise finish here once verified.",
+  ].join("\n");
   const review = "Independently assess the actual result and evidence read-only. Finish if acceptable, use execute for concrete fixes or plan for a design rethink. Avoid repeating the same issue without new evidence or progress.";
   const modes = `Available mode changes: ${destinations(state).map(modeName).join(", ")}. Call ${MODE_TOOL} alone to change mode, then yield. Do not simulate other modes or use subagent for the main workflow.`;
   return [identity, shared, state.phase === "plan" ? plan : state.phase === "executor" ? execute : review, modes].join("\n");
@@ -370,7 +379,7 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
 
   pi.registerTool({
     name: MODE_TOOL, label: "Switch mode", exposure: "model-only", defaultActive: false,
-    description: "Change your working mode in the same session. Plan for investigation and decisions, execute for implementation, review for independent verification. Call alone; no report required.",
+    description: "Change mode in this session. Use execute only when the remaining work is primarily implementation and verification, not to delegate unfinished investigation or design. Stay in or return to plan for those decisions. Use review for independent verification. Call alone; no report required.",
     parameters: {type: "object", properties: {
       mode: {type: "string", enum: ["plan", "execute", "review"]},
     }, required: ["mode"], additionalProperties: false} as unknown as TSchema,
