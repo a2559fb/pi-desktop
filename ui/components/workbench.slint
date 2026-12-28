@@ -277,16 +277,21 @@ export component Workbench inherits Rectangle {
                             padding-left: 6px; padding-right: 6px; spacing: 4px;
                             VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.collapse-timeline ? @image-url("../../assets/icons/chevron-right.svg") : @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; image-fit: contain; } }
                             Text { text: @tr("Timeline"); color: Theme.text-secondary; font-size: Theme.text-sm; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                            if root.git-branch != "" : Rectangle {
-                                height: 18px; border-radius: 6px; background: Theme.accent-soft; max-width: 120px; clip: true; horizontal-stretch: 0;
-                                HorizontalLayout {
-                                    padding-left: 5px; padding-right: 5px; spacing: 3px; alignment: center;
-                                    VerticalLayout { alignment: center; Image { width: 9px; height: 9px; source: @image-url("../../assets/icons/git-branch.svg"); colorize: Theme.text-secondary; image-fit: contain; } }
-                                    Text { text: root.git-branch; color: Theme.text-primary; font-size: 10px; vertical-alignment: center; overflow: elide; }
+                            if root.git-branch != "" : VerticalLayout {
+                                alignment: center; max-width: 120px; horizontal-stretch: 0;
+                                Rectangle {
+                                    height: 18px; border-radius: 6px; background: Theme.accent-soft; clip: true;
+                                    HorizontalLayout {
+                                        padding-left: 5px; padding-right: 5px; spacing: 3px; alignment: center;
+                                        VerticalLayout { alignment: center; Image { width: 9px; height: 9px; source: @image-url("../../assets/icons/git-branch.svg"); colorize: Theme.text-secondary; image-fit: contain; } }
+                                        Text { text: root.git-branch; color: Theme.text-primary; font-size: 10px; vertical-alignment: center; overflow: elide; }
+                                    }
                                 }
                             }
                         }
                     }
+                    // Keep the pane stretchable even when the changes list is short and the timeline is closed.
+                    if root.collapse-timeline : Rectangle { vertical-stretch: 1; }
                     if !root.collapse-timeline : timeline-scroll := ScrollView {
                         vertical-stretch: 1; min-width: 0px; content-width: self.visible-width; content-height: timeline-body.preferred-height;
                         timeline-body := VerticalLayout {
