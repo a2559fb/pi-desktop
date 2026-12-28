@@ -380,6 +380,18 @@ fn populate_preview_data(ui: &MainWindow) {
             is_ephemeral: false,
         },
     ];
+    let mut sessions_a = sessions_a;
+    sessions_a.extend((3..=7).map(|index| SessionListItem {
+        key: format!("s{index}").into(),
+        path: format!("/tmp/s{index}.jsonl").into(),
+        cwd: "/home/dev/taskgraph".into(),
+        title: format!("Recent conversation {index}").into(),
+        time_label: format!("{index}d").into(),
+        is_active: false,
+        is_streaming: false,
+        has_dialog: false,
+        is_ephemeral: false,
+    }));
     let sessions_b = vec![
         SessionListItem {
             key: "s3".into(),
@@ -410,7 +422,7 @@ fn populate_preview_data(ui: &MainWindow) {
             name: "taskgraph".into(),
             branch: "master".into(),
             expanded: true,
-            session_count: 2,
+            session_count: 7,
             sessions: ModelRc::from(Rc::new(VecModel::from(sessions_a))),
             pinned: true,
             folders: ModelRc::from(Rc::new(VecModel::from(vec![SharedString::from(

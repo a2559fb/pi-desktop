@@ -1264,6 +1264,9 @@ msgstr "折叠独立对话"
 msgid "Expand conversations"
 msgstr "展开独立对话"
 
+msgid "Expand all"
+msgstr "展开全部"
+
 msgid "Answering from the visible conversation…"
 msgstr "正在基于当前可见对话回答…"
 
