@@ -508,9 +508,8 @@ export component Sidebar inherits Rectangle {
                         spacing: 1px;
                         padding-left: 16px;
 
-                        for sess[index] in proj.sessions : SessionRow {
-                            visible: show-all-sessions || index < root.recent-session-limit;
-                            sess: sess;
+                        for _[index] in show-all-sessions || proj.sessions.length <= root.recent-session-limit ? proj.sessions.length : root.recent-session-limit : SessionRow {
+                            sess: proj.sessions[index];
                             show-directory: false;
                             select-session(k) => { root.select-session(k); }
                             rename-session(k, t) => { root.rename-session(k, t); }
