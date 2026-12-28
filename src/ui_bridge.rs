@@ -9620,7 +9620,10 @@ async fn prepare_chat_update(
                 // Single turn-level summary stats: model · relative time. Decide from
                 // the turn's own assistant history, not the model selected now.
                 let turn_orchestrated = tb.assistants.iter().any(|m| {
-                    m.orchestrated || m.tool_calls.iter().any(|tc| tc.name == "harness_handoff")
+                    m.orchestrated
+                        || m.tool_calls
+                            .iter()
+                            .any(|tc| matches!(tc.name.as_str(), "switch_mode" | "harness_handoff"))
                 });
                 let last_model = turn_model_label(
                     turn_orchestrated,

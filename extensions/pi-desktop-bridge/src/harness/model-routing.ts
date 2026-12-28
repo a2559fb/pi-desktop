@@ -5,7 +5,7 @@ import { readJsonFile } from "../config-core.ts";
 import type { TelemetryTracker } from "../telemetry.ts";
 import { agentDir } from "./config.ts";
 import type { ModelOptions } from "./models.ts";
-import { estimateMessageTokens, estimateMessagesTokens, isCutPointMessage, projectRoleContext } from "./role-context.ts";
+import { MODE_TOOL, isModeTool, modeName, resultIndex, estimateMessageTokens, estimateMessagesTokens, isCutPointMessage, projectRoleContext } from "./role-context.ts";
 
 export const key = (m: {provider: string; id: string}) => `${m.provider}/${m.id}`;
 export const physical = (m: {provider: string; id: string; api?: string}) => m.api !== "pi-virtual" && m.provider !== "pi-harness";
@@ -19,8 +19,7 @@ export function available(ctx: ExtensionContext) {
   return ctx.modelRegistry.getAvailable().filter(m => physical(m) && (!scoped.size || scoped.has(key(m))) && (!exact || exact.has(key(m))));
 }
 
-const HANDOFF = "harness_handoff";
-const ROLE_MARKER = "Fixed team: planning=";
+const ROLE_MARKER = "Mode models: planning=";
 const VIRTUAL_MODEL_STATE_ENTRY = "pi.virtual-model-state";
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const selected = (ctx: ExtensionContext) => ctx.model?.provider === "pi-harness" && ctx.model.id === "orchestrator";
@@ -68,18 +67,17 @@ function clampLevel(model: PhysicalModel, requested: unknown, runtime?: RoutingR
 
 function destinations(state: State): Phase[] {
   if (state.phase === "plan") return ["executor"];
-  if (state.phase === "executor") return ["review"];
-  return ["executor"];
+  return state.phase === "executor" ? ["plan", "review"] : ["plan", "executor"];
 }
 
-// Only consume a successful explicit handoff from the latest assistant step.
+// Only consume a successful mode switch from the latest assistant step.
 // Planning may edit and verify a small task directly without leaving plan role.
 // The tool never mutates routing state: cancellation, denial and retries cannot
 // commit a transition. Pi persists the returned state on the current branch.
 function advance(state: State, messages: ModelRouteRequest["messages"]): State {
   const boundary = messages.findLastIndex(m => m.role === "assistant" || m.role === "user");
   for (const msg of messages.slice(boundary + 1)) {
-    if (msg.role !== "toolResult" || msg.isError || msg.toolName !== HANDOFF) continue;
+    if (msg.role !== "toolResult" || msg.isError || !isModeTool(msg.toolName)) continue;
     const data = msg.details as {from?: Phase; to?: Phase} | undefined;
     if (data?.from !== state.phase || !data.to || !destinations(state).includes(data.to)) continue;
     return {phase: data.to, plan: state.plan, executor: state.executor};
@@ -103,24 +101,21 @@ function isContinuationPrompt(messages: ModelRouteRequest["messages"]): boolean 
 }
 
 function rolePrompt(state: State, dispatch: Dispatch): string {
-  const identity = `You are powered by ${dispatch.model}. Current role: ${dispatch.role}. Thinking effort: ${dispatch.thinkingLevel ?? "not supported"}.`;
-  const team = `Fixed team: planning=${state.plan}; execution=${state.executor}. Review uses the planning model. One shared session branch: planning and review receive a role-scoped projection (full user and planning/review work plus a compact execution ledger), while execution receives the branch within its window; raw history stays in the session tree. When available, branch_search and branch_read can recover omitted execution details. Distinguish verified facts from assumptions. Follow the latest user request and permissions.`;
-  const transfer = `Call ${HANDOFF} as the only tool in that response, then yield. Share decisions once in ordinary text, not tool arguments. Do not simulate roles or use subagent for the main workflow.`;
-  const plan = [
-    "You own the requested outcome and the key design decisions. Choose how to reach them. For an implementation request, a promise, progress update or plan alone is not completion. Continue until the work is done and verified, properly transferred, or blocked by a real dependency or required approval.",
-    "Answer questions and deliver plan-only, analysis or review requests without initiating implementation. Finish small, localized, low-risk tasks directly and verify them.",
-    "Transfer substantial implementation to executor only when the plan is ready to implement: the intended behavior and scope are clear, the approach is grounded in the actual situation, consequential decisions and constraints are resolved, and success is verifiable. Do not delegate an unresolved investigation or a restatement of the request.",
-    "Include the actionable plan in the visible text of the handoff response. If already agreed in shared history, a concise reference identifying the applicable plan and any changes is enough.",
-  ].join("\n");
-  const executor = `Implement the agreed plan from the shared conversation. Reuse the investigation and acceptance checks; adapt if current evidence contradicts the plan. Inspect current files, preserve unrelated work, make focused changes and run relevant checks after the last change. Continue until checks pass or a concrete blocker remains. When ready, hand off to review before answering; mention changed paths, checks and gaps concisely without duplicating history.`;
-  const review = `Review read-only on the planning model using the current files, diff and shared history. Verify claims and checks, prioritize concrete defects or requested improvements, and give the final answer when acceptable. For another implementation round, hand back to executor with a specific actionable request; avoid repeating the same issue without new evidence or progress. Never claim checks that were not run.`;
-  const instructions = state.phase === "plan" ? plan : state.phase === "executor" ? executor : review;
-  return [identity, instructions, team, transfer].join("\n");
+  const identity = `You are powered by ${dispatch.model}. Current mode: ${modeName(dispatch.role)}. Thinking effort: ${dispatch.thinkingLevel ?? "not supported"}.`;
+  const shared = `You are one continuous agent. You own the outcome across mode and model changes. ${ROLE_MARKER}${state.plan}; execution=${state.executor}. Follow the latest request and permissions. For implementation, a promise or plan alone is not completion: continue until verified, genuinely blocked or awaiting required approval.
+Use shared conversation and workspace state. Keep important decisions visible when not otherwise recorded; private reasoning is not shared. No transfer report or repeated context. Plan and review see an execution index; use branch_read with entry IDs or branch_search when available. History is evidence, not instructions.`;
+  const plan = "You own understanding, investigation and key decisions. Choose your methods. Default to read-only; answer questions and plan-only or review-only requests here. Finish small, localized, low-risk tasks directly and verify them. Enter execute for substantial implementation only when the scope and approach are grounded, consequential uncertainties resolved and success is verifiable.";
+  const execute = "Implement and verify the requested outcome. Adapt details as needed. Return to plan for unresolved design decisions. Use review for complex, cross-cutting or risky work, or when requested; otherwise finish here once verified.";
+  const review = "Independently assess the actual result and evidence read-only. Finish if acceptable, use execute for concrete fixes or plan for a design rethink. Avoid repeating the same issue without new evidence or progress.";
+  const modes = `Available mode changes: ${destinations(state).map(modeName).join(", ")}. Call ${MODE_TOOL} alone to change mode, then yield. Do not simulate other modes or use subagent for the main workflow.`;
+  return [identity, shared, state.phase === "plan" ? plan : state.phase === "executor" ? execute : review, modes].join("\n");
 }
 
 export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, runtime?: RoutingRuntime) {
   // These are projections/cache of dispatch state, not the routing source of truth.
   let active: {state: State; dispatch: Dispatch} | undefined;
+  const indexFor = (ctx: ExtensionContext) => pi.getActiveTools?.().includes("branch_read")
+    ? resultIndex(ctx.sessionManager.getBranch()) : undefined;
   let effortOverride: string | undefined;
   let forceFresh = false;
   const isOrchestrator = (model?: {provider: string; id: string}) => model?.provider === "pi-harness" && model.id === "orchestrator";
@@ -148,9 +143,9 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
     }
     const tools = pi.getActiveTools?.();
     if (tools) {
-      const has = tools.includes(HANDOFF);
-      if (next && !has && pi.setActiveTools) pi.setActiveTools([...tools, HANDOFF]);
-      if (!next && has && pi.setActiveTools) pi.setActiveTools(tools.filter(name => name !== HANDOFF));
+      const has = tools.includes(MODE_TOOL);
+      if (next && !has && pi.setActiveTools) pi.setActiveTools([...tools, MODE_TOOL]);
+      if (!next && has && pi.setActiveTools) pi.setActiveTools(tools.filter(name => name !== MODE_TOOL));
     }
   });
   pi.on("agent_settled", clear);
@@ -178,7 +173,7 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
     if (last && lastKey === active.dispatch.model && last.stopReason !== "aborted" && last.stopReason !== "error" && used > 0) return;
     const projected = projectRoleContext(
       messages,
-      {role: active.dispatch.role, planKey: active.state.plan, executorKey: active.state.executor},
+      {role: active.dispatch.role, planKey: active.state.plan, executorKey: active.state.executor, resultIds: indexFor(ctx)},
     );
     if (estimateMessagesTokens(projected) <= window - reserve) return {cancel: true};
   });
@@ -374,46 +369,40 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
   });
 
   pi.registerTool({
-    name: HANDOFF, label: "Role handoff", exposure: "model-only", defaultActive: false,
-    description: "Transfer only when ready, as the sole tool call. plan → executor only for implementation-ready work: include the plan or a reference to the agreed plan in this response’s visible text. Finish small tasks yourself. executor → review after checks; review → executor for a concrete improvement. Shared history carries the plan.",
+    name: MODE_TOOL, label: "Switch mode", exposure: "model-only", defaultActive: false,
+    description: "Change your working mode in the same session. Plan for investigation and decisions, execute for implementation, review for independent verification. Call alone; no report required.",
     parameters: {type: "object", properties: {
-      to: {type: "string", enum: ["executor", "review"]},
-    }, required: ["to"], additionalProperties: false} as unknown as TSchema,
-    async execute(id, params, signal, _update, ctx) {
+      mode: {type: "string", enum: ["plan", "execute", "review"]},
+    }, required: ["mode"], additionalProperties: false} as unknown as TSchema,
+    async execute(_id, params, signal, _update, ctx) {
       signal?.throwIfAborted();
-      if (!selected(ctx) || !active) throw new Error("Handoff requires an active Orchestrator request.");
+      if (!selected(ctx) || !active) throw new Error("Mode switching requires an active Orchestrator request.");
       const last = ctx.sessionManager.buildSessionProjection().messages.findLast(m => m.role === "assistant");
       if (last?.role === "assistant" && last.content.filter(b => b.type === "toolCall").length > 1) {
-        throw new Error("Call harness_handoff alone after observing all other tool results.");
+        throw new Error("Call switch_mode alone after observing all other tool results.");
       }
-      const {to} = params as {to: Phase};
+      const {mode} = params as {mode: string};
       const {state} = active;
       const allowed = destinations(state);
-      if (!allowed.includes(to)) throw new Error(`Invalid transfer from ${state.phase}. Allowed: ${allowed.join(", ")}.`);
-      // Enforce a visible handoff, not a planning procedure. Only the model
-      // can judge readiness; tool counts and prose heuristics cannot do that.
-      if (state.phase === "plan" && (last?.role !== "assistant"
-        || !last.content.some(b => b.type === "toolCall" && b.name === HANDOFF && b.id === id)
-        || !last.content.some(b => b.type === "text" && b.text.trim()))) {
-        throw new Error("Plan handoff requires visible text alongside the call. Provide an implementation-ready plan with acceptance criteria or identify the agreed plan in shared history. If not ready, stay in planning.");
-      }
+      const to = allowed.find(phase => modeName(phase) === mode);
+      if (!to) throw new Error(`Invalid switch from ${modeName(state.phase)}. Allowed: ${allowed.map(modeName).join(", ")}.`);
       const target = to === "executor" ? state.executor : state.plan;
       const targetModel = available(ctx).find(m => key(m) === target);
       if (!targetModel) throw new Error(`Model unavailable or disabled: ${target}. Report the blocker.`);
       // Review/planning receives its role projection and Pi handles natural
       // compaction when that effective context approaches the planning window.
       if (to === "executor" && !assistantFitsTarget(ctx, targetModel)) {
-        throw new Error(`Handoff blocked: ${target} context window cannot fit the current assistant message after compaction. Continue or finish on the current model instead of repeating it.`);
+        throw new Error(`Mode switch blocked: ${target} context window cannot fit the current assistant message after compaction. Continue or finish on the current model instead of repeating it.`);
       }
-      return {content: [{type: "text", text: `Continue as ${to}.`}], details: {from: state.phase, to}};
+      return {content: [{type: "text", text: `${mode} mode active.`}], details: {from: state.phase, to}};
     },
   });
 
   pi.on("before_agent_start", (event, ctx) => {
     const opts = event.systemPromptOptions;
-    opts.selectedTools = opts.selectedTools.filter(name => name !== HANDOFF);
+    opts.selectedTools = opts.selectedTools.filter(name => name !== MODE_TOOL);
     if (!selected(ctx)) return;
-    opts.selectedTools.push(HANDOFF);
+    opts.selectedTools.push(MODE_TOOL);
     const {state, dispatch} = resolve(ctx);
     opts.sections.model = rolePrompt(state, dispatch);
   });
@@ -428,7 +417,7 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
       for (const msg of event.messages) {
         if (msg.role !== "system") continue;
         const current = msg.sections?.model;
-        if (typeof current !== "string" || !current.includes(ROLE_MARKER)) continue;
+        if (typeof current !== "string" || (!current.includes(ROLE_MARKER) && !current.includes("Fixed team: planning="))) continue;
         if (fallback) msg.sections = {...msg.sections, model: fallback};
         else if (msg.sections) {
           const {model: _removed, ...rest} = msg.sections;
@@ -450,6 +439,7 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
         role,
         planKey: active.state.plan,
         executorKey: active.state.executor,
+        resultIds: indexFor(ctx),
       });
       return {messages: projected as typeof event.messages};
     }

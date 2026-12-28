@@ -7,9 +7,26 @@ export interface RoleProjectionOptions {
   role: ProjectionRole;
   planKey?: string;
   executorKey?: string;
+  resultIds?: ReadonlyMap<string, string>;
 }
 
-const HANDOFF = "harness_handoff";
+export const MODE_TOOL = "switch_mode";
+// Existing branches persist the old tool name and internal executor phase.
+export const isModeTool = (name: string) => name === MODE_TOOL || name === "harness_handoff";
+export const modeName = (phase: HistoricalPhase) => phase === "executor" ? "execute" : phase;
+
+// Match projected results without copying their payloads. Providers may reuse
+// call IDs across requests; never guess when the composite key is ambiguous.
+const resultKey = (m: AnyMessage) => JSON.stringify([m.toolCallId, m.timestamp, m.toolName]);
+export function resultIndex(entries: readonly AnyMessage[]) {
+  const ids = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
+    const key = resultKey(entry.message);
+    ids.set(key, ids.has(key) ? "" : entry.id);
+  }
+  return ids;
+}
 const IMAGE_CHARS = 4800;
 const CHECKPOINT_PREFIX = "[Role-scoped context for planning/review; full raw history and tool output remain in the session branch]";
 
@@ -137,9 +154,9 @@ function createCheckpoint(transition: string, ledger: {id?: string; line: string
     parts.push("Files and commands:", ...ledger.map(item => `- ${item.line}`));
   }
   if (notes.length) {
-    parts.push("Executor notes:", ...notes.map(note => `- ${note}`));
+    parts.push("Execution notes:", ...notes.map(note => `- ${note}`));
   }
-  parts.push("Use branch_search and branch_read when available to recover omitted execution details, or verify current files and tool results directly.");
+  parts.push("When available, use branch_read with the ID after result: or branch_search for details. Verify current state independently.");
   return {
     role: "user",
     content: [{type: "text", text: parts.join("\n")}],
@@ -181,7 +198,7 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (!block || block.type !== "toolCall") continue;
-        if (block.name === HANDOFF) continue;
+        if (isModeTool(block.name)) continue;
         const line = toolCallLine(String(block.name ?? "tool"), block.arguments);
         const idx = ledger.length;
         ledger.push({id: block.id, line});
@@ -194,7 +211,10 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
     executorTouched = true;
     if (typeof message.toolCallId === "string" && ledgerIndex.has(message.toolCallId)) {
       const idx = ledgerIndex.get(message.toolCallId)!;
-      if (ledger[idx]) ledger[idx].line += resultSuffix(message);
+      if (ledger[idx]) {
+        const id = options.resultIds?.get(resultKey(message));
+        ledger[idx].line += resultSuffix(message) + (id ? ` [result:${id}]` : "");
+      }
     }
   };
 
@@ -207,7 +227,7 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
     }
     if (role === "user") {
       if (i === lastUserIndex && hasPriorAssistant && (currentRole === "plan" || currentRole === "review")) {
-        flushExecutor("Executor work paused before the latest planning/review request.");
+        flushExecutor("Prior execution activity.");
         phase = currentRole;
       }
       units.push([{...message}]);
@@ -216,7 +236,7 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
     if (role === "assistant") {
       const key = modelKeyOf(message);
       let messagePhase = phase;
-      // Explicit handoffs define execution/review phases. Matching an executor
+      // Explicit mode changes define execution/review phases. Matching an executor
       // model id alone is not enough: earlier manual single-model turns may
       // have used that same model and must remain ordinary conversation history.
       if (phase === "executor" && key && planKey && key === planKey && planKey !== executorKey) {
@@ -224,6 +244,12 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
       }
       if (messagePhase === "executor") {
         addExecutorMessage(message);
+        // Execution can now finish without review. Close its ledger here so
+        // later turns (even on the same physical model) keep their own history.
+        if (message.stopReason === "stop") {
+          flushExecutor("Execution completed.");
+          phase = "plan";
+        }
         continue;
       }
       const content = Array.isArray(message.content) ? message.content : [];
@@ -249,7 +275,7 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
           const results = following.filter(result => typeof result.toolCallId === "string" && keptCalls.some(call => call.id === result.toolCallId));
           units.push([assistant, ...results.map(result => ({...result}))]);
           for (const result of following) {
-            if (result.toolName !== HANDOFF || result.isError) continue;
+            if (!isModeTool(result.toolName) || result.isError) continue;
             const details = result.details as {to?: HistoricalPhase} | undefined;
             if (details?.to && ["plan", "executor", "review"].includes(details.to)) phase = details.to;
           }
@@ -264,18 +290,18 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
       continue;
     }
     if (role === "toolResult") {
-      const isHandoff = message.toolName === HANDOFF && !message.isError;
-      const details = isHandoff ? message.details as {from?: HistoricalPhase; to?: HistoricalPhase} | undefined : undefined;
+      const isSwitch = isModeTool(message.toolName) && !message.isError;
+      const details = isSwitch ? message.details as {from?: HistoricalPhase; to?: HistoricalPhase} | undefined : undefined;
       if (phase === "executor") {
-        if (isHandoff && details?.to && ["plan", "executor", "review"].includes(details.to)) {
-          flushExecutor(`Handoff ${details.from ?? "executor"} -> ${details.to}.`);
+        if (isSwitch && details?.to && ["plan", "executor", "review"].includes(details.to)) {
+          flushExecutor(`Mode: execute -> ${modeName(details.to)}.`);
           phase = details.to;
         } else {
           addExecutorResult(message);
         }
         continue;
       }
-      if (isHandoff && details?.to && ["plan", "executor", "review"].includes(details.to)) {
+      if (isSwitch && details?.to && ["plan", "executor", "review"].includes(details.to)) {
         phase = details.to;
       }
       // Orphan tool results are omitted so the projected request never carries
@@ -289,7 +315,7 @@ function projectMessages(messages: readonly AnyMessage[], options: RoleProjectio
     }
     if (message.content !== undefined) units.push([{...message}]);
   }
-  flushExecutor("Executor work has not handed off yet.");
+  flushExecutor("Execution activity.");
   return units.flat();
 }
 

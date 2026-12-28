@@ -349,9 +349,9 @@ test("git HEAD parsing handles branches, tags, and detached HEAD", async () => {
   assert.equal(parseGitHeadContent("abcdef1234567890abcdef1234567890abcdef12\n"), "abcdef1");
 });
 
-function planHandoff(content) {
+function enterExecution(content) {
   return {content, tool_calls:[{index:0,id:"call_exec",type:"function",function:{
-    name:"harness_handoff",arguments:JSON.stringify({to:"executor"})
+    name:"switch_mode",arguments:JSON.stringify({mode:"execute"})
   }}]};
 }
 
@@ -377,16 +377,13 @@ test("live Orchestrator projects each physical identity into provider requests",
         }}]};
         finish = "tool_calls";
       } else { delta = {content:"small done"}; finish = "stop"; }
-    } else if (largeStage < 2) {
-      // An empty transfer stays in planning. A visible plan is sufficient
-      // without mandating a particular tool or any additional investigation.
-      delta = planHandoff(largeStage++ === 0 ? "" : "Preserve the old API during migration and verify both clients.");
-      finish = "tool_calls";
+    } else if (largeStage++ === 0) {
+      delta = enterExecution(""); finish = "tool_calls";
     } else {
-      const to = largeStage++ === 2 ? "review" : undefined;
+      const to = largeStage === 2 ? "review" : undefined;
       if (to) {
         delta = {tool_calls:[{index:0,id:"call_"+to,type:"function",function:{
-          name:"harness_handoff",arguments:JSON.stringify({to})
+          name:"switch_mode",arguments:JSON.stringify({mode:to})
         }}]};
         finish = "tool_calls";
       } else { delta = {content:"done"}; finish = "stop"; }
@@ -422,23 +419,22 @@ test("live Orchestrator projects each physical identity into provider requests",
     assert.equal(adjusted.plan.override,"low");
     await client.callRpc({type:"prompt",message:"test team"});
     for (let i=0;i<100 && (await client.callRpc({type:"get_state"})).data.isStreaming;i++) await delay(30);
-    assert.deepEqual(requests.map(r=>r.model),["a","a","b","a"]);
+    assert.deepEqual(requests.map(r=>r.model),["a","b","a"]);
     for (const [i,r] of requests.entries()) {
       const system = JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
-      assert.ok(system.includes("fixture/"+r.model+". Current role: "+["plan","plan","executor","review"][i]),system);
-      assert.ok(system.includes("Thinking effort: "+["low","low","high","low"][i]),system);
-      assert.ok(r.tools.some(t=>t.function.name==="harness_handoff"));
+      assert.ok(system.includes("fixture/"+r.model+". Current mode: "+["plan","execute","review"][i]),system);
+      assert.ok(system.includes("Thinking effort: "+["low","high","low"][i]),system);
+      assert.ok(r.tools.some(t=>t.function.name==="switch_mode"));
     }
-    assert.match(JSON.stringify(requests[1].messages), /Plan handoff requires visible text/);
-    assert.match(JSON.stringify(requests[2].messages), /Preserve the old API/);
+    assert.match(JSON.stringify(requests[1].messages), /execute mode active/);
     assert.equal((await client.callRpc({type:"get_state"})).data.model.provider,"pi-harness");
     // A small task writes and finishes on the planning model without a handoff.
     await client.callRpc({type:"prompt",message:"small task"});
-    for (let i=0;i<100 && (requests.length<6 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
-    assert.deepEqual(requests.slice(4).map(r=>r.model),["a","a"]);
+    for (let i=0;i<100 && (requests.length<5 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    assert.deepEqual(requests.slice(3).map(r=>r.model),["a","a"]);
     assert.equal(readFileSync(join(dir,"small.txt"),"utf8"),"ok");
     const last = requests.at(-1);
-    assert.ok(JSON.stringify(last.messages).includes("Current role: plan"));
+    assert.ok(JSON.stringify(last.messages).includes("Current mode: plan"));
     assert.ok(JSON.stringify(last.messages).includes("Thinking effort: low"));
     assert.equal((await client.callBridge("workbench",{action:"models:effort",input:"inherit"})).data.text,"");
     const restored = (await client.callBridge("ping")).data.telemetry.orchestration;
@@ -466,27 +462,27 @@ test("live Orchestrator resumes interrupted work and starts fresh after a manual
     const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
     const lastUser = request.messages.findLast(m=>m.role==="user");
     const text = JSON.stringify(lastUser?.content);
-    const role = system.match(/Current role: (plan|executor|review)/)?.[1];
+    const role = system.match(/Current mode: (plan|execute|review)/)?.[1];
     let delta, finish;
     if (!role) {
       delta = {content:"physical done"}; finish = "stop";
-    } else if (role === "executor" && text.includes("abort task") && !executorAbortSeen) {
+    } else if (role === "execute" && text.includes("abort task") && !executorAbortSeen) {
       executorAbortSeen = true;
       resolveExecutorSeen();
       await delay(600);
       if (!res.destroyed && !res.writableEnded) res.end();
       return;
-    } else if (role === "executor" && text.includes("switch mid") && !switchExecutorSeen) {
+    } else if (role === "execute" && text.includes("switch mid") && !switchExecutorSeen) {
       switchExecutorSeen = true;
       resolveSwitchSeen();
       await delay(300);
       delta = {tool_calls:[{index:0,id:"call_read",type:"function",function:{name:"read",arguments:JSON.stringify({path:"missing.txt"})}}]};
       finish = "tool_calls";
     } else if (role === "plan" && (text.includes("abort task") || text.includes("switch mid"))) {
-      delta = planHandoff("Apply the agreed migration plan and check both clients.");
+      delta = enterExecution("Apply the agreed migration plan and check both clients.");
       finish = "tool_calls";
-    } else if (role === "executor") {
-      delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"review"})}}]};
+    } else if (role === "execute") {
+      delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"switch_mode",arguments:JSON.stringify({mode:"review"})}}]};
       finish = "tool_calls";
     } else if (role === "review") {
       delta = {content:"review done"}; finish = "stop";
@@ -520,16 +516,16 @@ test("live Orchestrator resumes interrupted work and starts fresh after a manual
     for (let i=0;i<100 && (requests.length < beforeContinue + 2 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
     const resumed = requests.slice(beforeContinue);
     assert.deepEqual(resumed.map(r=>r.model),["b","a"]);
-    assert.ok(JSON.stringify(resumed[0].messages).includes("Current role: executor"));
-    assert.ok(JSON.stringify(resumed[1].messages).includes("Current role: review"));
+    assert.ok(JSON.stringify(resumed[0].messages).includes("Current mode: execute"));
+    assert.ok(JSON.stringify(resumed[1].messages).includes("Current mode: review"));
     // Switching to a single physical model drops orchestrator tools and instructions.
     assert.equal((await client.callRpc({type:"set_model",provider:"fixture",modelId:"b"})).success,true);
     const beforePhysical = requests.length;
     await client.callRpc({type:"prompt",message:"physical task"});
     for (let i=0;i<100 && (requests.length <= beforePhysical || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
     const physical = requests.at(-1);
-    assert.ok(!physical.tools.some(t=>t.function.name==="harness_handoff"));
-    assert.ok(!JSON.stringify(physical.messages.filter(m=>["system","developer"].includes(m.role))).includes("Current role:"));
+    assert.ok(!physical.tools.some(t=>t.function.name==="switch_mode"));
+    assert.ok(!JSON.stringify(physical.messages.filter(m=>["system","developer"].includes(m.role))).includes("Current mode:"));
     // Switching back starts in plan rather than restoring the old review role.
     assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
     const beforeFresh = requests.length;
@@ -537,8 +533,8 @@ test("live Orchestrator resumes interrupted work and starts fresh after a manual
     for (let i=0;i<100 && (requests.length <= beforeFresh || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
     const fresh = requests.at(-1);
     assert.equal(fresh.model,"a");
-    assert.ok(JSON.stringify(fresh.messages).includes("Current role: plan"));
-    assert.ok(fresh.tools.some(t=>t.function.name==="harness_handoff"));
+    assert.ok(JSON.stringify(fresh.messages).includes("Current mode: plan"));
+    assert.ok(fresh.tools.some(t=>t.function.name==="switch_mode"));
     // Switching to a physical model while a routed request is still in flight
     // must not leave the cached orchestrator role prompt on tool continuations.
     const beforeSwitch = requests.length;
@@ -547,9 +543,9 @@ test("live Orchestrator resumes interrupted work and starts fresh after a manual
     assert.equal((await client.callRpc({type:"set_model",provider:"fixture",modelId:"b"})).success,true);
     for (let i=0;i<150 && (requests.length < beforeSwitch + 2 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
     const switched = requests.at(-1);
-    assert.ok(!switched.tools.some(t=>t.function.name==="harness_handoff"));
+    assert.ok(!switched.tools.some(t=>t.function.name==="switch_mode"));
     const switchedSystem = JSON.stringify(switched.messages.filter(m=>["system","developer"].includes(m.role)));
-    assert.ok(!switchedSystem.includes("Current role:"));
+    assert.ok(!switchedSystem.includes("Current mode:"));
     assert.ok(switchedSystem.includes("You are powered by the model b"), switchedSystem.slice(0,500));
   } finally { await client.close(); }
 });
@@ -574,10 +570,10 @@ test("live Orchestrator projects a compact planning view while keeping the raw b
     let delta, finish;
     if (system.includes("context summarization assistant")) {
       delta = {content:"CONDENSED SHARED SUMMARY"}; finish = "stop";
-    } else if (system.includes("Current role: plan")) {
-      delta = planHandoff("Apply the agreed migration plan and check both clients.");
+    } else if (system.includes("Current mode: plan")) {
+      delta = enterExecution("Apply the agreed migration plan and check both clients.");
       finish = "tool_calls";
-    } else if (system.includes("Current role: executor")) {
+    } else if (system.includes("Current mode: execute")) {
       executorTurns++;
       if (executorTurns === 1) {
         delta = {tool_calls:[{index:0,id:"call_read_old",type:"function",function:{name:"read",arguments:JSON.stringify({path:"old.txt"})}}]};
@@ -592,20 +588,24 @@ test("live Orchestrator projects a compact planning view while keeping the raw b
         ]};
         finish = "tool_calls";
       } else if (executorTurns === 4) {
-        delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"review"})}}]};
+        delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"switch_mode",arguments:JSON.stringify({mode:"review"})}}]};
         finish = "tool_calls";
       } else {
         delta = {content:"improvement done"}; finish = "stop";
       }
-    } else if (system.includes("Current role: review")) {
+    } else if (system.includes("Current mode: review")) {
       reviewTurns++;
       if (reviewTurns === 1) {
-        delta = {tool_calls:[{index:0,id:"call_improve",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+        const id = JSON.stringify(request.messages).match(/read: old\.txt \[result:([^\]]+)\]/)?.[1];
+        delta = {tool_calls:[{index:0,id:"call_recover",type:"function",function:{name:"branch_read",arguments:JSON.stringify({id,limit:80})}}]};
+        finish = "tool_calls";
+      } else if (reviewTurns === 2) {
+        delta = {tool_calls:[{index:0,id:"call_improve",type:"function",function:{name:"switch_mode",arguments:JSON.stringify({mode:"execute"})}}]};
         finish = "tool_calls";
       } else {
         delta = {content:"review accepted"}; finish = "stop";
       }
-    } else if (!system.includes("Current role:")) {
+    } else if (!system.includes("Current mode:")) {
       delta = {content:"MANUAL_HISTORY_ANSWER"}; finish = "stop";
     } else {
       throw new Error("unexpected request: " + system.slice(0,200));
@@ -630,7 +630,7 @@ test("live Orchestrator projects a compact planning view while keeping the raw b
     defaultProvider:"fixture",defaultModel:"b",retry:{enabled:false},
     compaction:{enabled:true},
   }));
-  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",executor:"fixture/b"}}}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",executor:"fixture/b"}},memory:{enabled:true}}));
   const client = createRpcClient(agent,dir);
   try {
     // Existing manual history on the same executor model must not be mistaken
@@ -639,17 +639,18 @@ test("live Orchestrator projects a compact planning view while keeping the raw b
     for (let i=0;i<100 && (requests.length < 1 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
     assert.equal(requests.length,1);
     assert.equal(requests[0].model,"b");
-    assert.ok(!JSON.stringify(requests[0].messages).includes("Current role:"));
+    assert.ok(!JSON.stringify(requests[0].messages).includes("Current mode:"));
     assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
     await client.callRpc({type:"prompt",message:"context task"});
-    for (let i=0;i<250 && (requests.length < 8 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    for (let i=0;i<250 && (requests.length < 9 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
     const systemOf = r => JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
     const summaryRequests = requests.filter(r=>systemOf(r).includes("context summarization assistant"));
     assert.equal(summaryRequests.length,0);
-    const roleRequests = requests.filter(r=>systemOf(r).includes("Current role:"));
-    assert.deepEqual(roleRequests.map(r=>r.model),["a","b","b","b","b","a","b"]);
-    assert.ok(systemOf(roleRequests[5]).includes("Current role: review"));
-    assert.ok(systemOf(roleRequests[6]).includes("Current role: executor"));
+    const roleRequests = requests.filter(r=>systemOf(r).includes("Current mode:"));
+    assert.deepEqual(roleRequests.map(r=>r.model),["a","b","b","b","b","a","a","b"]);
+    assert.ok(systemOf(roleRequests[5]).includes("Current mode: review"));
+    assert.match(JSON.stringify(roleRequests[6].messages.at(-1)), /OLD_CONTEXT_/);
+    assert.ok(systemOf(roleRequests[7]).includes("Current mode: execute"));
     // Planning/review receive a deterministic role projection: user requests,
     // planning/review messages, and a compact executor ledger without raw output.
     const reviewSent = JSON.stringify(roleRequests[5].messages);
@@ -657,12 +658,12 @@ test("live Orchestrator projects a compact planning view while keeping the raw b
     assert.ok(reviewSent.includes("Role-scoped context"));
     assert.ok(reviewSent.includes("read: old.txt"));
     assert.ok(reviewSent.includes("read: recent.txt"));
-    assert.ok(reviewSent.includes("Handoff executor -> review"));
+    assert.ok(reviewSent.includes("Mode: execute -> review"));
     assert.ok(!reviewSent.includes("OLD_KEEP_END"));
     assert.ok(!reviewSent.includes("RECENT_KEEP_END"));
-    assert.ok(reviewSent.length < JSON.stringify(roleRequests[6].messages).length / 5);
+    assert.ok(reviewSent.length < JSON.stringify(roleRequests[7].messages).length / 5);
     // The executor keeps the full raw history within its larger window.
-    const executorSent = JSON.stringify(roleRequests[6].messages);
+    const executorSent = JSON.stringify(roleRequests[7].messages);
     assert.ok(executorSent.includes("OLD_KEEP_END"));
     assert.ok(executorSent.includes("RECENT_KEEP_END"));
     // Raw branch history and tree stay intact; planning projection does not
@@ -670,6 +671,8 @@ test("live Orchestrator projects a compact planning view while keeping the raw b
     const entries = (await client.callRpc({type:"get_entries"})).data.entries;
     assert.ok(!entries.some(entry => entry.type === "compaction"));
     const rawEntries = JSON.stringify(entries);
+    const result = entries.find(e => e.message?.toolCallId === "call_read_old");
+    assert.ok(result && reviewSent.includes("[result:" + result.id + "]"));
     assert.ok(rawEntries.includes("MANUAL_HISTORY_ANSWER"));
     assert.ok(rawEntries.includes("OLD_KEEP_END"));
     assert.ok(rawEntries.includes("RECENT_KEEP_END"));
@@ -696,7 +699,7 @@ test("live Orchestrator lets planning compact naturally and keeps the raw branch
     let delta, finish;
     if (system.includes("context summarization assistant")) {
       delta = {content:"NATURAL_PLAN_SUMMARY"}; finish = "stop";
-    } else if (system.includes("Current role: plan")) {
+    } else if (system.includes("Current mode: plan")) {
       planTurns++;
       if (planTurns === 1) {
         delta = {tool_calls:[{index:0,id:"call_read_old_plan",type:"function",function:{name:"read",arguments:JSON.stringify({path:"old-plan.txt"})}}]};
@@ -740,7 +743,7 @@ test("live Orchestrator lets planning compact naturally and keeps the raw branch
     const summaryRequests = requests.filter(r=>systemOf(r).includes("context summarization assistant"));
     assert.ok(summaryRequests.length >= 1);
     assert.ok(summaryRequests.every(r=>r.model==="b"), JSON.stringify(summaryRequests.map(r=>r.model)));
-    const roleRequests = requests.filter(r=>systemOf(r).includes("Current role: plan"));
+    const roleRequests = requests.filter(r=>systemOf(r).includes("Current mode: plan"));
     assert.ok(roleRequests.length >= 4);
     assert.ok(roleRequests.every(r=>r.model==="a"));
     const postSummary = roleRequests.filter(r=>JSON.stringify(r.messages).includes("NATURAL_PLAN_SUMMARY"));
@@ -772,18 +775,18 @@ test("live Orchestrator keeps a long request on a 272K planner after 500K execut
     let delta, finish;
     if (system.includes("context summarization assistant")) {
       throw new Error("unexpected summarization request");
-    } else if (system.includes("Current role: plan")) {
-      delta = planHandoff("Apply the agreed migration plan and check both clients.");
+    } else if (system.includes("Current mode: plan")) {
+      delta = enterExecution("Apply the agreed migration plan and check both clients.");
       finish = "tool_calls";
-    } else if (system.includes("Current role: executor")) {
+    } else if (system.includes("Current mode: execute")) {
       executorTurns++;
       if (executorTurns === 1) {
         delta = {tool_calls:[{index:0,id:"call_read_work",type:"function",function:{name:"read",arguments:JSON.stringify({path:"work.txt"})}}]};
       } else {
-        delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"review"})}}]};
+        delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"switch_mode",arguments:JSON.stringify({mode:"review"})}}]};
       }
       finish = "tool_calls";
-    } else if (system.includes("Current role: review")) {
+    } else if (system.includes("Current mode: review")) {
       delta = {content:"review accepted"}; finish = "stop";
     } else {
       throw new Error("unexpected request: " + system.slice(0,200));
@@ -850,17 +853,17 @@ test("live Orchestrator uses the larger team model for compaction before a small
     let delta, finish;
     if (system.includes("context summarization assistant")) {
       delta = {content:"REVERSE CONDENSED SUMMARY"}; finish = "stop";
-    } else if (system.includes("Current role: plan")) {
+    } else if (system.includes("Current mode: plan")) {
       planTurns++;
       if (planTurns === 1) {
         delta = {tool_calls:[{index:0,id:"call_read_old",type:"function",function:{name:"read",arguments:JSON.stringify({path:"old.txt"})}}]};
       } else if (planTurns === 2) {
         delta = {tool_calls:[{index:0,id:"call_read_recent",type:"function",function:{name:"read",arguments:JSON.stringify({path:"recent.txt"})}}]};
       } else {
-        delta = planHandoff("Compare old.txt with recent.txt and verify the retained changes.");
+        delta = enterExecution("Compare old.txt with recent.txt and verify the retained changes.");
       }
       finish = "tool_calls";
-    } else if (system.includes("Current role: executor")) {
+    } else if (system.includes("Current mode: execute")) {
       delta = {content:"executor accepted"}; finish = "stop";
     } else {
       throw new Error("unexpected request: " + system.slice(0,200));
@@ -920,14 +923,14 @@ test("live Orchestrator persists a manual switch reset across session restart", 
     requests.push(request);
     const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
     const text = JSON.stringify(request.messages.findLast(m=>m.role==="user")?.content);
-    const role = system.match(/Current role: (plan|executor|review)/)?.[1];
+    const role = system.match(/Current mode: (plan|execute|review)/)?.[1];
     let delta, finish;
     if (!role) {
       delta = {content:"physical done"}; finish = "stop";
     } else if (role === "plan" && text.includes("abort task")) {
-      delta = planHandoff("Apply the agreed migration plan and check both clients.");
+      delta = enterExecution("Apply the agreed migration plan and check both clients.");
       finish = "tool_calls";
-    } else if (role === "executor" && text.includes("abort task") && !abortSeen) {
+    } else if (role === "execute" && text.includes("abort task") && !abortSeen) {
       abortSeen = true;
       resolveAbortSeen();
       await delay(600);
@@ -967,7 +970,7 @@ test("live Orchestrator persists a manual switch reset across session restart", 
     for (let i=0;i<100 && (requests.length <= beforeRestart || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
     const resumed = requests.at(-1);
     assert.equal(resumed.model,"a");
-    assert.ok(JSON.stringify(resumed.messages).includes("Current role: plan"));
+    assert.ok(JSON.stringify(resumed.messages).includes("Current mode: plan"));
   } finally { await client.close(); }
 });
 

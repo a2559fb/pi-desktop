@@ -11,7 +11,7 @@ import { installMemory } from "../src/harness/memory.ts";
 import { installModels } from "../src/harness/models.ts";
 import { installPermissions } from "../src/harness/permissions.ts";
 import { budgetWindows, responseWindows, codexStreamWindows, parseProviderQuotaEvent, parseQuotaPayload, validateQuotaApis, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
-import { estimateMessagesTokens, projectRoleContext } from "../src/harness/role-context.ts";
+import { estimateMessagesTokens, projectRoleContext, resultIndex } from "../src/harness/role-context.ts";
 import { explorer, workspacePanel, workspaceSuffix } from "../src/harness/workspace.ts";
 import { TelemetryTracker } from "../src/telemetry.ts";
 
@@ -357,7 +357,7 @@ test("adaptive delegation, side context, title and unlimited subagent", async t 
   assert.deepEqual(JSON.parse(await run(ctx,"transcript","")),[]);
 });
 
-test("fixed roles expose explicit handoffs, concrete model prompts, and iterative review", async t => {
+test("fixed modes allow silent switches, replanning and iterative review", async t => {
   const {ctx, pi, events, tools, virtual} = harness(t);
   const models = ["plan", "exec", "review"].map((id, i) => ({
     id, name: id, provider:"fixture", api:"openai", contextWindow:8192, maxTokens:4096,
@@ -377,7 +377,7 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   };
   const run = installModels(pi, parseHarness({models:{mode:"roles", efforts:{plan:"medium", executor:"xhigh"}, roles:{plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review"}}}).models, {tracker, clampThinkingLevel});
   assert.equal(tools.harness_consult, undefined);
-  assert.equal(tools.harness_handoff.defaultActive, false);
+  assert.equal(tools.switch_mode.defaultActive, false);
   const orchestrator = virtual.find(m => m.provider === "pi-harness" && m.id === "orchestrator");
   ctx.model = {...orchestrator, api:"pi-virtual"};
   assert.equal(tracker.snapshot(pi, ctx).orchestration.model, "fixture/plan");
@@ -388,10 +388,10 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   assert.equal(tracker.snapshot(pi, ctx).orchestration.role, "plan");
   const prompt = {systemPromptOptions:{selectedTools:["read","edit"], sections:{model:"legacy orchestrator"}}};
   events.before_agent_start(prompt, ctx);
-  assert.ok(prompt.systemPromptOptions.selectedTools.includes("harness_handoff"));
-  assert.match(prompt.systemPromptOptions.sections.model, /fixture\/plan.*role: plan/);
+  assert.ok(prompt.systemPromptOptions.selectedTools.includes("switch_mode"));
+  assert.match(prompt.systemPromptOptions.sections.model, /fixture\/plan.*mode: plan/);
   assert.match(prompt.systemPromptOptions.sections.model, /small, localized, low-risk tasks directly/);
-  assert.equal(Object.keys(tools.harness_handoff.parameters.properties).join(","), "to");
+  assert.equal(Object.keys(tools.switch_mode.parameters.properties).join(","), "mode");
   // Small edits stay on the planning model with no automatic model switch.
   out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"edit",isError:false},{role:"toolResult",toolName:"bash",isError:false}]);
   assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "plan");
@@ -414,30 +414,21 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   assert.match(system.sections.model, /fixture\/plan/);
   assert.equal(system.content, "base");
 
-  const transfer = async to => tools.harness_handoff.execute("h", {to}, undefined, undefined, ctx);
+  const transfer = async mode => tools.switch_mode.execute("h", {mode}, undefined, undefined, ctx);
   assert.match(system.sections.model, /plan alone is not completion/);
   assert.match(system.sections.model, /success is verifiable/);
+  assert.equal(tools.harness_handoff, undefined);
   const originalProjection = ctx.sessionManager.buildSessionProjection;
-  const call = {type:"toolCall", id:"h", name:"harness_handoff", arguments:{to:"executor"}};
-  // Prior activity cannot substitute for a visible decision at the transfer.
-  for (const content of [
-    [call], [{type:"text", text:"  "}, call], [{type:"thinking", thinking:"private"}, call],
-    [{type:"text", text:"prior plan"}, {...call, id:"stale"}],
-  ]) {
-    ctx.sessionManager.buildSessionProjection = () => ({messages:[
-      {role:"user", content:"task"},
-      {role:"assistant", content:[{type:"toolCall", id:"r", name:"read", arguments:{path:"file"}}]},
-      {role:"toolResult", toolName:"read", toolCallId:"r", isError:false, content:[{type:"text", text:"result"}]},
-      {role:"assistant", content},
-    ], entries:[]});
-    await assert.rejects(transfer("executor"), /Plan handoff requires visible text/);
-  }
+  const call = {type:"toolCall", id:"h", name:"switch_mode", arguments:{mode:"execute"}};
+  ctx.sessionManager.buildSessionProjection = () => ({messages:[{role:"assistant", content:[call]}], entries:[]});
+  await assert.rejects(transfer("review"), /Invalid switch/);
+  assert.deepEqual((await transfer("execute")).details, {from:"plan", to:"executor"});
   // A handoff is refused when the target model could not fit the current
   // assistant message even after compaction.
   ctx.sessionManager.buildSessionProjection = () => ({messages:[
     {role:"assistant", content:[{type:"text", text:"x".repeat(50000)}, call], stopReason:"toolUse"}
   ], entries:[]});
-  await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
+  await assert.rejects(transfer("execute"), /Mode switch blocked: fixture\/exec context window/);
   // Default reserveTokens exceeds an 8K/16K model window, but short projections
   // still fit the model and must not be rejected.
   const shortMessages = [
@@ -448,7 +439,7 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
     messages: shortMessages,
     entries: shortMessages.map(message => ({sourceEntry:{type:"message"}, messages:[message]})),
   });
-  await transfer("executor");
+  await transfer("execute");
   // Per-model compaction overrides are honored even when global settings would not fit.
   const compactionMessages = [
     {role:"user", content:"task"},
@@ -465,15 +456,15 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   }}});
   // Pi reads compaction settings for the selected virtual model, so an
   // override on the physical target must not make the guard allow the handoff.
-  await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
+  await assert.rejects(transfer("execute"), /Mode switch blocked: fixture\/exec context window/);
   pi.getSettings = () => ({compaction:{reserveTokens:16384, keepRecentTokens:20000, modelOverrides:{
     "pi-harness/orchestrator":{reserveTokens:1000, keepRecentTokens:500},
   }}});
-  await transfer("executor");
+  await transfer("execute");
   // If the retained tail cannot be compacted within the configured budget,
   // refuse instead of sending an oversized request to the smaller model.
   pi.getSettings = () => ({compaction:{reserveTokens:1000, keepRecentTokens:20000}});
-  await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
+  await assert.rejects(transfer("execute"), /Mode switch blocked: fixture\/exec context window/);
   delete pi.getSettings;
   ctx.sessionManager.buildSessionProjection = originalProjection;
   const handed = msg => [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",isError:false,details:{from:"plan",to:"executor"}}, ...msg];
@@ -496,17 +487,26 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   models[0].contextWindow = 32768;
   assert.equal(route("direct", undefined).model.id, "plan");
   models[0].contextWindow = originalPlanWindow;
-  await assert.rejects(transfer("executor"), /Invalid transfer from executor/);
+  await assert.rejects(transfer("execute"), /Invalid switch from execute/);
+  for (const phase of ["executor", "review"]) {
+    const state = {...out.state, phase};
+    route("continuation", state);
+    const {details} = await transfer("plan");
+    const replanned = route("continuation", state, [{role:"assistant"},{role:"toolResult",toolName:"switch_mode",details}]);
+    assert.equal(replanned.state.phase, "plan");
+    assert.equal(replanned.model.id, "plan");
+  }
+  route("continuation", out.state);
   await transfer("review");
   out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"executor",to:"review"}}]);
   assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "review"); assert.equal(out.thinkingLevel, "low");
   const reviewSystem = {role:"system", content:"base", sections:{model:"old"}};
   events.context_with_system({messages:[reviewSystem]}, ctx);
-  assert.match(reviewSystem.sections.model, /fixture\/plan\. Current role: review\. Thinking effort: low/);
+  assert.match(reviewSystem.sections.model, /fixture\/plan\. Current mode: review\. Thinking effort: low/);
   // Review may send the work back for multiple improvement rounds; no hard
   // revision limit or inherited flag remains in branch state.
   for (let round = 0; round < 3; round++) {
-    await transfer("executor");
+    await transfer("execute");
     out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"review",to:"executor"}}]);
     assert.equal(out.model.id, "exec"); assert.equal(out.state.phase, "executor");
     assert.equal(out.state.revision, undefined);
@@ -516,8 +516,8 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
     assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "review"); assert.equal(out.thinkingLevel, "low");
     const reviewSystem = {role:"system", content:"base", sections:{model:"old"}};
     events.context_with_system({messages:[reviewSystem]}, ctx);
-    assert.match(reviewSystem.sections.model, /Current role: review/);
-    assert.match(reviewSystem.sections.model, /avoid repeating the same issue without new evidence or progress/);
+    assert.match(reviewSystem.sections.model, /Current mode: review/);
+    assert.match(reviewSystem.sections.model, /Avoid repeating the same issue without new evidence or progress/);
     assert.doesNotMatch(reviewSystem.sections.model, /final review pass|no further handoff/);
   }
   // A stale plan→review handoff from older branches is not a valid transition.
@@ -552,7 +552,7 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   assert.equal(freshTurn.model.id, "plan"); assert.equal(freshTurn.state.phase, "plan");
   // Manually switching to a physical model removes the handoff tool; switching
   // back to Orchestrator starts a fresh planning turn even after an abort.
-  let activeTools = ["read", "harness_handoff"];
+  let activeTools = ["read", "switch_mode"];
   pi.getActiveTools = () => activeTools;
   pi.setActiveTools = names => { activeTools = names; };
   assert.equal(await run(ctx, "effort", "high"), "high");
@@ -560,7 +560,7 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   assert.deepEqual(activeTools, ["read"]);
   assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.override, undefined);
   events.model_select({model: orchestrator, previousModel: models[1]}, ctx);
-  assert.deepEqual(activeTools, ["read", "harness_handoff"]);
+  assert.deepEqual(activeTools, ["read", "switch_mode"]);
   assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.override, undefined);
   out = route("user", out.state, [
     {role:"assistant", stopReason:"aborted"}, {role:"user", content:"continue"},
@@ -613,7 +613,7 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   models.shift();
   assert.throws(() => route("user", undefined, []), /unavailable or disabled: fixture\/plan/);
   ctx.model = models[0];
-  const physicalPrompt = {systemPromptOptions:{selectedTools:["read","harness_handoff"], sections:{model:"unchanged"}}};
+  const physicalPrompt = {systemPromptOptions:{selectedTools:["read","switch_mode"], sections:{model:"unchanged"}}};
   events.before_agent_start(physicalPrompt, ctx);
   assert.deepEqual(physicalPrompt.systemPromptOptions.selectedTools, ["read"]);
   assert.equal(physicalPrompt.systemPromptOptions.sections.model, "unchanged");
@@ -662,6 +662,27 @@ test("planning threshold compaction uses effective projection without double-cou
   }];
   ctx.sessionManager.buildSessionProjection = () => ({messages:withUsage, entries:[]});
   assert.equal(events.session_before_compact({reason:"threshold"}, ctx), undefined);
+});
+
+test("execution without review closes its index before later turns on the same model", () => {
+  const result = {role:"toolResult", toolCallId:"r", timestamp:42, toolName:"read", content:"raw"};
+  const entries = [{type:"message", id:"one", message:result}];
+  const ids = resultIndex(entries);
+  assert.deepEqual([...resultIndex([...entries, {...entries[0], id:"two"}]).values()], [""]);
+  const projected = projectRoleContext([
+    {role:"user", content:"implement"},
+    {role:"assistant", content:[{type:"toolCall", name:"switch_mode", id:"m"}]},
+    {role:"toolResult", toolName:"switch_mode", toolCallId:"m", details:{from:"plan", to:"executor"}},
+    {role:"assistant", content:[{type:"toolCall", name:"read", id:"r", arguments:{path:"file"}}]},
+    result,
+    {role:"assistant", stopReason:"stop", content:"done"},
+    {role:"user", content:"next task"},
+    {role:"assistant", stopReason:"stop", content:"next answer"},
+    {role:"user", content:"another task"},
+  ], {role:"plan", resultIds:ids, planKey:"fixture/a", executorKey:"fixture/a"});
+  assert.match(projected[3].content[0].text, /read: file \[result:one\]/);
+  assert.equal(projected[4].content, "next task");
+  assert.equal(projected[5].content, "next answer");
 });
 
 test("role projection keeps valid planning context and preserves executor history", t => {
