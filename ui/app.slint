@@ -37,7 +37,7 @@ import { Sidebar } from "components/sidebar.slint";
 import { Workbench } from "components/workbench.slint";
 import { HarnessSettings } from "components/harness_settings.slint";
 import { TerminalRun } from "components/terminal.slint";
-import { WorkbenchRow } from "types.slint";
+import { GitCommitItem, WorkbenchRow } from "types.slint";
 import { MessageList } from "components/message_list.slint";
 import { Composer } from "components/composer.slint";
 import { AnalyticsView } from "components/analytics_view.slint";
@@ -115,6 +115,13 @@ export component MainWindow inherits Window {
     in-out property <bool> workbench-failed;
     in-out property <bool> workbench-can-create;
     in-out property <bool> workbench-git-diff;
+    in-out property <bool> workbench-git-ready;
+    in-out property <string> workbench-git-repo;
+    in-out property <string> workbench-git-branch;
+    in-out property <int> workbench-git-staged;
+    in-out property <int> workbench-git-changes;
+    in-out property <bool> workbench-git-pending;
+    in-out property <[GitCommitItem]> workbench-git-timeline;
     in-out property <string> workbench-output;
     in-out property <[WorkbenchRow]> workbench-rows;
     in-out property <[WorkbenchRow]> workbench-actions;
@@ -143,16 +150,28 @@ export component MainWindow inherits Window {
         root.workbench-open = false;
         root.workbench-seq += 1;
         root.workbench-busy = false;
+        root.workbench-git-pending = false;
     }
     function run-workbench(action: string, input: string) {
         let is-tab = action == "files" || action == "git" || action == "side" || action == "terminal" || action == "memory";
         let switched = is-tab && action != root.workbench-tab;
         if is-tab { root.workbench-tab = action; }
         if switched {
+            root.workbench-git-diff = false;
+            root.workbench-root-name = "";
             root.workbench-rows = [];
             root.workbench-actions = [];
             root.workbench-output = "";
+            root.workbench-git-ready = false;
+            root.workbench-git-repo = "";
+            root.workbench-git-branch = "";
+            root.workbench-git-staged = 0;
+            root.workbench-git-changes = 0;
+            root.workbench-git-timeline = [];
         }
+        let is-git = action == "git" || action.starts-with("git:");
+        let git-navigation = action == "git:diff" || action == "git:index" || action == "git" || action == "git:back" || action == "git:select" || action == "git:back-diff" || action == "git:commit-view";
+        root.workbench-git-pending = is-git && git-navigation;
         root.workbench-busy = true;
         root.workbench-failed = false;
         root.workbench-seq += 1;
@@ -1056,6 +1075,13 @@ export component MainWindow inherits Window {
                     terminal-active: root.terminal-active;
                     can-create: root.workbench-can-create;
                     git-diff: root.workbench-git-diff;
+                    git-ready: root.workbench-git-ready;
+                    git-repo: root.workbench-git-repo;
+                    git-branch: root.workbench-git-branch;
+                    git-staged: root.workbench-git-staged;
+                    git-changes: root.workbench-git-changes;
+                    git-pending: root.workbench-git-pending;
+                    git-timeline: root.workbench-git-timeline;
                     root-name: root.workbench-root-name;
                     terminal-event(op, data, a, b) => { root.terminal-event(op, data, a, b); }
                     actions: root.workbench-actions;

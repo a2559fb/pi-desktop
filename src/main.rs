@@ -1687,11 +1687,11 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         (
             "git",
             vec![
-                ("group", "已暂存的更改", "1"),
+                ("group", "暂存的更改", "1"),
                 ("git:index", "src/main.rs", "M"),
                 ("group", "更改", "2"),
                 ("git:diff", "ui/app.slint", "M"),
-                ("git:diff", "assets/icons/file.svg", "?"),
+                ("git:diff", "assets/icons/file.svg", "U"),
             ],
         ),
         (
@@ -1837,6 +1837,73 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
             "".into()
         });
         ui.set_workbench_git_diff(false);
+        ui.set_workbench_git_ready(tab == "git");
+        ui.set_workbench_git_pending(false);
+        ui.set_workbench_git_repo(if tab == "git" {
+            "taskgraph".into()
+        } else {
+            "".into()
+        });
+        ui.set_workbench_git_branch(if tab == "git" {
+            "dev/v0.2.0".into()
+        } else {
+            "".into()
+        });
+        ui.set_workbench_git_staged(if tab == "git" { 1 } else { 0 });
+        ui.set_workbench_git_changes(if tab == "git" { 2 } else { 0 });
+        ui.set_workbench_git_timeline(if tab == "git" {
+            ModelRc::from(Rc::new(VecModel::from(vec![
+                GitCommitItem {
+                    hash: "c14f076".into(),
+                    short: "c14f076".into(),
+                    subject: "feat: 优化侧栏 Git 提交与时间线".into(),
+                    author: "Pi".into(),
+                    date: "2026-12-28".into(),
+                    refs: ModelRc::from(Rc::new(VecModel::from(vec![GitRefItem {
+                        label: "dev/v0.2.0".into(),
+                        kind: "head".into(),
+                    }]))),
+                },
+                GitCommitItem {
+                    hash: "b82d251".into(),
+                    short: "b82d251".into(),
+                    subject: "fix: 修复多仓库变更分组计数".into(),
+                    author: "Pi".into(),
+                    date: "2026-12-27".into(),
+                    refs: ModelRc::from(Rc::new(VecModel::from(vec![
+                        GitRefItem {
+                            label: "origin/dev/v0.2.0".into(),
+                            kind: "remote".into(),
+                        },
+                        GitRefItem {
+                            label: "local/feature".into(),
+                            kind: "local".into(),
+                        },
+                    ]))),
+                },
+                GitCommitItem {
+                    hash: "92b5500".into(),
+                    short: "92b5500".into(),
+                    subject: "style: 调整差异视图行内配色".into(),
+                    author: "Pi".into(),
+                    date: "2026-12-26".into(),
+                    refs: ModelRc::from(Rc::new(VecModel::from(vec![GitRefItem {
+                        label: "v0.2.0".into(),
+                        kind: "tag".into(),
+                    }]))),
+                },
+                GitCommitItem {
+                    hash: "a6f9321".into(),
+                    short: "a6f9321".into(),
+                    subject: "docs: 补充工作台 Git 操作说明".into(),
+                    author: "Pi".into(),
+                    date: "2026-12-25".into(),
+                    refs: ModelRc::default(),
+                },
+            ])))
+        } else {
+            ModelRc::default()
+        });
         ui.set_workbench_actions(if tab == "git" {
             ModelRc::from(Rc::new(VecModel::from(vec![
                 WorkbenchRow {
@@ -1872,15 +1939,14 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         .expect("workbench preview");
     }
     ui.set_workbench_tab("git".into());
-    ui.set_workbench_output("src/main.rs".into());
+    ui.set_workbench_output("c14f076 · feat: 优化侧栏 Git 提交与时间线".into());
     ui.set_workbench_root_name("taskgraph".into());
+    ui.set_workbench_git_ready(false);
+    ui.set_workbench_git_diff(true);
+    ui.set_workbench_git_pending(false);
+    ui.set_workbench_git_repo("".into());
+    ui.set_workbench_git_timeline(ModelRc::default());
     ui.set_workbench_actions(ModelRc::from(Rc::new(VecModel::from(vec![
-        WorkbenchRow {
-            label: "Back to changes".into(),
-            action: "git:back-diff".into(),
-            value: "src/main.rs".into(),
-            ..Default::default()
-        },
         WorkbenchRow {
             label: "Stage".into(),
             action: "git:stage".into(),

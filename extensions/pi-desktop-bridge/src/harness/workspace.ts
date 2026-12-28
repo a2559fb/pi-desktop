@@ -5,8 +5,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { agentDir, readHarness, type HarnessOptions } from "./config.ts";
 import { readJsonFile } from "../config-core.ts";
 
-export interface Row { label: string; action: string; value: string; detail?: string; depth?: number }
-export interface Panel { text: string; rows?: Row[]; actions?: Row[]; root?: string; side?: {question:string; answer:string; thinking?:string; model?:string}[] }
+export interface Row { label: string; action: string; value: string; detail?: string; depth?: number; meta?: string }
+export interface GitRef { label: string; kind: "head" | "local" | "remote" | "tag" }
+export interface GitCommit { hash: string; short: string; subject: string; author: string; date: string; refs: GitRef[] }
+export interface GitInfo { repo: string; branch: string; staged: number; changes: number; commits: GitCommit[] }
+export interface Panel { text: string; rows?: Row[]; actions?: Row[]; root?: string; side?: {question:string; answer:string; thinking?:string; model?:string}[]; git?: GitInfo }
 export type Translator = (en: string, zh: string) => string;
 const denied = /^(?:\.{1,2}|\.git|\.pi|\.ssh|\.gnupg|\.env(?:\..*)?|auth\.json|credentials?(?:\..*)?|id_(?:rsa|ed25519)|.*\.(?:p12|pem|key))$/i;
 function allowed(name: string) {
@@ -114,6 +117,13 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       const patch = op === "index" ? await diff("--cached") : await diff();
       return {text:input,root,actions:[row(t("Back","返回"),"back-diff"),row(op === "index" ? t("Unstage","取消暂存") : t("Stage","暂存"),op === "index" ? "unstage":"stage",input),...(op === "diff" ? [row(t("Discard changes","放弃更改"),"discard",input)] : [])],rows:(patch || await preview(file)).split("\n").slice(0,1000).map(label=>({label,action:"line",value:""}))};
     }
+    if (area === "git" && (op === "commit-view" || op === "show")) {
+      const hash = input.trim();
+      if (!/^[0-9a-f]{7,40}$/i.test(hash)) throw new Error("Invalid commit");
+      const show = await git("show","--no-ext-diff","--no-textconv","--no-color","--format=fuller","--stat","--patch",hash,"--");
+      const subject = (await git("log","-1","--pretty=%s",hash)).trim();
+      return {text:`${hash.slice(0,8)} · ${subject}`,root,actions:[row(t("Back","返回"),"back-diff")],rows:show.split("\n").slice(0,1000).map(label=>({label,action:"line",value:""}))};
+    }
     if (area === "git" && op === "back-diff") return {...await list(t),root};
     const relative = (value:string) => root && value.startsWith(`${root}/`) ? value.slice(root.length+1) : value;
     const target = relative(input);
@@ -160,19 +170,45 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
     async function list(t:Translator):Promise<Panel> {
       const files = (await git("status","--porcelain=v1","--no-renames","-z","--untracked-files=all")).split("\0");
       const rows:Row[] = [];
-      let staged = 0;
+      let staged = 0, changes = 0;
       for (const isStaged of [true,false]) {
         const group:Row[] = [];
+        let count = 0;
         for (const item of files) {
           const name = item.slice(3), status = item[isStaged?0:1];
           if (!name || status === " " || (isStaged && status === "?") || !name.split("/").every(allowed)) continue;
-          group.push(row(name,isStaged?"index":"diff",name,status)); staged += Number(isStaged);
-          if (group.length >= 150) break;
+          count += 1;
+          if (group.length >= 150) continue;
+          group.push(row(name,isStaged?"index":"diff",name,status === "?" ? "U" : status));
         }
-        if (group.length) rows.push({label:isStaged?t("Staged changes","暂存更改"):t("Changes","更改"),action:"group",value:isStaged?"index":"diff",detail:String(group.length)},...group);
+        if (isStaged) staged = count; else changes = count;
+        if (group.length) rows.push({label:isStaged?t("Staged Changes","暂存的更改"):t("Changes","更改"),action:"group",value:isStaged?"index":"diff",detail:String(count)},...group);
       }
-      const branch = (await git("branch","--show-current")).trim() || "HEAD";
-      return {text:`${basename(cwd)} · ${branch}`,root,rows,actions:[
+      const branch = (await git("branch","--show-current")).trim() || (await git("rev-parse","--short","--verify","--quiet","HEAD").catch(()=>"HEAD")).trim() || "HEAD";
+      const commits:GitCommit[] = [];
+      try {
+        await git("rev-parse","--verify","--quiet","HEAD");
+        const log = await git("log","-n","40","--date=short","--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1e");
+        for (const entry of log.split("\x1e")) {
+          const line = entry.replace(/^[\r\n]+|[\r\n]+$/g, "");
+          if (!line) continue;
+          const [hash, short, subject, author, date, decoration = ""] = line.split("\x1f");
+          if (!hash || !short || subject === undefined) continue;
+          const refs:GitRef[] = [];
+          for (const raw of decoration.split(",").map(value => value.trim()).filter(Boolean)) {
+            if (raw.startsWith("HEAD -> ")) refs.push({label:raw.slice(8),kind:"head"});
+            else if (raw === "HEAD") refs.push({label:"HEAD",kind:"head"});
+            else if (raw.startsWith("tag: ")) refs.push({label:raw.slice(5),kind:"tag"});
+            else {
+              const name = raw.includes(" -> ") ? raw.split(" -> ").pop()! : raw;
+              refs.push({label:name,kind:name.includes("/") ? "remote" : "local"});
+            }
+          }
+          commits.push({hash, short, subject, author: author ?? "", date: date ?? "", refs});
+        }
+      } catch { /* An initialized repository may not have a first commit yet. */ }
+      const repo = basename(cwd);
+      return {text:`${repo} · ${branch}`,root,rows,git:{repo,branch,staged,changes,commits},actions:[
         row(t("Stage all","全部暂存"),"stage-all"),row(t("Unstage all","全部取消暂存"),"unstage-all"),row(t("Discard all","全部放弃"),"discard-all"),row(staged?t("Commit staged","提交暂存"):t("Nothing staged","没有暂存"),"commit"),
       ]};
     }

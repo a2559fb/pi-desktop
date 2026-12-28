@@ -302,6 +302,21 @@ export struct WorkbenchRow {
     detail: string,
     action: string,
     value: string,
+    meta: string,
+}
+
+export struct GitRefItem {
+    label: string,
+    kind: string, // "head" | "local" | "remote" | "tag"
+}
+
+export struct GitCommitItem {
+    hash: string,
+    short: string,
+    subject: string,
+    author: string,
+    date: string,
+    refs: [GitRefItem],
 }
 
 export struct TreeProcessItem {

@@ -260,11 +260,12 @@ export component ActionButton inherits Rectangle {
     in property <length> font-size: Theme.text-sm;
     in property <length> pad-h: 12px;
     in property <length> icon-size: 15px;
+    in property <bool> full-width: false;
     callback clicked;
 
     height: btn-height;
     vertical-stretch: 0;
-    horizontal-stretch: 0;
+    horizontal-stretch: root.full-width ? 1 : 0;
     border-radius: Theme.radius-sm;
     background: {
         if (disabled) { return Theme.bg-surface; }
@@ -801,9 +802,11 @@ export component FlatSelect inherits Rectangle {
 
 export component FlatTextArea inherits Rectangle {
     callback committed(string);
+    callback submitted(string);
     in-out property <string> text: "";
     in property <string> placeholder: "";
     in property <bool> monospace: true;
+    in property <bool> submit-shortcut: false;
     in property <length> font-size: 13.5px;
 
     background: Theme.bg-input;
@@ -840,7 +843,23 @@ export component FlatTextArea inherits Rectangle {
                 single-line: false;
                 wrap: word-wrap;
                 text <=> root.text;
+                key-pressed(event) => {
+                    if (root.submit-shortcut && event.text == Key.Return && event.modifiers.control) {
+                        root.submitted(self.text);
+                        return accept;
+                    }
+                    reject
+                }
             }
         }
+    }
+
+    // The empty-state placeholder is painted behind the scroll view, so route
+    // clicks on it to the editor until the input owns focus.
+    if root.text == "" && root.placeholder != "" && !inp.has-focus : TouchArea {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        mouse-cursor: pointer;
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        clicked => { inp.focus(); }
     }
 }

@@ -1380,3 +1380,39 @@ msgstr "状态广播"
 
 msgid "Custom API"
 msgstr "自定义 API"
+
+msgid "Source Control"
+msgstr "源代码管理"
+
+msgid "Message (Ctrl+Enter to commit)"
+msgstr "消息（Ctrl+Enter 提交）"
+
+msgid "Message (Ctrl+Enter to commit on \"{}\")"
+msgstr "消息（Ctrl+Enter 在“{}”上提交）"
+
+msgid "Stage changes to commit"
+msgstr "暂存更改后提交"
+
+msgid "Stage changes before committing"
+msgstr "请先暂存要提交的更改"
+
+msgid "Unstage all"
+msgstr "全部取消暂存"
+
+msgid "Stage all"
+msgstr "全部暂存"
+
+msgid "Discard all"
+msgstr "全部放弃"
+
+msgid "Toggle timeline"
+msgstr "折叠/展开时间线"
+
+msgid "Timeline"
+msgstr "时间线"
+
+msgid "No commits yet"
+msgstr "暂无提交"
+
+msgid "No changes"
+msgstr "没有更改"

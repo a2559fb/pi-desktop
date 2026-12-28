@@ -1,4 +1,4 @@
-import { ChatTurnItem, WorkbenchRow } from "../types.slint";
+import { ChatTurnItem, GitCommitItem, WorkbenchRow } from "../types.slint";
 import { Theme, Interaction, TooltipHub } from "../theme.slint";
 import { IconButton, ActionButton, FlatInput, FlatTextArea, ScrollView } from "common.slint";
 import { Terminal, TerminalRun } from "terminal.slint";
@@ -15,6 +15,13 @@ export component Workbench inherits Rectangle {
     in property <string> terminal-active;
     in property <bool> can-create;
     in property <bool> git-diff;
+    in property <bool> git-ready;
+    in property <string> git-repo;
+    in property <string> git-branch;
+    in property <int> git-staged;
+    in property <int> git-changes;
+    in property <bool> git-pending;
+    in property <[GitCommitItem]> git-timeline;
     in property <string> output;
     in property <string> root-name;
     in property <bool> busy;
@@ -34,23 +41,33 @@ export component Workbench inherits Rectangle {
     private property <bool> capture;
     private property <bool> saving;
     private property <string> note;
-    private property <string> path;
+    private property <bool> showing-changes: root.tab == "git" && root.git-ready && !root.git-diff;
+    // Route from the displayed panel, never from an in-flight request.
+    private property <string> git-back: root.git-diff ? "git:back-diff" : root.root-name != "" ? "git:back" : "";
     private property <string> selected;
     private property <string> commit;
-    private property <bool> committing;
+    private property <bool> submitting;
     private property <bool> collapse-index;
     private property <bool> collapse-changes;
-    changed tab => { root.path = ""; root.editing = false; root.query = ""; root.committing = false; root.selected = ""; }
+    private property <bool> collapse-timeline;
+    private property <length> timeline-height: root.collapse-timeline ? 34px : 180px;
+    changed tab => { root.editing = false; root.query = ""; root.submitting = false; root.selected = ""; }
     changed busy => {
         if !self.busy && self.saving { self.saving = false; if !self.failed { self.editing = false; } }
         if !self.busy && self.pending != "" { if self.failed && self.question == "" { self.question = self.pending; } self.pending = ""; }
-        if !self.busy && self.committing && !self.failed { self.commit = ""; self.committing = false; }
+        if !self.busy && self.submitting { if !self.failed { self.commit = ""; } self.submitting = false; }
+    }
+    function commit-staged(message: string) {
+        if !root.busy && message != "" && root.git-staged > 0 {
+            root.commit = message;
+            root.submitting = true;
+            root.open("git:commit", message);
+        }
     }
     function open(action: string, value: string) {
         if root.busy { return; }
         if root.tab == "memory" && (action == "memory:search" || action == "memory") { root.editing = false; }
-        if action == "git:diff" || action == "git:index" || action == "git:back-diff" { root.path = value; }
-        if action == "git:back" || action == "git:back-diff" { root.committing = false; }
+
         if action == "files:select" || action == "files:expand" { root.selected = value; }
         if action == "memory" || action == "memory:save" || action == "memory:revise" || action == "memory:capture" { root.query = ""; }
         root.request(action, value);
@@ -81,7 +98,7 @@ export component Workbench inherits Rectangle {
             Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.border-subtle; }
         }
         VerticalLayout {
-            padding: 12px; spacing: 10px; vertical-stretch: 1;
+            padding: 12px; spacing: 8px; vertical-stretch: 1;
             HorizontalLayout {
                 height: 30px; spacing: 4px;
                 if root.tab == "terminal" : HorizontalLayout {
@@ -104,9 +121,12 @@ export component Workbench inherits Rectangle {
                 }
                 if root.tab != "terminal" : HorizontalLayout {
                     spacing: 4px; horizontal-stretch: 1;
-                    if root.tab == "git" && root.root-name != "" : IconButton { icon: @image-url("../../assets/icons/arrow-left.svg"); tooltip: @tr("Back to repositories"); clicked => { root.open("git:back", ""); } }
-                    if root.tab == "git" && root.git-diff : IconButton { icon: @image-url("../../assets/icons/arrow-left.svg"); tooltip: @tr("Back to changes"); clicked => { root.open("git:back-diff", ""); } }
-                    Text { text: root.tab == "files" ? @tr("Files") : root.tab == "git" ? "Git" : root.tab == "side" ? @tr("Side question") : @tr("Branch memory"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                    if root.tab == "git" && root.git-back != "" : IconButton {
+                        icon: @image-url("../../assets/icons/arrow-left.svg");
+                        tooltip: root.git-back == "git:back-diff" ? @tr("Back to changes") : @tr("Back to repositories");
+                        clicked => { root.open(root.git-back, ""); }
+                    }
+                    Text { text: root.tab == "files" ? @tr("Files") : root.tab == "git" ? @tr("Source Control") : root.tab == "side" ? @tr("Side question") : @tr("Branch memory"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                     if root.tab == "memory" : IconButton { icon: @image-url("../../assets/icons/plus.svg"); tooltip: @tr("Save note"); clicked => { root.capture = false; root.note-id = ""; root.note = ""; root.editing = true; } }
                     if root.tab == "memory" : IconButton { icon: @image-url("../../assets/icons/git-fork.svg"); tooltip: @tr("Session Tree & Fork"); clicked => { root.tree(); } }
                     if root.tab == "files" && root.selected != "" : IconButton { icon: @image-url("../../assets/icons/external-link.svg"); tooltip: @tr("Open with system default"); clicked => { root.request("files:open", root.selected); } }
@@ -118,15 +138,29 @@ export component Workbench inherits Rectangle {
                     }
                 }
             }
-            if root.tab == "git" && !root.committing && !root.git-diff : HorizontalLayout {
-                height: 30px; spacing: 6px;
-                Text { text: root.output; color: Theme.text-secondary; font-size: Theme.text-sm; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                ActionButton { label: @tr("Commit"); primary: true; btn-height: 28px; clicked => { root.committing = true; } }
-            }
-            if root.tab == "git" && root.committing : VerticalLayout {
-                spacing: 7px;
-                FlatTextArea { height: 86px; text <=> root.commit; monospace: false; }
-                HorizontalLayout { alignment: end; spacing: 6px; ActionButton { label: @tr("Cancel"); clicked => { root.committing = false; } } ActionButton { label: @tr("Commit staged changes"); primary: true; disabled: root.commit == "" || root.busy; clicked => { root.open("git:commit", root.commit); } } }
+            if root.showing-changes : VerticalLayout {
+                spacing: 6px; vertical-stretch: 0; min-height: 0px;
+                FlatTextArea {
+                    height: 58px;
+                    text <=> root.commit;
+                    monospace: false;
+                    font-size: 13px;
+                    placeholder: root.git-branch == "" ? @tr("Message (Ctrl+Enter to commit)") : @tr("Message (Ctrl+Enter to commit on \"{}\")", root.git-branch);
+                    submit-shortcut: true;
+                    submitted(v) => { root.commit-staged(v); }
+                }
+                ActionButton {
+                    label: @tr("Commit");
+                    icon: @image-url("../../assets/icons/check.svg");
+                    has-icon: true;
+                    primary: true;
+                    full-width: true;
+                    btn-height: 30px;
+                    disabled: root.commit == "" || root.git-staged == 0 || root.busy || root.git-pending;
+                    tooltip: root.git-staged == 0 ? @tr("Stage changes to commit") : @tr("Commit staged changes");
+                    clicked => { root.commit-staged(root.commit); }
+                }
+                if root.git-staged == 0 && root.git-changes > 0 : HorizontalLayout { height: 16px; vertical-stretch: 0; Text { text: @tr("Stage changes before committing"); color: Theme.text-muted; font-size: 11px; vertical-alignment: center; } }
             }
             if root.tab == "memory" && !root.editing : FlatInput { text <=> root.query; placeholder: @tr("Search notes and conversation"); accepted(v) => { root.open(v == "" ? "memory" : "memory:search", v); } }
             if root.tab == "memory" && root.editing : VerticalLayout {
@@ -137,22 +171,31 @@ export component Workbench inherits Rectangle {
             if root.tab == "terminal" && !root.failed && !root.busy : Terminal { runs: root.runs; vertical-stretch: 1; min-width: 0px; send(op, data, a, b) => { root.terminal-event(op, data, a, b); } }
             if (root.tab != "terminal" && root.tab != "side") || (root.tab == "terminal" && (root.failed || root.busy)) : scroll := ScrollView {
                 min-width: 0px; vertical-stretch: 1; content-width: self.visible-width; content-height: body.preferred-height;
+                min-height: root.showing-changes ? 0px : 50px;
+                max-height: root.showing-changes ? body.preferred-height : 100000px;
                 changed content-height => { if root.tab == "side" { self.content-y = Math.min(0px, self.visible-height - self.content-height); } }
                 body := VerticalLayout {
-                    width: scroll.visible-width; alignment: start; spacing: root.tab == "git" ? 0px : 5px; padding-right: 6px;
-                    if root.tab == "git" && root.git-diff : HorizontalLayout {
+                    width: scroll.visible-width; alignment: start; spacing: root.tab == "git" ? (root.git-diff ? 8px : 0px) : 5px; padding-right: 6px;
+                    if root.tab == "git" && root.git-diff && root.actions.length > 0 : HorizontalLayout {
                         height: 30px; spacing: 4px;
                         for action in root.actions : ActionButton { label: action.label; btn-height: 28px; font-size: 12px; danger: action.action == "git:discard"; clicked => { root.open(action.action, action.value); } }
                     }
-                    if root.tab == "git" && !root.git-diff && root.actions.length > 0 : HorizontalLayout {
-                        height: 30px; spacing: 4px;
-                        for action in root.actions : ActionButton { visible: action.action != "git:commit"; label: action.label; btn-height: 28px; font-size: 11px; danger: action.action == "git:discard-all"; clicked => { root.open(action.action, action.value); } }
-                    }
-                    if (root.tab == "files" || root.tab == "git" || root.tab == "memory") && root.output != "" && !(root.tab == "git" && root.path == "") : Rectangle {
-                        visible: root.tab != "files" || root.selected != "";
-                        border-radius: Theme.radius-sm; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+                    if ((root.tab == "files" && root.selected != "") || (root.tab == "memory" && root.output != "") || (root.tab == "git" && (root.git-diff || root.failed))) && root.output != "" : Rectangle {
+                        border-radius: Theme.radius-sm; background: root.failed ? Theme.error-soft : Theme.bg-surface; border-width: 1px; border-color: root.failed ? Theme.error : Theme.border-subtle;
                         HorizontalLayout { padding: 9px; Text { min-width: 0px; wrap: word-wrap; color: root.failed ? Theme.error : Theme.text-secondary; font-family: root.tab == "files" || root.tab == "git" ? Theme.font-mono : ""; font-size: 12px; text: root.output; horizontal-stretch: 1; } }
                         ContextMenuArea { Menu { MenuItem { title: @tr("Copy"); activated => { root.copy(root.output); } } } }
+                    }
+                    if root.tab == "git" && root.git-diff : Rectangle {
+                        background: Theme.bg-code; border-radius: Theme.radius-sm; border-width: 1px; border-color: Theme.border-subtle; clip: true;
+                        VerticalLayout {
+                            padding: 8px; spacing: 0px; alignment: start;
+                            for item in root.rows : Text {
+                                text: item.label == "" ? " " : item.label;
+                                horizontal-stretch: 1; min-width: 0px; wrap: word-wrap;
+                                font-family: Theme.font-mono; font-size: 12px;
+                                color: item.label.starts-with("+") ? Theme.success : item.label.starts-with("-") ? Theme.error : Theme.text-secondary;
+                            }
+                        }
                     }
                     for item in (root.tab == "memory" ? root.rows : []) : Rectangle {
                         min-width: 0px; clip: true; border-radius: Theme.radius-sm; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle; height: card.preferred-height;
@@ -168,11 +211,11 @@ export component Workbench inherits Rectangle {
                             Text { text: item.label; min-width: 0px; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.text-sm; }
                         }
                     }
-                    for item in (root.tab == "git" || root.tab == "files" ? root.rows : []) : row := Rectangle {
+                    for item in (((root.tab == "git" && !root.git-diff) || root.tab == "files") ? root.rows : []) : row := Rectangle {
                         property <bool> collapsed: item.action == "group" ? (item.value == "index" ? root.collapse-index : root.collapse-changes) : (item.action == "git:index" && root.collapse-index) || (item.action == "git:diff" && root.collapse-changes);
                         property <bool> line: item.action == "line";
                         property <bool> is-selected: item.detail == "selected" || item.detail == "open selected" || item.value == root.selected;
-                        height: self.line ? diff.preferred-height : self.collapsed && item.action != "group" ? 0px : 32px;
+                        height: self.line ? diff.preferred-height : self.collapsed && item.action != "group" ? 0px : 30px;
                         min-width: 0px; clip: true; border-radius: Theme.radius-sm;
                         background: self.is-selected ? Theme.bg-surface-active : touch.has-hover && !self.line ? Theme.bg-surface-hover : transparent;
                         diff := Text { visible: parent.line; width: parent.width; text: item.label == "" ? " " : item.label; wrap: word-wrap; font-family: Theme.font-mono; font-size: 12px; color: item.label.starts-with("+") ? Theme.success : item.label.starts-with("-") ? Theme.error : Theme.text-secondary; }
@@ -188,9 +231,16 @@ export component Workbench inherits Rectangle {
                             if item.action == "files:expand" || item.action == "group" : Image { width: 12px; source: (item.action == "group" ? !row.collapsed : item.detail == "open" || item.detail == "open selected") ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; }
                             if root.tab == "files" : Image { width: 14px; source: item.action == "files:expand" ? @image-url("../../assets/icons/folder.svg") : @image-url("../../assets/icons/file.svg"); colorize: Theme.text-secondary; }
                             Text { text: item.label; min-width: 0px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: item.action == "group" ? 600 : 400; }
-                            if item.action == "git:index" || item.action == "git:diff" : IconButton { size: 24px; icon-size: 13px; icon: item.action == "git:index" ? @image-url("../../assets/icons/minimize-2.svg") : @image-url("../../assets/icons/plus.svg"); tooltip: item.action == "git:index" ? @tr("Unstage") : @tr("Stage"); clicked => { root.open(item.action == "git:index" ? "git:unstage" : "git:stage", item.value); } }
-                            if item.action == "git:diff" : IconButton { size: 24px; icon-size: 13px; icon: @image-url("../../assets/icons/undo.svg"); tooltip: @tr("Discard changes"); clicked => { root.open("git:discard", item.value); } }
-                            if root.tab == "git" : Text { text: item.detail; vertical-alignment: center; color: item.detail == "D" ? Theme.error : item.detail == "?" || item.detail == "A" ? Theme.success : Theme.text-muted; font-size: 12px; }
+                            if root.tab == "git" && item.action == "group" && item.value == "index" : IconButton { opacity: root.busy ? 0.35 : (touch.has-hover ? 1.0 : 0.55); size: 24px; icon-size: 13px; icon: @image-url("../../assets/icons/minimize-2.svg"); tooltip: @tr("Unstage all"); clicked => { root.open("git:unstage-all", ""); } }
+                            if root.tab == "git" && item.action == "group" && item.value == "diff" : IconButton { opacity: root.busy ? 0.35 : (touch.has-hover ? 1.0 : 0.55); size: 24px; icon-size: 13px; icon: @image-url("../../assets/icons/plus.svg"); tooltip: @tr("Stage all"); clicked => { root.open("git:stage-all", ""); } }
+                            if root.tab == "git" && item.action == "group" && item.value == "diff" : IconButton { opacity: root.busy ? 0.35 : (touch.has-hover ? 1.0 : 0.55); size: 24px; icon-size: 13px; icon: @image-url("../../assets/icons/trash.svg"); icon-color: Theme.error; tooltip: @tr("Discard all"); clicked => { root.open("git:discard-all", ""); } }
+                            if root.tab == "git" && item.action == "group" : Rectangle {
+                                width: 22px; height: 18px; border-radius: 9px; background: Theme.accent-soft; horizontal-stretch: 0;
+                                HorizontalLayout { alignment: center; Text { text: item.detail; vertical-alignment: center; color: Theme.text-secondary; font-size: 11px; font-weight: 600; } }
+                            }
+                            if root.tab == "git" && (item.action == "git:index" || item.action == "git:diff") : IconButton { opacity: root.busy ? 0.35 : (touch.has-hover ? 1.0 : 0.55); size: 24px; icon-size: 13px; icon: item.action == "git:index" ? @image-url("../../assets/icons/minimize-2.svg") : @image-url("../../assets/icons/plus.svg"); tooltip: item.action == "git:index" ? @tr("Unstage") : @tr("Stage"); clicked => { root.open(item.action == "git:index" ? "git:unstage" : "git:stage", item.value); } }
+                            if root.tab == "git" && item.action == "git:diff" : IconButton { opacity: root.busy ? 0.35 : (touch.has-hover ? 1.0 : 0.55); size: 24px; icon-size: 13px; icon: @image-url("../../assets/icons/trash.svg"); icon-color: Theme.error; tooltip: @tr("Discard changes"); clicked => { root.open("git:discard", item.value); } }
+                            if root.tab == "git" && item.action != "group" : Text { text: item.detail; vertical-alignment: center; color: item.detail == "D" ? Theme.error : item.detail == "?" || item.detail == "A" || item.detail == "U" ? Theme.success : item.detail == "M" ? Theme.warning : Theme.text-muted; font-size: 12px; font-weight: 600; }
                         }
                         if root.tab == "files" : ContextMenuArea {
                             Menu {
@@ -207,7 +257,87 @@ export component Workbench inherits Rectangle {
                             }
                         }
                     }
+                    if root.showing-changes && root.rows.length == 0 : HorizontalLayout { padding: 8px; Text { text: @tr("No changes"); color: Theme.text-muted; font-size: Theme.text-sm; } }
                     if root.busy && root.tab != "side" && root.rows.length == 0 : Text { text: @tr("Loading…"); color: Theme.text-muted; font-size: Theme.text-sm; }
+                }
+            }
+            if root.showing-changes : Rectangle {
+                min-height: root.timeline-height; preferred-height: root.timeline-height; vertical-stretch: 0; min-width: 0px; clip: true; background: transparent;
+                VerticalLayout {
+                    spacing: 0px;
+                    Rectangle {
+                        height: 34px; border-radius: Theme.radius-sm;
+                        background: header-touch.has-hover ? Theme.bg-surface-hover : transparent;
+                        header-touch := TouchArea {
+                            enabled: !root.git-pending; mouse-cursor: pointer;
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
+                            clicked => { root.collapse-timeline = !root.collapse-timeline; }
+                        }
+                        HorizontalLayout {
+                            padding-left: 6px; padding-right: 6px; spacing: 4px;
+                            VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.collapse-timeline ? @image-url("../../assets/icons/chevron-right.svg") : @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; image-fit: contain; } }
+                            Text { text: @tr("Timeline"); color: Theme.text-secondary; font-size: Theme.text-sm; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                            if root.git-branch != "" : Rectangle {
+                                height: 18px; border-radius: 6px; background: Theme.accent-soft; max-width: 120px; clip: true; horizontal-stretch: 0;
+                                HorizontalLayout {
+                                    padding-left: 5px; padding-right: 5px; spacing: 3px; alignment: center;
+                                    VerticalLayout { alignment: center; Image { width: 9px; height: 9px; source: @image-url("../../assets/icons/git-branch.svg"); colorize: Theme.text-secondary; image-fit: contain; } }
+                                    Text { text: root.git-branch; color: Theme.text-primary; font-size: 10px; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                    if !root.collapse-timeline : timeline-scroll := ScrollView {
+                        vertical-stretch: 1; min-width: 0px; content-width: self.visible-width; content-height: timeline-body.preferred-height;
+                        timeline-body := VerticalLayout {
+                            width: timeline-scroll.visible-width; alignment: start; spacing: 0px; padding-right: 6px; padding-bottom: 4px;
+                            if root.git-timeline.length == 0 : HorizontalLayout { padding-left: 8px; padding-top: 4px; padding-bottom: 8px; Text { text: @tr("No commits yet"); color: Theme.text-muted; font-size: Theme.text-xs; } }
+                            for item[index] in root.git-timeline : Rectangle {
+                                property <bool> current: index == 0;
+                                height: 44px; min-width: 0px; clip: true;
+                                background: t-touch.has-hover ? Theme.bg-surface-hover : transparent;
+                                Rectangle {
+                                    x: 10px; y: current ? 24px : 0px; width: 1px;
+                                    height: index == root.git-timeline.length - 1 ? 0px : (current ? parent.height - 24px : parent.height);
+                                    background: Theme.border-subtle;
+                                }
+                                Rectangle {
+                                    x: current ? 5.5px : 7px; y: current ? 14.5px : 16px;
+                                    width: current ? 10px : 7px; height: current ? 10px : 7px;
+                                    border-radius: current ? 5px : 3.5px;
+                                    background: current ? Theme.bg-sidebar : Theme.text-muted;
+                                    border-width: current ? 2px : 0px; border-color: Theme.accent-solid;
+                                }
+                                t-touch := TouchArea {
+                                    enabled: !root.busy && !root.git-pending; mouse-cursor: pointer;
+                                    changed pressed => { Interaction.pointer-down = self.pressed; }
+                                    changed has-hover => { if self.has-hover { TooltipHub.enter(item.subject, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } else { TooltipHub.leave(item.subject); } }
+                                    clicked => { TooltipHub.hide(); root.open("git:commit-view", item.hash); }
+                                }
+                                HorizontalLayout {
+                                    x: 25px; y: 0px; width: parent.width - 31px; height: parent.height;
+                                    padding-top: 5px; padding-bottom: 5px; spacing: 1px;
+                                    VerticalLayout {
+                                        spacing: 2px; horizontal-stretch: 1; alignment: start;
+                                        Text { text: item.subject; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: current ? 600 : 400; overflow: elide; }
+                                        HorizontalLayout {
+                                            spacing: 4px; height: 16px;
+                                            for tag in item.refs : Rectangle {
+                                                height: 15px; border-radius: 5px; max-width: 96px; clip: true; horizontal-stretch: 0;
+                                                background: tag.kind == "head" ? Theme.accent-soft : tag.kind == "remote" ? Theme.warning-soft : tag.kind == "tag" ? Theme.success-soft : Theme.bg-surface;
+                                                HorizontalLayout {
+                                                    padding-left: 4px; padding-right: 4px; spacing: 2px; alignment: center;
+                                                    if tag.kind == "head" : VerticalLayout { alignment: center; Image { width: 8px; height: 8px; source: @image-url("../../assets/icons/git-branch.svg"); colorize: Theme.text-secondary; image-fit: contain; } }
+                                                    Text { text: tag.label; font-size: 9px; vertical-alignment: center; overflow: elide; color: tag.kind == "remote" ? Theme.warning : tag.kind == "tag" ? Theme.success : Theme.text-secondary; }
+                                                }
+                                            }
+                                            Text { text: item.short; color: Theme.text-muted; font-family: Theme.font-mono; font-size: 10px; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if root.tab == "side" : VerticalLayout {

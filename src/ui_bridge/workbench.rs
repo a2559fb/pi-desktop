@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ChatTurnItem, WorkbenchRow};
+use crate::{ChatTurnItem, GitCommitItem, GitRefItem, WorkbenchRow};
 use pi_desktop::markdown::to_slint_styled_text;
 use serde::Deserialize;
 
@@ -14,6 +14,46 @@ struct Panel {
     root: String,
     #[serde(default)]
     side: Vec<SideRow>,
+    #[serde(default)]
+    git: Option<GitInfo>,
+}
+
+#[derive(Default, Deserialize)]
+struct GitInfo {
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    branch: String,
+    #[serde(default)]
+    staged: i32,
+    #[serde(default)]
+    changes: i32,
+    #[serde(default)]
+    commits: Vec<GitCommit>,
+}
+
+#[derive(Default, Deserialize)]
+struct GitCommit {
+    #[serde(default)]
+    hash: String,
+    #[serde(default)]
+    short: String,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    refs: Vec<GitRef>,
+}
+
+#[derive(Default, Deserialize)]
+struct GitRef {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    kind: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -35,6 +75,8 @@ struct Row {
     detail: String,
     action: String,
     value: String,
+    #[serde(default)]
+    meta: String,
 }
 
 pub(crate) struct Request {
@@ -180,12 +222,57 @@ impl Request {
                 .actions
                 .first()
                 .is_some_and(|a| a.action == "git:back-diff");
+            let git_ready = panel.git.is_some();
+            let preserve_git_state = git_diff && !git_ready;
+            let git_result_ready = match self.action.as_str() {
+                "git:diff" | "git:index" | "git:commit-view" => git_diff && !panel.rows.is_empty(),
+                _ => {
+                    !git_diff
+                        && (git_ready || panel.rows.iter().any(|row| row.action == "git:select"))
+                }
+            };
+            let (git_repo, git_branch, git_staged, git_changes, timeline) = match panel.git {
+                Some(git) => (
+                    git.repo,
+                    git.branch,
+                    git.staged,
+                    git.changes,
+                    git.commits
+                        .into_iter()
+                        .map(|commit| {
+                            (
+                                commit.hash,
+                                commit.short,
+                                commit.subject,
+                                commit.author,
+                                commit.date,
+                                commit
+                                    .refs
+                                    .into_iter()
+                                    .map(|r| (r.label, r.kind))
+                                    .collect::<Vec<_>>(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                None => (String::new(), String::new(), 0, 0, Vec::new()),
+            };
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(u) = ui.upgrade() else { return };
                 if !u.get_workbench_open()
                     || u.get_workbench_seq() != self.seq
                     || u.get_workbench_session().as_str() != self.key
                 {
+                    return;
+                }
+                // Returning from a repo or commit detail must not expose an
+                // intermediate layout: keep the old page until the new rows,
+                // branch and timeline arrive together on this UI turn.
+                if u.get_workbench_git_pending() && !failed && !git_result_ready {
+                    if u.get_workbench_busy() {
+                        u.set_workbench_busy(false);
+                    }
+                    u.set_workbench_git_pending(false);
                     return;
                 }
                 if u.get_workbench_failed() != failed {
@@ -206,7 +293,56 @@ impl Request {
                 if u.get_workbench_git_diff() != git_diff {
                     u.set_workbench_git_diff(git_diff);
                 }
-                let (actions, rows) = (panel.actions, panel.rows);
+                if !preserve_git_state {
+                    if u.get_workbench_git_ready() != git_ready {
+                        u.set_workbench_git_ready(git_ready);
+                    }
+                    if u.get_workbench_git_repo().as_str() != git_repo {
+                        u.set_workbench_git_repo(git_repo.into());
+                    }
+                    if u.get_workbench_git_branch().as_str() != git_branch {
+                        u.set_workbench_git_branch(git_branch.into());
+                    }
+                    if u.get_workbench_git_staged() != git_staged {
+                        u.set_workbench_git_staged(git_staged);
+                    }
+                    if u.get_workbench_git_changes() != git_changes {
+                        u.set_workbench_git_changes(git_changes);
+                    }
+                    let timeline = timeline
+                        .into_iter()
+                        .map(|(hash, short, subject, author, date, refs)| GitCommitItem {
+                            hash: hash.into(),
+                            short: short.into(),
+                            subject: subject.into(),
+                            author: author.into(),
+                            date: date.into(),
+                            refs: ModelRc::from(Rc::new(VecModel::from(
+                                refs.into_iter()
+                                    .map(|(label, kind)| GitRefItem {
+                                        label: label.into(),
+                                        kind: kind.into(),
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ))),
+                        })
+                        .collect::<Vec<_>>();
+                    if let Some(model) =
+                        update_git_timeline(&u.get_workbench_git_timeline(), timeline)
+                    {
+                        u.set_workbench_git_timeline(model);
+                    }
+                }
+                let actions = if git_diff {
+                    panel
+                        .actions
+                        .into_iter()
+                        .filter(|a| a.action != "git:back-diff")
+                        .collect::<Vec<_>>()
+                } else {
+                    panel.actions
+                };
+                let rows = panel.rows;
                 if u.get_workbench_tab() == "side" && !panel.side.is_empty() {
                     let turns: Vec<ChatTurnItem> = panel
                         .side
@@ -297,6 +433,7 @@ impl Request {
                             detail: r.detail.into(),
                             action: r.action.into(),
                             value: r.value.into(),
+                            meta: r.meta.into(),
                         })
                         .collect::<Vec<_>>()
                 };
@@ -309,7 +446,52 @@ impl Request {
                 if let Some(model) = update_vec_model_in_place(&u.get_workbench_rows(), rows) {
                     u.set_workbench_rows(model);
                 }
+                if u.get_workbench_git_pending() {
+                    u.set_workbench_git_pending(false);
+                }
             });
         });
     }
+}
+
+fn update_git_timeline(
+    current: &ModelRc<GitCommitItem>,
+    items: Vec<GitCommitItem>,
+) -> Option<ModelRc<GitCommitItem>> {
+    let Some(vm) = current.as_any().downcast_ref::<VecModel<GitCommitItem>>() else {
+        return Some(ModelRc::from(Rc::new(VecModel::from(items))));
+    };
+    let old_count = vm.row_count();
+    let common = old_count.min(items.len());
+    for i in 0..common {
+        let Some(old) = vm.row_data(i) else { continue };
+        let new = &items[i];
+        let same_refs = old.refs.row_count() == new.refs.row_count()
+            && (0..old.refs.row_count()).all(|j| {
+                old.refs
+                    .row_data(j)
+                    .zip(new.refs.row_data(j))
+                    .is_some_and(|(a, b)| a.label == b.label && a.kind == b.kind)
+            });
+        if old.hash != new.hash
+            || old.short != new.short
+            || old.subject != new.subject
+            || old.author != new.author
+            || old.date != new.date
+            || !same_refs
+        {
+            vm.set_row_data(i, new.clone());
+        }
+    }
+    if items.len() > old_count {
+        for item in items.into_iter().skip(old_count) {
+            vm.push(item);
+        }
+    } else if items.len() < old_count {
+        while vm.row_count() > items.len() {
+            let last = vm.row_count() - 1;
+            vm.remove(last);
+        }
+    }
+    None
 }

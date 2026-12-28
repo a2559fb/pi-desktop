@@ -126,6 +126,7 @@ pub(super) fn settings_with_providers(
                 value.into()
             },
             detail: effort.into(),
+            meta: "".into(),
         });
     }
     let mut rules = vec![];
