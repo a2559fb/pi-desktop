@@ -47,7 +47,15 @@ function resetMs(value: unknown): number | undefined {
 }
 
 function sample(provider: string, window: string, fraction: number, source: string, timestamp = Date.now(), resetAt?: number): QuotaWindow {
-  return { provider, window, remaining: Math.min(1, Math.max(0, fraction)), source, timestamp, ...(resetAt ? { resetAt } : {}) };
+  const clamped = Math.min(1, Math.max(0, fraction));
+  return { provider, window, remaining: Math.round(clamped * 1e6) / 1e6, source, timestamp, ...(resetAt ? { resetAt } : {}) };
+}
+
+function windowMinutesLabel(minutes: number, fallback: string): string {
+  if (!(minutes > 0 && Number.isInteger(minutes))) return fallback;
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
 }
 
 // Parse only documented subscription windows exposed by Pi's built-in
@@ -63,7 +71,7 @@ export function responseWindows(provider: string, headers: Record<string, string
     const utilization = name.match(/^anthropic-ratelimit-unified-(5h|7d)-utilization$/);
     if (used && value <= 100) {
       const minutes = finite(headers[`x-codex-${used[1]}-window-minutes`]);
-      const label = minutes > 0 && Number.isInteger(minutes) ? (minutes % 60 ? `${minutes}m` : `${minutes / 60}h`) : used[1];
+      const label = windowMinutesLabel(minutes, used[1]);
       const reset = resetMs(headers[`x-codex-${used[1]}-reset-at`] ?? headers[`x-codex-${used[1]}-reset`] ?? headers[`x-codex-${used[1]}-resets-at`]);
       result.push(sample(provider, label, 1 - value / 100, "HTTP", Date.now(), reset));
     } else if (utilization && value <= 1) {
@@ -72,6 +80,60 @@ export function responseWindows(provider: string, headers: Record<string, string
     }
   }
   return result;
+}
+
+type CodexWindow = {
+  used_percent?: number | string;
+  usedPercent?: number | string;
+  window_minutes?: number | string;
+  windowMinutes?: number | string;
+  reset_at?: number | string;
+  resets_at?: number | string;
+  resetAt?: number | string;
+  reset?: number | string;
+};
+
+function codexWindowRows(provider: string, limits: unknown, timestamp: number, source: string): QuotaWindow[] {
+  if (!limits || typeof limits !== "object" || Array.isArray(limits)) return [];
+  const rows: QuotaWindow[] = [];
+  for (const key of ["primary", "secondary"] as const) {
+    const item = (limits as Record<string, unknown>)[key];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const raw = item as CodexWindow;
+    const used = finite(raw.used_percent ?? raw.usedPercent);
+    if (!Number.isFinite(used) || used < 0 || used > 100) continue;
+    const minutes = finite(raw.window_minutes ?? raw.windowMinutes);
+    const label = windowMinutesLabel(minutes, key);
+    const reset = resetMs(raw.reset_at ?? raw.resets_at ?? raw.resetAt ?? raw.reset);
+    rows.push(sample(provider, label, 1 - used / 100, source, timestamp, reset));
+  }
+  return rows;
+}
+
+// Codex SSE and WebSocket streams do not expose HTTP headers to the response
+// hook. Raw provider stream events still include the backend's rate-limit
+// snapshot; parse only that documented snapshot shape and never token counts.
+export function codexStreamWindows(provider: string, data: unknown, timestamp = Date.now()): QuotaWindow[] {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+  const root = data as Record<string, unknown>;
+  const response = root.response && typeof root.response === "object" && !Array.isArray(root.response)
+    ? root.response as Record<string, unknown>
+    : undefined;
+  const nested = root.data && typeof root.data === "object" && !Array.isArray(root.data)
+    ? root.data as Record<string, unknown>
+    : undefined;
+  const candidates = [root.rate_limits, root.rateLimits, response?.rate_limits, nested?.rate_limits];
+  const seen = new Set<string>();
+  const rows: QuotaWindow[] = [];
+  for (const limits of candidates) {
+    for (const row of codexWindowRows(provider, limits, timestamp, "Stream")) {
+      const key = `${row.window}\0${row.remaining}\0${row.resetAt ?? 0}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(row);
+    }
+  }
+  return rows;
 }
 
 type Budget = { budget_duration?: string; max_budget?: number; remaining_budget?: number; spend?: number; current_spend?: number };
@@ -315,7 +377,11 @@ async function fetchQuota(api: QuotaApiConfig, fetchImpl: typeof fetch): Promise
 export function installQuota(
   pi: ExtensionAPI,
   publish: (ctx: ExtensionContext, data: QuotaWindow[], mode?: QuotaMergeMode, provider?: string, origin?: string) => void,
-  options: { config?: { quotaProviders?: Record<string, boolean>; quotaApis?: QuotaApiConfig[] }; fetch?: typeof fetch } = {},
+  options: {
+    config?: { quotaProviders?: Record<string, boolean>; quotaApis?: QuotaApiConfig[] };
+    fetch?: typeof fetch;
+    resolveProvider?: (ctx: ExtensionContext) => string | undefined;
+  } = {},
 ) {
   let stopped = false;
   let activeCtx: ExtensionContext | undefined;
@@ -398,12 +464,23 @@ export function installQuota(
     unsubscribe?.();
   });
   pi.on("after_provider_response", (event, ctx) => {
-    // A virtual model's routed response cannot safely be attributed to its
-    // wrapper or guessed provider.
-    if (!ctx.model || ctx.model.api === "pi-virtual") return;
-    const rows = responseWindows(ctx.model.provider, event.headers);
+    if (!ctx.model) return;
+    // Orchestrator virtual models need the physical dispatch target supplied by
+    // the model router; never attribute a routed response to pi-harness itself.
+    const provider = ctx.model.api === "pi-virtual" || ctx.model.provider === "pi-harness"
+      ? options.resolveProvider?.(ctx)
+      : ctx.model.provider;
+    if (!provider || provider === "pi-harness" || provider === "pi-virtual") return;
+    const rows = responseWindows(provider, event.headers);
     // An HTTP response without subscription headers is not proof that a
     // previously observed window disappeared. Only explicit samples replace it.
+    if (rows.length) publish(ctx, rows, "merge");
+  });
+  pi.on("provider_stream_event", (event, ctx) => {
+    if (!event.provider || event.provider === "pi-harness" || event.api === "pi-virtual") return;
+    const rows = codexStreamWindows(event.provider, event.data);
+    // Stream events arrive repeatedly; only rate-limit snapshots produce rows
+    // and an event without one never clears previously observed windows.
     if (rows.length) publish(ctx, rows, "merge");
   });
 }

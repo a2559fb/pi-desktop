@@ -10645,7 +10645,10 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 let mut selected: BTreeMap<(String, String), pi_desktop::protocol::QuotaWindow> =
                     BTreeMap::new();
                 for q in v.telemetry.quotas.iter().chain(v.broadcast_quotas.iter()) {
-                    if disabled.contains(q.provider.as_str()) || q.provider.trim().is_empty() {
+                    if disabled.contains(q.provider.as_str())
+                        || q.provider.trim().is_empty()
+                        || matches!(q.provider.as_str(), "pi-harness" | "pi-virtual")
+                    {
                         continue;
                     }
                     let key = (q.provider.clone(), q.window.clone());
@@ -10758,6 +10761,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     let source = match q.source.as_str() {
                         "Account" => tr("Account", "账户").to_string(),
                         "Broadcast" => tr("Broadcast", "状态广播").to_string(),
+                        "Stream" => tr("Stream", "流式响应").to_string(),
                         "API" => tr("Custom API", "自定义 API").to_string(),
                         "Provider" => tr("Provider", "扩展").to_string(),
                         other => other.to_string(),
@@ -11050,7 +11054,7 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     }
     let known_providers: Vec<String> = known_providers
         .into_iter()
-        .filter(|p| !p.trim().is_empty())
+        .filter(|p| !p.trim().is_empty() && !matches!(p.as_str(), "pi-harness" | "pi-virtual"))
         .collect();
     let src = &st.config.global_settings;
 

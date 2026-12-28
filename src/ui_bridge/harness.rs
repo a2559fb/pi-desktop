@@ -188,7 +188,7 @@ pub(super) fn settings_with_providers(
     provider_names.extend(known_providers.iter().cloned());
     let quota_toggles = provider_names
         .iter()
-        .filter(|name| !name.trim().is_empty())
+        .filter(|name| !name.trim().is_empty() && name.as_str() != "pi-harness")
         .map(|name| {
             let enabled = global
                 .get("quotaProviders")
@@ -558,5 +558,33 @@ pub(super) async fn reload_idle(
                 .await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_toggles_exclude_virtual_orchestrator_provider() {
+        let cfg = BridgeConfigData {
+            harness: json!({
+                "config": {
+                    "quota": true,
+                    "quotaProviders": {"pi-harness": false, "openai-codex": true},
+                    "quotaApis": [{"provider": "pi-harness"}, {"provider": "custom"}],
+                },
+                "local": {},
+            }),
+            ..Default::default()
+        };
+        let settings =
+            settings_with_providers(&cfg, false, &["pi-harness".into(), "openrouter".into()]);
+        let keys: Vec<String> = settings
+            .quota_providers
+            .iter()
+            .map(|item| item.key.to_string())
+            .collect();
+        assert_eq!(keys, vec!["custom", "openai-codex", "openrouter"]);
     }
 }

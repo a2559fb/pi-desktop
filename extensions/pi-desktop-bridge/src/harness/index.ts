@@ -27,7 +27,13 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
   if (config.quota && tracker) installQuota(pi, (ctx, rows, mode, provider, origin) => {
     tracker.mergeQuotas(rows, mode, provider, origin);
     tracker.emit(pi, ctx, true);
-  }, { config });
+  }, {
+    config,
+    resolveProvider: ctx => {
+      const routed = tracker.orchestration?.(ctx)?.model;
+      return routed?.split("/")[0];
+    },
+  });
   const files = explorer(pi, config.workspace);
   const git = gitPanel(pi, config.workspace);
   if (!tracker && (config.workspace.files || config.workspace.git)) workspace(pi);

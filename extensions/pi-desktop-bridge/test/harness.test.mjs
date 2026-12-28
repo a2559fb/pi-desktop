@@ -10,7 +10,7 @@ import { installHistory } from "../src/harness/history.ts";
 import { installMemory } from "../src/harness/memory.ts";
 import { installModels } from "../src/harness/models.ts";
 import { installPermissions } from "../src/harness/permissions.ts";
-import { budgetWindows, responseWindows, parseProviderQuotaEvent, parseQuotaPayload, validateQuotaApis, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
+import { budgetWindows, responseWindows, codexStreamWindows, parseProviderQuotaEvent, parseQuotaPayload, validateQuotaApis, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
 import { estimateMessagesTokens, projectRoleContext } from "../src/harness/role-context.ts";
 import { explorer, workspacePanel, workspaceSuffix } from "../src/harness/workspace.ts";
 import { TelemetryTracker } from "../src/telemetry.ts";
@@ -965,6 +965,56 @@ test("built-in OpenRouter quota query uses env auth and the account source", asy
   assert.equal(calls[0][1].redirect, "error");
   assert.deepEqual(published.at(-1)[0].map(r => [r.provider, r.window, r.remaining, r.source]), [["openrouter", "Credits", .75, "Account"]]);
   assert.equal(published.at(-1)[1], "remote");
+  events.session_shutdown({});
+});
+
+test("Codex stream rate limits and routed response headers attach to the physical provider", async t => {
+  const stream = codexStreamWindows("openai-codex", {
+    type: "codex.rate_limits",
+    rate_limits: {
+      primary: { used_percent: 25, window_minutes: 300, reset_at: 1700000000 },
+      secondary: { used_percent: 80, window_minutes: 10080, resets_at: 1700000100 },
+      credits: { balance: 12 },
+    },
+  }, 99);
+  assert.deepEqual(stream.map(r => [r.provider, r.window, r.remaining, r.source, r.timestamp, r.resetAt]), [
+    ["openai-codex", "5h", .75, "Stream", 99, 1700000000000],
+    ["openai-codex", "7d", .2, "Stream", 99, 1700000100000],
+  ]);
+  assert.deepEqual(codexStreamWindows("openai-codex", { type: "response.output_text.delta", delta: "ok" }), []);
+
+  const { pi, ctx, events } = harness(t);
+  ctx.model = { provider: "pi-harness", id: "orchestrator", api: "pi-virtual" };
+  const published = [];
+  installQuota(pi, (_ctx, rows, mode, provider, origin) => published.push([rows, mode, provider, origin]), {
+    resolveProvider: () => "openai-codex",
+  });
+  await events.session_start({}, ctx);
+  events.after_provider_response({
+    status: 200,
+    headers: {
+      "x-codex-primary-used-percent": "25",
+      "x-codex-primary-window-minutes": "300",
+      "x-codex-primary-reset-at": "1700000000",
+    },
+  }, ctx);
+  assert.deepEqual(published.at(-1)[0].map(r => [r.provider, r.window, r.remaining, r.source]), [["openai-codex", "5h", .75, "HTTP"]]);
+  events.provider_stream_event({
+    type: "provider_stream_event",
+    provider: "openai-codex",
+    api: "openai-codex-responses",
+    model: "gpt-test",
+    data: { type: "codex.rate_limits", rate_limits: { primary: { used_percent: 40, window_minutes: 300, reset_at: 1700000200 } } },
+  }, ctx);
+  assert.deepEqual(published.at(-1)[0].map(r => [r.provider, r.window, r.remaining, r.source]), [["openai-codex", "5h", .6, "Stream"]]);
+  events.provider_stream_event({
+    type: "provider_stream_event",
+    provider: "pi-harness",
+    api: "pi-virtual",
+    model: "orchestrator",
+    data: { rate_limits: { primary: { used_percent: 1, window_minutes: 60 } } },
+  }, ctx);
+  assert.equal(published.length, 2);
   events.session_shutdown({});
 });
 

@@ -9,7 +9,7 @@ import {
 } from "../types.slint";
 import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
-import { HarnessConversationCards, HarnessSettings, HarnessToolCards, HarnessWorkspaceCards } from "harness_settings.slint";
+import { HarnessConversationCards, HarnessQuotaCard, HarnessSettings, HarnessToolCards, HarnessWorkspaceCards } from "harness_settings.slint";
 
 export component SettingsView inherits Rectangle {
     in property <HarnessSettings> harness;
@@ -879,6 +879,11 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout { spacing: 8px; Text { text: @tr("Warning at %"); font-size: 13.5px; color: Theme.warning; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-warn-at; committed(_) => { root.save-status-config(); } } }
                             HorizontalLayout { spacing: 8px; Text { text: @tr("Critical at %"); font-size: 13.5px; color: Theme.error; vertical-alignment: center; } FlatInput { width: 76px; text <=> root.ctx-crit-at; committed(_) => { root.save-status-config(); } } }
                         }
+                    }
+
+                    HarnessQuotaCard {
+                        data: root.harness;
+                        save(k,v) => { root.harness-save(k,v); }
                     }
                 }
             }

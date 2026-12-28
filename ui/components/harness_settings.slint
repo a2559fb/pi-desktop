@@ -44,41 +44,50 @@ export component HarnessWorkspaceCards inherits VerticalLayout {
         CapabilityToggle { label: "Git"; description: @tr("Changes, staging, discard and commits across project repositories"); enabled: root.data.git-enabled; toggled(v) => { root.save("workspace.git", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("Interactive terminals"); description: @tr("Persistent per-conversation PTYs with multiple instances"); enabled: root.data.terminal; toggled(v) => { root.save("workspace.terminal", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("File checkpoints"); description: @tr("Current-branch checkpoints in the native session tree"); enabled: root.data.history-enabled; toggled(v) => { root.save("history", v ? "true" : "false"); } }
-        CapabilityToggle { label: @tr("Subscription quota"); description: @tr("Provider-reported windows in the Context Window popover; never guessed from local cost or rate limits"); enabled: root.data.quota; toggled(v) => { root.save("quota", v ? "true" : "false"); } }
     }
-    if root.data.quota : SectionCard {
+}
+
+export component HarnessQuotaCard inherits VerticalLayout {
+    in property <HarnessSettings> data;
+    callback save(string, string);
+    spacing: 16px;
+    SectionCard {
         title: @tr("Provider quota");
         subtitle: @tr("Shown in the Context Window popover. Providers without native support can broadcast setStatus key quota:<provider> or publish provider:quota on the extension event bus.");
-        if root.data.quota-providers.length == 0 : Text {
-            text: @tr("Providers appear here after they report quota data or after a custom API is configured.");
-            font-size: 12px;
-            color: Theme.text-muted;
-            wrap: word-wrap;
-        }
-        for provider in root.data.quota-providers : HorizontalLayout {
-            height: 38px;
-            spacing: 12px;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Text { text: provider.key; color: Theme.text-primary; font-size: Theme.text-sm; overflow: elide; }
-            }
-            VerticalLayout { alignment: center; ToggleSwitch { checked: provider.enabled; toggled(v) => { root.save("quotaProviders." + provider.key, v ? "true" : "false"); } } }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            Text { text: @tr("Custom quota HTTP APIs (JSON array)"); color: Theme.text-primary; font-size: Theme.text-sm; }
-            Text {
-                text: @tr("Each entry reads provider, url, optional env (environment variable name for the key), format, window and JSON mapping paths. Only HTTPS or localhost HTTP is allowed; credentials stay in environment variables.");
-                font-size: 11.5px;
+        CapabilityToggle { label: @tr("Subscription quota"); description: @tr("Provider-reported windows in the Context Window popover; never guessed from local cost or rate limits"); enabled: root.data.quota; toggled(v) => { root.save("quota", v ? "true" : "false"); } }
+        if root.data.quota : VerticalLayout {
+            spacing: 8px;
+            if root.data.quota-providers.length == 0 : Text {
+                text: @tr("Providers appear here after they report quota data or after a custom API is configured.");
+                font-size: 12px;
                 color: Theme.text-muted;
                 wrap: word-wrap;
             }
-            FlatTextArea {
-                height: 148px;
-                text: root.data.quota-apis;
-                monospace: true;
-                committed(v) => { if v != root.data.quota-apis { root.save("quotaApis", v); } }
+            for provider in root.data.quota-providers : HorizontalLayout {
+                height: 38px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: provider.key; color: Theme.text-primary; font-size: Theme.text-sm; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; ToggleSwitch { checked: provider.enabled; toggled(v) => { root.save("quotaProviders." + provider.key, v ? "true" : "false"); } } }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: @tr("Custom quota HTTP APIs (JSON array)"); color: Theme.text-primary; font-size: Theme.text-sm; }
+                Text {
+                    text: @tr("Each entry reads provider, url, optional env (environment variable name for the key), format, window and JSON mapping paths. Only HTTPS or localhost HTTP is allowed; credentials stay in environment variables.");
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                FlatTextArea {
+                    height: 148px;
+                    text: root.data.quota-apis;
+                    monospace: true;
+                    committed(v) => { if v != root.data.quota-apis { root.save("quotaApis", v); } }
+                }
             }
         }
     }
