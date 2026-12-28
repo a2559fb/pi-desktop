@@ -60,6 +60,7 @@ pub struct ChatMessageState {
     pub meta_line: String,
     pub image_count: usize,
     pub entry_id: Option<String>,
+    pub orchestrated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +130,49 @@ pub struct SessionViewState {
     pub attachments: Vec<PendingAttachment>,
 }
 
+/// Whether each assistant entry on the current branch was produced while the
+/// Orchestrator virtual model was selected. Entries are paired with assistant
+/// messages in branch order so switching models later cannot rewrite old turn metadata.
+pub fn orchestrated_assistants_from_entries(data: &Value) -> Vec<bool> {
+    let Some(entries) = data.get("entries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let by_id: HashMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|entry| Some((entry.get("id")?.as_str()?, entry)))
+        .collect();
+    let mut branch = Vec::new();
+    let mut current = data
+        .get("leafId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    while let Some(entry) = by_id.get(current) {
+        branch.push(*entry);
+        current = entry
+            .get("parentId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+    }
+    branch.reverse();
+    let mut selected = false;
+    let mut flags = Vec::new();
+    for entry in branch {
+        match entry.get("type").and_then(Value::as_str) {
+            Some("model_change") => {
+                selected = entry.get("provider").and_then(Value::as_str) == Some("pi-harness")
+                    && entry.get("modelId").and_then(Value::as_str) == Some("orchestrator");
+            }
+            Some("message")
+                if entry.pointer("/message/role").and_then(Value::as_str) == Some("assistant") =>
+            {
+                flags.push(selected);
+            }
+            _ => {}
+        }
+    }
+    flags
+}
+
 impl SessionViewState {
     pub fn new(session_key: String, cwd: String, session_path: Option<String>) -> Self {
         Self {
@@ -141,6 +185,14 @@ impl SessionViewState {
     }
 
     pub fn load_messages_from_rpc(&mut self, raw_messages: &[Value]) {
+        self.load_messages_from_rpc_with_orchestration(raw_messages, &[]);
+    }
+
+    pub fn load_messages_from_rpc_with_orchestration(
+        &mut self,
+        raw_messages: &[Value],
+        orchestrated_assistants: &[bool],
+    ) {
         self.history_loaded = true;
         self.messages.clear();
         self.tool_lookup.clear();
@@ -173,6 +225,16 @@ impl SessionViewState {
             }
         }
 
+        let assistant_total = raw_messages
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+            .count();
+        // Compaction removes an assistant prefix from the live message list, so
+        // pair the branch's flags with the retained assistants from the tail.
+        let flag_offset = orchestrated_assistants
+            .len()
+            .saturating_sub(assistant_total);
+        let mut assistant_idx = 0usize;
         for (idx, msg) in raw_messages.iter().enumerate() {
             let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
             let msg_ts = msg
@@ -209,11 +271,17 @@ impl SessionViewState {
                         meta_line: String::new(),
                         image_count: img_count,
                         entry_id: None,
+                        orchestrated: false,
                     });
                 }
                 "assistant" => {
-                    let parsed =
+                    let mut parsed =
                         parse_assistant_message(msg, format!("msg-{idx}"), &pending_tool_results);
+                    parsed.orchestrated = orchestrated_assistants
+                        .get(flag_offset + assistant_idx)
+                        .copied()
+                        .unwrap_or(false);
+                    assistant_idx += 1;
                     let msg_idx = self.messages.len();
                     for (tc_idx, tc) in parsed.tool_calls.iter().enumerate() {
                         self.tool_lookup.insert(tc.id.clone(), (msg_idx, tc_idx));
@@ -256,6 +324,7 @@ impl SessionViewState {
                         meta_line: meta,
                         image_count: 0,
                         entry_id: None,
+                        orchestrated: false,
                     });
                 }
                 "compactionSummary" => {
@@ -294,6 +363,7 @@ impl SessionViewState {
                         },
                         image_count: 0,
                         entry_id: None,
+                        orchestrated: false,
                     });
                 }
                 "branchSummary" => {
@@ -324,6 +394,7 @@ impl SessionViewState {
                         meta_line: String::new(),
                         image_count: 0,
                         entry_id: None,
+                        orchestrated: false,
                     });
                 }
                 "custom" => {
@@ -365,6 +436,7 @@ impl SessionViewState {
                         meta_line: String::new(),
                         image_count: 0,
                         entry_id: None,
+                        orchestrated: false,
                     });
                 }
                 _ => {}
@@ -485,12 +557,16 @@ impl SessionViewState {
                                 meta_line: String::new(),
                                 image_count: img_count,
                                 entry_id: None,
+                                orchestrated: false,
                             });
                             true
                         }
                         "assistant" => {
                             self.streaming_blocks.clear();
                             self.stream_msg_started = Some(Instant::now());
+                            let orchestrated = self.state.model.as_ref().is_some_and(|m| {
+                                m.provider == "pi-harness" && m.id == "orchestrator"
+                            });
                             let model = msg
                                 .get("model")
                                 .and_then(|v| v.as_str())
@@ -524,6 +600,7 @@ impl SessionViewState {
                                 meta_line: String::new(),
                                 image_count: 0,
                                 entry_id: None,
+                                orchestrated,
                             });
                             self.streaming_msg_idx = Some(idx);
                             true
@@ -696,6 +773,17 @@ impl SessionViewState {
                         ),
                         &HashMap::new(),
                     );
+                    // Preserve the routing identity captured at message_start instead of
+                    // letting the finalized message overwrite it with a physical model ID.
+                    parsed.orchestrated = self
+                        .streaming_msg_idx
+                        .and_then(|idx| self.messages.get(idx))
+                        .map(|m| m.orchestrated)
+                        .unwrap_or_else(|| {
+                            self.state.model.as_ref().is_some_and(|m| {
+                                m.provider == "pi-harness" && m.id == "orchestrator"
+                            })
+                        });
                     if let Some(started) = self.stream_msg_started.take() {
                         parsed.duration_ms = Some(started.elapsed().as_millis() as u64);
                     }
@@ -888,6 +976,7 @@ impl SessionViewState {
                         meta_line: format!("{before} tokens summarized"),
                         image_count: 0,
                         entry_id: None,
+                        orchestrated: false,
                     });
                 }
                 true
@@ -1194,6 +1283,7 @@ fn parse_assistant_message(
         },
         image_count: 0,
         entry_id: None,
+        orchestrated: false,
     }
 }
 

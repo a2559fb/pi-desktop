@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 不离开对话处理项目事务 | 工作台复用当前会话的工作目录、信任状态与 RPC 弹窗 | 切换会话不携带上个会话的输入、结果和授权；控制进程不运行工作台 |
 | 试验另一条实现路线 | 对话树是唯一的分支来源，文件检查点、笔记和任务跟随祖先链 | 切换对话不等于授权修改磁盘；不创建影子 Git 仓库，不重写对话记录 |
-| 支持不同成本和能力的模型 | 固定角色用 Orchestrator 虚拟模型按 plan → executor → review 路由；自主选型由主模型选择；subagent 独立于模式提供 | 默认不发额外请求；不保存第二份模型目录或凭据；subagent 与辅助模型不能自行使用工具 |
+| 支持不同成本和能力的模型 | 固定角色用 Orchestrator 虚拟模型以规划和执行为主，小任务由规划模型直接完成，复杂任务按 plan → executor → review 交接且 review 使用规划模型，可按进展多轮改进；自主选型由主模型选择；subagent 独立于模式提供 | 默认不发额外请求；不保存第二份模型目录或凭据；subagent 与辅助模型不能自行使用工具 |
 | 保持 Pi 的最小核心 | 扩展使用公开事件、工具、命令和用户配置；桌面只编排交互 | 不修改 Pi 核心，不要求安装第三方扩展，关闭模块不注册相应的工具 |
 
 `adaptive-pi` 的小样本实验中，减少强模型用量并不必然减少团队总用量，短超时下的多步委派也可能在交付前耗尽预算。因此自主模式只提供资源查询和单次咨询，不自动分派任务、派生可写子进程或声称节省费用。比较两种模式时需要固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。分支记忆采用检索与写入分离的方式，避免默认让模型归纳并持久化未经确认的结论。
@@ -24,9 +24,9 @@
 | [项目](../extensions/pi-desktop-bridge/src/harness/workspace.ts) | `workspace.files`、`workspace.git`、`workspace.terminal`；文件管理单击选中、双击系统打开及右键重命名/复制/剪切/粘贴/删除；Git 支持提交、单文件或全部暂存/取消暂存/放弃更改；工作台 `files`、`git`、`terminal`；独立入口 `/workspace` |
 | [工具](../extensions/pi-desktop-bridge/src/harness/tools.ts) | `tools.ask`、`tools.todo`；模型通过 `ask` 请求选择或文本，`todo` 管理分支任务，用户通过 `/todos` 查看 |
 | [历史](../extensions/pi-desktop-bridge/src/harness/history.ts) | `history`；原生会话树切换节点与分叉，`history:revert` 回退当前分支文件，命令 `/file-history list`、`/file-history revert [检查点 ID]` |
-| [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search` |
+| [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search`、`branch_read` |
 | [订阅额度](../extensions/pi-desktop-bridge/src/harness/quota.ts) | `quota`；仅由桌面会话进程采集，随内置遥测更新 |
-| [模型](../extensions/pi-desktop-bridge/src/harness/models.ts) | `models.mode`、`models.roles`（`plan`、`executor`、`review`、`explorer`、`side`、`title`）、`models.efforts`、`models.maxCalls`、`models.side`、`models.title`；固定角色注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，在模型选择器顶部常驻展示，使用设置中配置的角色方案；所有模式始终提供无工具 `subagent` 工具（`consult/create/send/list/close`）；`/team`、`/side`、工作台 `side` |
+| [模型](../extensions/pi-desktop-bridge/src/harness/models.ts) | `models.mode`、`models.roles`（主流程使用 `plan`、`executor`；`explorer` 仅供显式 subagent，`side`、`title` 用于辅助请求；旧 `review` 字段保留读取但不参与主流程）、`models.efforts`、`models.maxCalls`、`models.side`、`models.title`；固定角色注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，在模型选择器顶部常驻展示，使用设置中配置的角色方案；所有模式始终提供无工具 `subagent` 工具（`consult/create/send/list/close`）；`/team`、`/side`、工作台 `side` |
 | [权限](../extensions/pi-desktop-bridge/src/harness/permissions.ts) | `permissions.enabled`、`permissions.default`、`permissions.rules`；`/permissions` 查看，`/permissions reset` 清除临时授权 |
 | [定制](../extensions/pi-desktop-bridge/src/harness/customize.ts) | `customize.enabled`；`/customize` 查看策略。`skillPaths`、`promptPaths` 只加载绝对路径；`disabledSkills` 按名过滤技能并拦截显式调用；`prompt` 追加指南；`compaction` 支持 `native`、`manual` 和 `confirm`，手动压缩始终可用 |
 
@@ -45,15 +45,19 @@
 3. `session_tree` 比较实际新旧叶节点。分叉时旧运行时仅在同一进程交接来源、目标会话路径与引用，新运行时在 `session_start` 校验匹配。按共同前缀逆向撤销旧侧、正向重放新侧，合并同一路径。显式回退包含所选检查点及其后改动，成功后写入反向检查点，不移动对话叶节点到过去。
 4. 文件路径、项目、内容和权限必须匹配预期。用户核对完整列表后才逐文件替换，执行前再次检查；失败时逆序补偿，补偿失败提示人工处理。不保证跨文件原子性。取消或冲突不会撤销已经完成的对话切换，文件也不会被强行覆盖。文件恢复不改动 Git 索引和 HEAD。
 
-笔记以 `harness.memory` 追加。用户可以直接记录决策，或搜索当前分支对话，在摘录上点击加号，编辑并确认保存。保存前重新验证来源在当前投影中仍可见；修订保留原始来源，修订与遗忘通过引用旧 ID 生效，不抹除历史记录。笔记从当前祖先链还原，消息检索与旁路上下文使用 Pi 的投影，遵守上下文编辑和压缩，排除工具输出与思考块。检索返回带来源的摘录；自动召回仅把最多三条相关笔记临时插入用户消息之前，标注为参考数据，不写回系统提示词或会话。
+笔记以 `harness.memory` 追加。用户可以直接记录决策，或搜索当前分支对话，在摘录上点击加号，编辑并确认保存。保存前重新验证来源仍在当前分支且未被上下文编辑移除；修订保留原始来源，修订与遗忘通过引用旧 ID 生效，不抹除历史记录。笔记从当前祖先链还原。分支检索读取当前祖先链的原始记录（包括 Pi 压缩前的消息、工具调用与结果、摘要和笔记），不受压缩摘要对旧条目的上下文截断影响，但遵守最新的上下文编辑：移除的条目不参与检索或读取，替换内容按替换后的文本检索；隐藏思考与敏感内容不进入检索。`branch_search` 返回排序摘录与 Pi Entry ID，支持 `limit`；`branch_read` 按 Entry ID 与字符偏移分段读取完整记录。自动召回仅把最多三条相关笔记临时插入用户消息之前，标注为参考数据，不写回系统提示词或会话。
 
 ## 模型选择与记账
 
-角色值是 `provider/id`，留空继承当前模型或全局/项目默认模型。候选项来自实时 `modelRegistry`，叠加 Pi 的 `scopedModels` 和桌面显式启用列表；调用时重新校验，失效时不静默改用另一模型。`roles` 模式不再向主模型暴露 consult 工具，而是注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，由[角色路由](../extensions/pi-desktop-bridge/src/harness/model-routing.ts)将会话阶段保存在原生分支状态中；模型选择器顶部常驻 Orchestrator 选项（不单独建立 provider 分类），不提供会话内临时模型覆盖；plan、executor、review 全部使用设置中配置的角色模型，executor 未配置时使用全局/项目默认模型，review 未配置时回退到 plan。默认单模型，只有选择 Orchestrator 才启用固定流程。
+角色值是 `provider/id`，留空继承当前模型或全局/项目默认模型。候选项来自实时 `modelRegistry`，叠加 Pi 的 `scopedModels` 和桌面显式启用列表；调用时重新校验，失效时不静默改用另一模型。`roles` 模式不再向主模型暴露 consult 工具，而是注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，由[角色路由](../extensions/pi-desktop-bridge/src/harness/model-routing.ts)将会话阶段保存在原生分支状态中；模型选择器顶部常驻 Orchestrator 选项（不单独建立 provider 分类）。规划模型支持推理时，悬停或点击该行在右侧选择规划模型的思考强度：`inherit` 恢复角色配置，其余项只覆盖当前会话的规划与复查强度，不改设置、不作用于执行模型，新会话或重载后恢复。plan 使用配置的规划模型，executor 使用配置的执行模型，executor 未配置时使用全局/项目默认模型；review 固定使用规划模型与规划强度，不再读取单独的 review 模型。设置页只展示主流程的规划、执行角色；`explorer` 保留给显式 subagent，不进入主流程。默认单模型，只有选择 Orchestrator 才启用固定流程。
 
-空闲时预览下一次用户输入的规划模型，运行时通过遥测 `orchestration` 与逐请求系统提示同步实际角色和模型。推理强度按角色、模型、默认设置、中等依次回退，再按物理模型支持范围调整。不支持推理时不显示强度。
+空闲时预览规划模型与下一次请求强度，运行时通过遥测 `orchestration`（含规划预览、支持档位与会话临时覆盖）及逐请求系统提示同步实际角色和模型。推理强度按会话临时覆盖（仅规划/复查）、角色配置、模型配置、默认设置、中等依次回退，再按物理模型支持范围调整。不支持推理时不显示强度。Orchestrator 模式下消息轮次按该轮历史是否由 Orchestrator 调度显示「多角色调度」，不固定为最后一个物理模型 ID，切换当前模型不会改写已完成轮次；输入栏仍显示当前角色将使用的实际模型与强度。
 
-仅调度对话启用 `harness_handoff`。规划可直接回答问题、将纯审查任务交给审查，或在写入前交给执行。规划提前成功编辑时也会切到执行。执行完成检查后提交证据与下一步，普通命令成功不触发审查。审查可退回一次修复再复查，纯审查不能退回。交接遵守工具审批，不改变文件权限；阶段提示不是沙箱。重试沿用失败请求，压缩等直接请求不改变阶段。
+仅调度对话启用 `harness_handoff`，参数只需要目标角色，工具只返回一行继续提示，不要求模型重新撰写证据或计划。规划先判断范围：小、局部、低风险任务直接用现有工具修改和验证并作答，不因编辑或命令成功自动切换模型；复杂任务或持续改进交接给执行。规划不提供 plan → review 交接，纯审查请求由规划直接只读完成；执行完成检查后交接给 review，review 固定使用规划模型与规划强度，并基于独立规划投影查看共享分支。review 可按具体缺陷或新需求多次退回执行，执行完成后再次复查，不设置固定返工次数；提示词要求只在有新证据或明确进展时继续下一轮，避免同一问题无进展反复。交接不创建子代理、不复制上下文、不调用额外模型请求，也不改变文件权限；阶段提示不是沙箱。
+
+角色上下文按请求分离，原始会话分支和 Pi 原生树始终保留完整消息与工具输出。executor 请求使用自身上下文窗口内的完整分支；executor 超窗时 Pi 按原生策略压缩共享分支（手动 `/compact` 或溢出恢复同样适用）。plan/review 请求通过 `context_with_system` 在请求副本上生成[本地确定性角色投影](../extensions/pi-desktop-bridge/src/harness/role-context.ts)：完整保留系统提示与工具声明、用户请求、规划/复查自身消息与工具调用/结果、压缩摘要及手动历史，只把显式交接后的执行阶段整理为执行记录（路径、命令、结果状态与模型说明，完整原始输出仍留在分支）；只有显式交接进入执行阶段的消息按执行记录整理，之前手动使用同一物理模型的普通轮次保持原对话。投影不按固定字数裁剪规划/复查自身历史，不反复按预算缩减消息，不额外调用总结模型、不写入分支或改变会话树。Pi 的阈值压缩按实际生效的规划/复查投影估算，而不是执行阶段的冗余输出：仅执行模型历史较大不会触发规划压缩；当规划/复查自身有效上下文接近窗口上限时，允许 Pi 原生压缩共享分支，摘要由团队内较大窗口模型生成，原始旧条目继续保留在会话树并可经 `branch_search`/`branch_read` 找回。压缩摘要等 direct 请求选择已配置规划、执行模型中窗口较大者且不改变阶段。交给 executor 前按 Pi 实际生效的压缩参数（全局或当前 `pi-harness/orchestrator` 的 `compaction.modelOverrides`）验证完整分支经原生压缩后能容纳当前助手消息与保留尾部，无法容纳或压缩被关闭时明确拒绝并提示留在当前模型继续或收尾；交回 review 不再按固定预算阻止，由角色投影与 Pi 自然压缩处理。其他压缩失败保留 Pi 的原始错误，不静默换模型。
+
+自动重试沿用失败请求的模型、角色与强度；中断、错误或未完成的工具轮次后，只有明确的继续/恢复类短指令才恢复原角色并提交中断前已成功的交接，新的独立请求仍从 plan 开始。正常完成的用户轮次也从 plan 开始；分支切换丢弃运行时缓存，继续未完成轮次时读取当前分支保存的阶段。手动切到单模型会立即移除 `harness_handoff`、调度提示与临时强度，即使发生在同一工具轮次中也按普通单模型运行；再切回 Orchestrator 时从全新 plan 开始，不继承旧阶段或临时强度，该重置状态写入会话分支，重载后仍保持全新规划。
 
 实验性 `adaptive` 模式模型选择器没有特殊选项，所有可用模型都拥有 `harness_resources`、`harness_consult` 与 `subagent`；一次运行的 consult 次数仍由 `maxCalls` 限制，失败也计次。`subagent` 在全部模式与状态独立提供，不消耗该计数，不设置默认 Token 或时间限制，角色配置只影响候选优先级；内置旁路与标题辅助请求并发最多两个，旁路超时 120 秒，标题超时 20 秒；subagent 不受该并发与时限约束。
 

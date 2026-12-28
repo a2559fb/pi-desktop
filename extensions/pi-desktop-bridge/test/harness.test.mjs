@@ -11,6 +11,7 @@ import { installMemory } from "../src/harness/memory.ts";
 import { installModels } from "../src/harness/models.ts";
 import { installPermissions } from "../src/harness/permissions.ts";
 import { budgetWindows, responseWindows, parseProviderQuotaEvent, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
+import { estimateMessagesTokens, projectRoleContext } from "../src/harness/role-context.ts";
 import { explorer, workspacePanel, workspaceSuffix } from "../src/harness/workspace.ts";
 import { TelemetryTracker } from "../src/telemetry.ts";
 
@@ -74,16 +75,26 @@ test("config is opt-in, rejects unsafe values and merges unknown siblings", t =>
   assert.equal(readFileSync(join(agent, "pi-harness.json"), "utf8"), "broken");
 });
 
-test("user memory is append-only; abandoned branches, tool output and thinking do not leak", async t => {
-  const {ctx, pi, events, entries, append} = harness(t);
+test("user memory is append-only; full branch search honors context edits, compaction and hidden thinking", async t => {
+  const {ctx, pi, events, entries, append, tools} = harness(t);
   const run = installMemory(pi, true);
-  append({type: "message", message: {role: "assistant", content: [{type:"text", text:"分支搜索"}, {type:"thinking",thinking:"hidden"}]}});
-  append({type: "message", message: {role: "toolResult", content: "hidden"}});
+  append({type: "message", message: {role: "assistant", content: [{type:"text", text:"分支搜索"}, {type:"thinking",thinking:"hidden_thought_marker"}]}});
+  append({type: "message", message: {role: "toolResult", toolName:"bash", content: [{type:"text", text:"tool_output_visible"}]}});
   append({type: "compaction", summary: "旧会话摘要"});
   await run(ctx, "save", "本项目使用分支记忆");
   assert.match(await run(ctx, "search", "搜索"), /分支搜索/);
   assert.match(await run(ctx, "search", "摘要"), /旧会话摘要/);
-  assert.equal(await run(ctx, "search", "hidden"), "—");
+  assert.match(await run(ctx, "search", "tool_output_visible"), /tool_output_visible/);
+  assert.equal(await run(ctx, "search", "hidden_thought_marker"), "—");
+  const firstChunk = await tools.branch_read.execute("r", {id:"2", offset:0, limit:6}, undefined, undefined, ctx);
+  assert.match(firstChunk.content[0].text, /characters 0-6/);
+  assert.match(firstChunk.content[0].text, /Continue with offset 6/);
+  const secondChunk = await tools.branch_read.execute("r", {id:"2", offset:12, limit:100}, undefined, undefined, ctx);
+  assert.match(secondChunk.content[0].text, /tool_output_visible/);
+  const hits = await tools.branch_search.execute("s", {query:"tool_output_visible"}, undefined, undefined, ctx);
+  assert.match(hits.content[0].text, /tool:bash 2/);
+  await assert.rejects(tools.branch_read.execute("r", {id:"2", limit:50001}, undefined, undefined, ctx), /Expected limit/);
+  await assert.rejects(tools.branch_read.execute("r", {id:"999"}, undefined, undefined, ctx), /not found/);
   const messages = [{role:"user",content:"分支是什么？", timestamp: 1}];
   assert.match(events.context({ messages }, ctx).messages[0].content, /本项目/);
   assert.equal(messages.length, 1);
@@ -98,10 +109,22 @@ test("user memory is append-only; abandoned branches, tool output and thinking d
   await run(ctx,"revise","5 更新");
   assert.equal(entries.at(-1).data.source,"1");
   assert.equal(entries.at(-1).data.replaces,"5");
-  await assert.rejects(run(ctx,"capture","2 hidden"));
-  ctx.sessionManager.buildSessionProjection = () => ({entries: [{sourceEntry: entries[0], messages: []}]});
+  await assert.rejects(run(ctx,"capture","999 missing"));
+  // Context edits hide omitted content and replace edited content everywhere,
+  // including pre-compaction entries on the current raw branch.
+  append({type:"context_edit", targetId:"1", replacement:null});
   await assert.rejects(run(ctx,"capture","1 removed"));
+  await assert.rejects(tools.branch_read.execute("r", {id:"1"}, undefined, undefined, ctx), /omitted by a context edit/);
   assert.equal(await run(ctx, "search", "搜索"), "—");
+  append({type:"context_edit", targetId:"2", replacement:{content:[{type:"text", text:"REPLACED_TOOL_TEXT"}]}});
+  assert.equal(await run(ctx, "search", "tool_output_visible"), "—");
+  assert.match(await run(ctx, "search", "REPLACED_TOOL_TEXT"), /REPLACED_TOOL_TEXT/);
+  assert.doesNotMatch((await tools.branch_read.execute("r", {id:"2"}, undefined, undefined, ctx)).content[0].text, /tool_output_visible/);
+  append({type:"message", message:{role:"assistant", content:[
+    {type:"toolCall", id:"secret", name:"bash", arguments:{command:"echo ok", token:"tool_secret_marker", password:"password_marker"}},
+  ]}});
+  assert.equal(await run(ctx, "search", "tool_secret_marker"), "—");
+  assert.equal(await run(ctx, "search", "password_marker"), "—");
 });
 
 test("file checkpoints: conflict, cancel, reverse, native tree and fork; no contents in session", async t => {
@@ -334,17 +357,25 @@ test("adaptive delegation, side context, title and unlimited subagent", async t 
   assert.deepEqual(JSON.parse(await run(ctx,"transcript","")),[]);
 });
 
-test("fixed roles expose explicit handoffs, concrete model prompts, and bounded review", async t => {
+test("fixed roles expose explicit handoffs, concrete model prompts, and iterative review", async t => {
   const {ctx, pi, events, tools, virtual} = harness(t);
   const models = ["plan", "exec", "review"].map((id, i) => ({
-    id, name: id, provider:"fixture", api:"openai", contextWindow:8192,
+    id, name: id, provider:"fixture", api:"openai", contextWindow:8192, maxTokens:4096,
     reasoning: i < 2, thinkingLevelMap: i === 1 ? {minimal:null, xhigh:null} : undefined,
     cost:{input:1,output:1},
   }));
   ctx.scopedModels = [];
   ctx.modelRegistry = {getAvailable: () => models, find: (p,id) => models.find(m => m.provider===p && m.id===id)};
   const tracker = new TelemetryTracker();
-  installModels(pi, parseHarness({models:{mode:"roles", efforts:{plan:"medium", executor:"xhigh"}, roles:{plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review"}}}).models, {tracker, clampThinkingLevel: (_, level) => level === "xhigh" ? "high" : level});
+  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const supported = model => !model.reasoning ? ["off"] : levels.filter(level => model.thinkingLevelMap?.[level] !== null && ((level !== "xhigh" && level !== "max") || model.thinkingLevelMap?.[level] !== undefined));
+  const clampThinkingLevel = (model, requested) => {
+    const available = supported(model);
+    if (available.includes(requested)) return requested;
+    const i = levels.indexOf(requested);
+    return [...levels.slice(i), ...levels.slice(0, i).reverse()].find(level => available.includes(level)) ?? "off";
+  };
+  const run = installModels(pi, parseHarness({models:{mode:"roles", efforts:{plan:"medium", executor:"xhigh"}, roles:{plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review"}}}).models, {tracker, clampThinkingLevel});
   assert.equal(tools.harness_consult, undefined);
   assert.equal(tools.harness_handoff.defaultActive, false);
   const orchestrator = virtual.find(m => m.provider === "pi-harness" && m.id === "orchestrator");
@@ -359,6 +390,23 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and bounded 
   events.before_agent_start(prompt, ctx);
   assert.ok(prompt.systemPromptOptions.selectedTools.includes("harness_handoff"));
   assert.match(prompt.systemPromptOptions.sections.model, /fixture\/plan.*role: plan/);
+  assert.match(prompt.systemPromptOptions.sections.model, /small, localized, low-risk tasks directly/);
+  assert.equal(Object.keys(tools.harness_handoff.parameters.properties).join(","), "to");
+  // Small edits stay on the planning model with no automatic model switch.
+  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"edit",isError:false},{role:"toolResult",toolName:"bash",isError:false}]);
+  assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "plan");
+  // A session-only planning effort applies to planning and review, not execution.
+  assert.equal(await run(ctx, "effort", "low"), "low");
+  // The active continuation keeps its dispatched effort; the next plan preview uses low.
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.thinkingLevel, "medium");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.thinkingLevel, "low");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.override, "low");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.defaultThinkingLevel, "medium");
+  assert.deepEqual(tracker.snapshot(pi, ctx).orchestration.plan.levels, ["off", "minimal", "low", "medium", "high"]);
+  await assert.rejects(run(ctx, "effort", "xhigh"), /not supported/);
+  await assert.rejects(run(ctx, "effort", "bogus"), /Expected inherit/);
+  out = route("user", undefined, [{role:"user",content:"do it"}]);
+  assert.equal(out.thinkingLevel, "low");
   // The routed prompt replaces the stale section on every continuation without
   // editing historical messages or changing a physical model's tools.
   const system = {role:"system", content:"base", sections:{model:"old"}};
@@ -366,7 +414,52 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and bounded 
   assert.match(system.sections.model, /fixture\/plan/);
   assert.equal(system.content, "base");
 
-  const transfer = async to => tools.harness_handoff.execute("h", {to, evidence:"observed", next:"implement"}, undefined, undefined, ctx);
+  const transfer = async to => tools.harness_handoff.execute("h", {to}, undefined, undefined, ctx);
+  // A handoff is refused when the target model could not fit the current
+  // assistant message even after compaction.
+  const originalProjection = ctx.sessionManager.buildSessionProjection;
+  ctx.sessionManager.buildSessionProjection = () => ({messages:[
+    {role:"assistant", content:[{type:"text", text:"x".repeat(50000)}], stopReason:"toolUse"}
+  ], entries:[]});
+  await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
+  // Default reserveTokens exceeds an 8K/16K model window, but short projections
+  // still fit the model and must not be rejected.
+  const shortMessages = [
+    {role:"user", content:"small task"},
+    {role:"assistant", content:[{type:"text", text:"done"}]},
+  ];
+  ctx.sessionManager.buildSessionProjection = () => ({
+    messages: shortMessages,
+    entries: shortMessages.map(message => ({sourceEntry:{type:"message"}, messages:[message]})),
+  });
+  await transfer("executor");
+  // Per-model compaction overrides are honored even when global settings would not fit.
+  const compactionMessages = [
+    {role:"user", content:"task"},
+    {role:"assistant", content:[{type:"toolCall", id:"r", name:"read", arguments:{path:"huge"}}]},
+    {role:"toolResult", content:[{type:"text", text:"x".repeat(40000)}]},
+    {role:"assistant", content:[{type:"text", text:"ready"}]},
+  ];
+  ctx.sessionManager.buildSessionProjection = () => ({
+    messages: compactionMessages,
+    entries: compactionMessages.map(message => ({sourceEntry:{type:"message"}, messages:[message]})),
+  });
+  pi.getSettings = () => ({compaction:{reserveTokens:16384, keepRecentTokens:20000, modelOverrides:{
+    "fixture/exec":{reserveTokens:1000, keepRecentTokens:500},
+  }}});
+  // Pi reads compaction settings for the selected virtual model, so an
+  // override on the physical target must not make the guard allow the handoff.
+  await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
+  pi.getSettings = () => ({compaction:{reserveTokens:16384, keepRecentTokens:20000, modelOverrides:{
+    "pi-harness/orchestrator":{reserveTokens:1000, keepRecentTokens:500},
+  }}});
+  await transfer("executor");
+  // If the retained tail cannot be compacted within the configured budget,
+  // refuse instead of sending an oversized request to the smaller model.
+  pi.getSettings = () => ({compaction:{reserveTokens:1000, keepRecentTokens:20000}});
+  await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
+  delete pi.getSettings;
+  ctx.sessionManager.buildSessionProjection = originalProjection;
   await transfer("executor");
   const handed = msg => [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",isError:false,details:{from:"plan",to:"executor"}}, ...msg];
   out = route("continuation", out.state, handed([{role:"toolResult",toolName:"write",isError:false}]));
@@ -379,23 +472,129 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and bounded 
   // the failed model, allocation and effort; direct requests use the executor.
   out = route("continuation", out.state, handed([{role:"toolResult",toolName:"edit",isError:false},{role:"toolResult",toolName:"bash",isError:false}]));
   assert.equal(out.state.phase, "executor");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.model, "fixture/exec");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.thinkingLevel, "high");
   const retry = route("retry", out.state, [], {failed:{model:models[2], thinkingLevel:"off", message:{role:"assistant",stopReason:"error"}}});
   assert.equal(retry.model.id, "review"); assert.equal(retry.thinkingLevel, "off");
   assert.equal(route("direct", undefined).model.id, "exec");
+  const originalPlanWindow = models[0].contextWindow;
+  models[0].contextWindow = 32768;
+  assert.equal(route("direct", undefined).model.id, "plan");
+  models[0].contextWindow = originalPlanWindow;
   await assert.rejects(transfer("executor"), /Invalid transfer from executor/);
   await transfer("review");
   out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"executor",to:"review"}}]);
-  assert.equal(out.model.id, "review"); assert.equal(out.state.phase, "review"); assert.equal(out.thinkingLevel, "off");
-  await transfer("executor"); // one repair cycle
-  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"review",to:"executor"}}]);
-  assert.equal(out.state.phase, "executor"); assert.equal(out.state.revision, true);
-  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"executor",to:"review"}}]);
-  assert.equal(out.state.phase, "review");
-  await assert.rejects(transfer("executor"), /Invalid transfer/);
-  // Review-only requests end in review and never schedule an edit.
-  const directReview = route("continuation", {phase:"plan", plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review", reviewOnly:false},
+  assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "review"); assert.equal(out.thinkingLevel, "low");
+  const reviewSystem = {role:"system", content:"base", sections:{model:"old"}};
+  events.context_with_system({messages:[reviewSystem]}, ctx);
+  assert.match(reviewSystem.sections.model, /fixture\/plan\. Current role: review\. Thinking effort: low/);
+  // Review may send the work back for multiple improvement rounds; no hard
+  // revision limit or inherited flag remains in branch state.
+  for (let round = 0; round < 3; round++) {
+    await transfer("executor");
+    out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"review",to:"executor"}}]);
+    assert.equal(out.model.id, "exec"); assert.equal(out.state.phase, "executor");
+    assert.equal(out.state.revision, undefined);
+    assert.equal(out.thinkingLevel, "high");
+    await transfer("review");
+    out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"executor",to:"review"}}]);
+    assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "review"); assert.equal(out.thinkingLevel, "low");
+    const reviewSystem = {role:"system", content:"base", sections:{model:"old"}};
+    events.context_with_system({messages:[reviewSystem]}, ctx);
+    assert.match(reviewSystem.sections.model, /Current role: review/);
+    assert.match(reviewSystem.sections.model, /avoid repeating the same issue without new evidence or progress/);
+    assert.doesNotMatch(reviewSystem.sections.model, /final review pass|no further handoff/);
+  }
+  // A stale plan→review handoff from older branches is not a valid transition.
+  const staleReview = route("continuation", {phase:"plan", plan:"fixture/plan", executor:"fixture/exec"},
     [{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"plan",to:"review"}}]);
-  assert.equal(directReview.state.phase, "review"); assert.equal(directReview.state.reviewOnly, true);
+  assert.equal(staleReview.state.phase, "plan");
+  // Interrupted user turns resume the last role; a completed turn starts fresh.
+  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"review",to:"executor"}}]);
+  const resumed = route("user", out.state, [
+    {role:"assistant", stopReason:"aborted"}, {role:"user", content:"continue"},
+  ]);
+  assert.equal(resumed.model.id, "exec"); assert.equal(resumed.state.phase, "executor");
+  const toolResumed = route("user", out.state, [
+    {role:"assistant", stopReason:"toolUse"}, {role:"user", content:"继续"},
+  ]);
+  assert.equal(toolResumed.model.id, "exec"); assert.equal(toolResumed.state.phase, "executor");
+  const newTask = route("user", out.state, [
+    {role:"assistant", stopReason:"aborted"}, {role:"user", content:"fix another module"},
+  ]);
+  assert.equal(newTask.model.id, "plan"); assert.equal(newTask.state.phase, "plan");
+  const pendingHandoff = route("user", {phase:"plan", plan:"fixture/plan", executor:"fixture/exec"}, [
+    {role:"user", content:"implement"},
+    {role:"assistant", stopReason:"toolUse"},
+    {role:"toolResult", toolName:"harness_handoff", isError:false, details:{from:"plan", to:"executor"}},
+    {role:"user", content:"continue"},
+  ]);
+  assert.equal(pendingHandoff.model.id, "exec");
+  assert.equal(pendingHandoff.state.phase, "executor");
+  const freshTurn = route("user", out.state, [
+    {role:"assistant", stopReason:"stop"}, {role:"user", content:"continue"},
+  ]);
+  assert.equal(freshTurn.model.id, "plan"); assert.equal(freshTurn.state.phase, "plan");
+  // Manually switching to a physical model removes the handoff tool; switching
+  // back to Orchestrator starts a fresh planning turn even after an abort.
+  let activeTools = ["read", "harness_handoff"];
+  pi.getActiveTools = () => activeTools;
+  pi.setActiveTools = names => { activeTools = names; };
+  assert.equal(await run(ctx, "effort", "high"), "high");
+  events.model_select({model: models[1], previousModel: orchestrator}, ctx);
+  assert.deepEqual(activeTools, ["read"]);
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.override, undefined);
+  events.model_select({model: orchestrator, previousModel: models[1]}, ctx);
+  assert.deepEqual(activeTools, ["read", "harness_handoff"]);
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.override, undefined);
+  out = route("user", out.state, [
+    {role:"assistant", stopReason:"aborted"}, {role:"user", content:"continue"},
+  ]);
+  assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "plan");
+  // Reset restores the configured effort; a new session also clears the override.
+  assert.equal(await run(ctx, "effort", "inherit"), "inherit");
+  out = route("user", undefined, [{role:"user",content:"again"}]);
+  assert.equal(out.thinkingLevel, "medium");
+  await run(ctx, "effort", "high");
+  events.session_start({}, ctx);
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.thinkingLevel, "medium");
+  // Changing effort during an active request updates the next-plan preview
+  // without dropping the in-flight role or breaking its handoff.
+  out = route("user", undefined, [{role:"user",content:"active"}]);
+  assert.equal(out.thinkingLevel, "medium");
+  assert.equal(await run(ctx, "effort", "low"), "low");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.role, "plan");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.thinkingLevel, "medium");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.thinkingLevel, "low");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.defaultThinkingLevel, "medium");
+  // Routing always returns the real physical model parameters; the compaction
+  // hook decides whether raw-branch threshold estimates apply.
+  const rawRoute = route("user", undefined, [
+    {role:"user", content:"task"},
+    {role:"assistant", stopReason:"toolUse", content:[
+      {type:"text", text:"delegate"},
+      {type:"toolCall", id:"h1", name:"harness_handoff", arguments:{to:"executor"}},
+    ]},
+    {role:"toolResult", toolCallId:"h1", toolName:"harness_handoff", isError:false, details:{from:"plan", to:"executor"}, content:[{type:"text", text:"Continue as executor."}]},
+    {role:"assistant", stopReason:"toolUse", content:[
+      {type:"text", text:"working"},
+      {type:"toolCall", id:"r1", name:"read", arguments:{path:"huge.txt"}},
+    ]},
+    {role:"toolResult", toolCallId:"r1", toolName:"read", isError:false, content:[{type:"text", text:"x".repeat(200000)}]},
+  ]);
+  assert.equal(rawRoute.model.id, "plan");
+  assert.equal(rawRoute.model.contextWindow, models[0].contextWindow);
+  assert.equal(rawRoute.model.maxTokens, models[0].maxTokens);
+  // Raw executor output is excluded from the planning projection; planning's
+  // own history is not clipped, so Pi's real window still governs its threshold.
+  const ownOverflow = route("user", undefined, [
+    {role:"user", content:"task"},
+    {role:"assistant", stopReason:"toolUse", content:[{type:"text", text:"x".repeat(200000)}]},
+  ]);
+  assert.equal(ownOverflow.model.contextWindow, models[0].contextWindow);
+  assert.equal(ownOverflow.model.maxTokens, models[0].maxTokens);
+  await transfer("executor");
+  events.session_start({}, ctx);
   // A configured model disabled at runtime fails loudly rather than silently switching.
   models.shift();
   assert.throws(() => route("user", undefined, []), /unavailable or disabled: fixture\/plan/);
@@ -404,7 +603,183 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and bounded 
   events.before_agent_start(physicalPrompt, ctx);
   assert.deepEqual(physicalPrompt.systemPromptOptions.selectedTools, ["read"]);
   assert.equal(physicalPrompt.systemPromptOptions.sections.model, "unchanged");
-  assert.equal(tracker.snapshot(pi, ctx).orchestration, undefined);
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.model, "fixture/plan");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.plan.unavailable, true);
+});
+
+test("planning threshold compaction uses effective projection without double-counting provider usage", async t => {
+  const {ctx, pi, events, virtual} = harness(t);
+  const models = [
+    {id:"plan", provider:"fixture", api:"openai", contextWindow:8192, maxTokens:4096},
+    {id:"exec", provider:"fixture", api:"openai", contextWindow:200000, maxTokens:4096},
+  ];
+  ctx.scopedModels = [];
+  ctx.modelRegistry = {getAvailable: () => models};
+  installModels(pi, parseHarness({models:{mode:"roles",roles:{plan:"fixture/plan",executor:"fixture/exec"}}}).models);
+  const orchestrator = virtual.find(m => m.provider === "pi-harness" && m.id === "orchestrator");
+  ctx.model = {...orchestrator, api:"pi-virtual"};
+  pi.getSettings = () => ({compaction:{reserveTokens:1000, keepRecentTokens:2000}});
+  orchestrator.route({reason:"user", state:undefined, messages:[{role:"user",content:"task"}], thinkingLevel:"off"}, ctx);
+  const messages = [
+    {role:"system", content:"base"},
+    {role:"user", content:"task"},
+    {role:"assistant", provider:"fixture", model:"plan", stopReason:"toolUse", content:[
+      {type:"toolCall", id:"h", name:"harness_handoff", arguments:{to:"executor"}},
+    ]},
+    {role:"toolResult", toolCallId:"h", toolName:"harness_handoff", isError:false, details:{from:"plan", to:"executor"}, content:[{type:"text", text:"Continue as executor."}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"toolCall", id:"r", name:"read", arguments:{path:"huge.txt"}},
+    ]},
+    {role:"toolResult", toolCallId:"r", toolName:"read", isError:false, content:[{type:"text", text:"x".repeat(400000)}]},
+  ];
+  ctx.sessionManager.buildSessionProjection = () => ({messages, entries:[]});
+  // Without provider usage, raw executor output must not trigger planning compaction.
+  assert.equal(events.session_before_compact({reason:"threshold"}, ctx)?.cancel, true);
+  // Positive usage from the executor must not be mistaken for planning usage.
+  const executorUsage = messages.map(message => message.role === "assistant" && message.model === "exec"
+    ? {...message, usage:{totalTokens:5000}} : message);
+  ctx.sessionManager.buildSessionProjection = () => ({messages:executorUsage, entries:[]});
+  assert.equal(events.session_before_compact({reason:"threshold"}, ctx)?.cancel, true);
+  // Usage from the current planning model already measures the effective
+  // request; natural threshold compaction must proceed without subtracting again.
+  const withUsage = [...messages, {
+    role:"assistant", provider:"fixture", model:"plan", stopReason:"stop",
+    usage:{totalTokens:5000}, content:[{type:"text", text:"done"}],
+  }];
+  ctx.sessionManager.buildSessionProjection = () => ({messages:withUsage, entries:[]});
+  assert.equal(events.session_before_compact({reason:"threshold"}, ctx), undefined);
+});
+
+test("role projection keeps valid planning context and preserves executor history", t => {
+  const huge = "HUGE_OUTPUT_".repeat(3000) + "HUGE_TAIL";
+  const messages = [
+    {role:"system", content:"base", sections:{model:"old"}},
+    {role:"user", content:"fix the bug"},
+    {role:"assistant", provider:"fixture", model:"plan", stopReason:"toolUse", content:[
+      {type:"text", text:"Delegate implementation."},
+      {type:"toolCall", id:"h1", name:"harness_handoff", arguments:{to:"executor"}},
+    ]},
+    {role:"toolResult", toolCallId:"h1", toolName:"harness_handoff", isError:false, details:{from:"plan", to:"executor"}, content:[{type:"text", text:"Continue as executor."}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"text", text:"Edited src/a.ts and ran tests."},
+      {type:"toolCall", id:"r1", name:"read", arguments:{path:"src/a.ts"}},
+      {type:"toolCall", id:"b1", name:"bash", arguments:{command:"npm test"}},
+    ]},
+    {role:"toolResult", toolCallId:"r1", toolName:"read", isError:false, content:[{type:"text", text:huge}]},
+    {role:"toolResult", toolCallId:"b1", toolName:"bash", isError:false, content:[{type:"text", text:"ok\n12 passed"}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"text", text:"Implementation complete; tests passed."},
+      {type:"toolCall", id:"h2", name:"harness_handoff", arguments:{to:"review"}},
+    ]},
+    {role:"toolResult", toolCallId:"h2", toolName:"harness_handoff", isError:false, details:{from:"executor", to:"review"}, content:[{type:"text", text:"Continue as review."}]},
+  ];
+  const original = JSON.stringify(messages);
+  const projected = projectRoleContext(messages, {
+    role:"review", planKey:"fixture/plan", executorKey:"fixture/exec",
+  });
+  assert.equal(JSON.stringify(messages), original);
+  const text = JSON.stringify(projected);
+  assert.equal(projected[0].role, "system");
+  assert.ok(text.includes("fix the bug"));
+  assert.ok(text.includes("Role-scoped context"));
+  assert.ok(text.includes("read: src/a.ts"));
+  assert.ok(text.includes("bash: npm test → 12 passed"));
+  assert.ok(text.includes("Implementation complete; tests passed."));
+  assert.ok(!text.includes("HUGE_OUTPUT"));
+  assert.ok(!text.includes("HUGE_TAIL"));
+  const callIds = new Set();
+  for (const message of projected) {
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) if (block.type === "toolCall") callIds.add(block.id);
+    }
+  }
+  for (const message of projected) {
+    if (message.role === "toolResult") assert.ok(callIds.has(message.toolCallId));
+  }
+  // Planning/review own tool exchanges are preserved without proactive
+  // clipping or budget shrinking; Pi's native compaction handles overflow.
+  const recent = [
+    {role:"system", content:"base"},
+    {role:"user", content:"inspect"},
+    {role:"assistant", stopReason:"toolUse", content:[
+      {type:"text", text:"Reading."},
+      {type:"toolCall", id:"q1", name:"read", arguments:{path:"big.txt"}},
+    ]},
+    {role:"toolResult", toolCallId:"q1", toolName:"read", isError:false, content:[{type:"text", text:"B".repeat(12000) + "TAIL_MARKER"}]},
+  ];
+  const preservedPlan = projectRoleContext(recent, {role:"plan", planKey:"fixture/plan", executorKey:"fixture/exec"});
+  assert.equal(preservedPlan.length, recent.length);
+  assert.equal(preservedPlan[3].content[0].text, "B".repeat(12000) + "TAIL_MARKER");
+  assert.ok(estimateMessagesTokens(preservedPlan) > 3000);
+  // Compaction summaries are preserved verbatim in the role projection.
+  const summary = "SUMMARY_START_" + "s".repeat(100000) + "SUMMARY_END";
+  const compacted = projectRoleContext([
+    {role:"system", content:"base"},
+    {role:"compactionSummary", summary, tokensBefore:123},
+    {role:"user", content:"next"},
+  ], {role:"plan", planKey:"fixture/plan", executorKey:"fixture/exec"});
+  assert.equal(compacted[1].summary, summary);
+  assert.ok(JSON.stringify(compacted).includes("SUMMARY_END"));
+  // A realistic 272K planning window keeps long user requirements verbatim,
+  // including constraints in the middle of the text, across executor phases.
+  const requirement = "REQ_START_" + "a".repeat(40000) + "REQ_MIDDLE" + "b".repeat(40000) + "REQ_END";
+  const longProjection = projectRoleContext([
+    {role:"system", content:"base"},
+    {role:"user", content:requirement},
+    {role:"assistant", provider:"fixture", model:"plan", stopReason:"toolUse", content:[
+      {type:"toolCall", id:"h1", name:"harness_handoff", arguments:{to:"executor"}},
+    ]},
+    {role:"toolResult", toolCallId:"h1", toolName:"harness_handoff", isError:false, details:{from:"plan", to:"executor"}, content:[{type:"text", text:"Continue as executor."}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"toolCall", id:"r1", name:"read", arguments:{path:"src/a.ts"}},
+    ]},
+    {role:"toolResult", toolCallId:"r1", toolName:"read", isError:false, content:[{type:"text", text:"EXEC_RAW_".repeat(10000)}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"text", text:"Implementation complete."},
+      {type:"toolCall", id:"h2", name:"harness_handoff", arguments:{to:"review"}},
+    ]},
+    {role:"toolResult", toolCallId:"h2", toolName:"harness_handoff", isError:false, details:{from:"executor", to:"review"}, content:[{type:"text", text:"Continue as review."}]},
+  ], {role:"review", planKey:"fixture/plan", executorKey:"fixture/exec"});
+  const longText = JSON.stringify(longProjection);
+  assert.equal(longProjection[1].content, requirement);
+  assert.ok(longText.includes("REQ_MIDDLE"));
+  assert.ok(longText.includes("REQ_END"));
+  assert.ok(longText.includes("read: src/a.ts"));
+  assert.ok(!longText.includes("EXEC_RAW"));
+  // Earlier manual turns on the same physical executor model stay ordinary
+  // assistant history unless an explicit handoff put the branch in execution.
+  const manualProjection = projectRoleContext([
+    {role:"system", content:"base"},
+    {role:"user", content:"manual question"},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"stop", content:[{type:"text", text:"MANUAL_HISTORY_ANSWER"}]},
+    {role:"user", content:"follow up"},
+  ], {role:"review", planKey:"fixture/plan", executorKey:"fixture/exec"});
+  assert.ok(manualProjection.some(message => message.role === "assistant" && JSON.stringify(message.content).includes("MANUAL_HISTORY_ANSWER")));
+  assert.ok(!JSON.stringify(manualProjection).includes("Role-scoped context"));
+  // Executor checkpoint notes and ledger targets are not capped by old fixed
+  // character budgets; full raw output remains searchable on the branch.
+  const longExecutorNote = "EXEC_NOTE_START_" + "n".repeat(4000) + "EXEC_NOTE_END";
+  const longPath = "src/" + "p".repeat(600) + ".ts";
+  const ledgerProjection = projectRoleContext([
+    {role:"user", content:"implement"},
+    {role:"assistant", provider:"fixture", model:"plan", stopReason:"toolUse", content:[
+      {type:"toolCall", id:"h1", name:"harness_handoff", arguments:{to:"executor"}},
+    ]},
+    {role:"toolResult", toolCallId:"h1", toolName:"harness_handoff", isError:false, details:{from:"plan", to:"executor"}, content:[{type:"text", text:"Continue as executor."}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"text", text:longExecutorNote},
+      {type:"toolCall", id:"r1", name:"read", arguments:{path:longPath}},
+    ]},
+    {role:"toolResult", toolCallId:"r1", toolName:"read", isError:false, content:[{type:"text", text:"RAW_EXEC_OUTPUT_OMITTED"}]},
+    {role:"assistant", provider:"fixture", model:"exec", stopReason:"toolUse", content:[
+      {type:"toolCall", id:"h2", name:"harness_handoff", arguments:{to:"review"}},
+    ]},
+    {role:"toolResult", toolCallId:"h2", toolName:"harness_handoff", isError:false, details:{from:"executor", to:"review"}, content:[{type:"text", text:"Continue as review."}]},
+  ], {role:"review", planKey:"fixture/plan", executorKey:"fixture/exec"});
+  const ledgerText = JSON.stringify(ledgerProjection);
+  assert.ok(ledgerText.includes("EXEC_NOTE_END"));
+  assert.ok(ledgerText.includes(longPath));
+  assert.ok(!ledgerText.includes("RAW_EXEC_OUTPUT_OMITTED"));
 });
 
 test("project settings cannot grant capabilities and reset to global model and effort", t => {

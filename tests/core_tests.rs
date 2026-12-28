@@ -222,6 +222,7 @@ fn thinking_preview_three_tier_fallback_and_tool_summary() {
         meta_line: String::new(),
         image_count: 0,
         entry_id: None,
+        orchestrated: false,
     };
 
     // Tier 1: summary takes precedence

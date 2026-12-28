@@ -50,6 +50,7 @@ function fullConversation(ctx: ExtensionContext) {
 }
 
 export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?: RoutingRuntime) {
+  let setPlanEffort: ((ctx: ExtensionContext, input: string) => string) | undefined;
   let used = 0;
   let running = 0;
   let lifetime = new AbortController();
@@ -204,7 +205,7 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
   });
 
   if (options.mode === "roles" && typeof pi.registerVirtualModel === "function") {
-    installOrchestrator(pi, options, runtime);
+    setPlanEffort = installOrchestrator(pi, options, runtime);
   }
 
   if (options.mode === "adaptive") {
@@ -233,6 +234,10 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
   }
   const run = async (ctx: ExtensionContext, action: string, input: string) => {
     if (action === "list") return list(ctx);
+    if (action === "effort") {
+      if (!setPlanEffort) throw new Error("Orchestrator is not active");
+      return setPlanEffort(ctx, input);
+    }
     if (!options.side) throw new Error("Side question is disabled");
     if (action === "clear") { sideTurns = []; return ""; }
     if (action === "transcript") return JSON.stringify(sideTurns);

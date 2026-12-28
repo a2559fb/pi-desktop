@@ -34,7 +34,8 @@ use pi_desktop::platform::{
     resolve_bridge_extension, resolve_pi_binary, send_system_notification,
 };
 use pi_desktop::protocol::{
-    BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo, OrchestrationDispatch,
+    BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo,
+    OrchestrationDispatch, OrchestrationPlan,
 };
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
@@ -2383,7 +2384,10 @@ async fn handle_ui_command(
                                         sv.available_thinking_levels = hs.thinking_levels;
                                         sv.commands = hs.commands;
                                         if !sv.is_streaming {
-                                            sv.load_messages_from_rpc(&hs.messages);
+                                            sv.load_messages_from_rpc_with_orchestration(
+                                                &hs.messages,
+                                                &hs.orchestrated_assistants,
+                                            );
                                             refresh_session_file_signature(sv);
                                         }
                                     }
@@ -2450,7 +2454,13 @@ async fn handle_ui_command(
                                                         hs.thinking_levels;
                                                     sv.commands = hs.commands;
                                                     if !sv.is_streaming {
-                                                        sv.load_messages_from_rpc(&hs.messages);
+                                                        sv.load_messages_from_rpc_with_orchestration(
+
+                                                            &hs.messages,
+
+                                                            &hs.orchestrated_assistants,
+
+                                                        );
                                                         refresh_session_file_signature(sv);
                                                     }
                                                 }
@@ -2474,7 +2484,10 @@ async fn handle_ui_command(
                                                 sv.available_thinking_levels = hs.thinking_levels;
                                                 sv.commands = hs.commands;
                                                 if !sv.is_streaming {
-                                                    sv.load_messages_from_rpc(&hs.messages);
+                                                    sv.load_messages_from_rpc_with_orchestration(
+                                                        &hs.messages,
+                                                        &hs.orchestrated_assistants,
+                                                    );
                                                     refresh_session_file_signature(&mut sv);
                                                 }
                                                 sv.visible_turn_limit =
@@ -3108,6 +3121,7 @@ async fn handle_ui_command(
                 let state_c = state.clone();
                 let toasts_c = toasts.clone();
                 tokio::spawn(async move {
+                    let is_orchestrator = provider == "pi-harness" && model_id == "orchestrator";
                     if !same_model {
                         match w
                             .call(json!({ "type": "set_model", "provider": provider, "modelId": model_id }))
@@ -3158,8 +3172,40 @@ async fn handle_ui_command(
                         }
                     }
 
+                    if is_orchestrator {
+                        if let Err(e) = w
+                            .call_bridge::<Value>(
+                                "workbench",
+                                Some(json!({"action": "models:effort", "input": level})),
+                                Duration::from_secs(30),
+                            )
+                            .await
+                        {
+                            if from_command {
+                                show_command_output(
+                                    &ui_c,
+                                    &state_c,
+                                    tr("Model", "模型"),
+                                    e.to_string(),
+                                )
+                                .await;
+                            } else {
+                                push_toast(
+                                    &ui_c,
+                                    &toasts_c,
+                                    format!(
+                                        "{}: {e}",
+                                        tr("Could not adjust planning effort", "无法调整规划强度")
+                                    ),
+                                    "error",
+                                )
+                                .await;
+                            }
+                            return;
+                        }
+                    }
                     let effective_level = level.clone();
-                    if !effective_level.is_empty() {
+                    if !is_orchestrator && !effective_level.is_empty() {
                         match w
                             .call(json!({ "type": "set_thinking_level", "level": effective_level }))
                             .await
@@ -3547,7 +3593,10 @@ async fn handle_ui_command(
                             return;
                         }
                         if let Some(hs) = handshake {
-                            sv.load_messages_from_rpc(&hs.messages);
+                            sv.load_messages_from_rpc_with_orchestration(
+                                &hs.messages,
+                                &hs.orchestrated_assistants,
+                            );
                             commands::apply_handshake(sv, hs);
                             refresh_session_file_signature(sv);
                         }
@@ -5659,8 +5708,16 @@ async fn refresh_session_messages(
             .data
             .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
     {
+        let orchestrated = worker
+            .call(json!({ "type": "get_entries" }))
+            .await
+            .ok()
+            .filter(|r| r.success)
+            .and_then(|r| r.data)
+            .map(|d| pi_desktop::state::orchestrated_assistants_from_entries(&d))
+            .unwrap_or_default();
         if let Some(sv) = state.lock().await.sessions.get_mut(session_key) {
-            sv.load_messages_from_rpc(&arr);
+            sv.load_messages_from_rpc_with_orchestration(&arr, &orchestrated);
             refresh_session_file_signature(sv);
         }
         sync_active_chat(ui, state, true).await;
@@ -5757,7 +5814,7 @@ async fn reload_session_from_external(
         sv.available_models = hs.models;
         sv.available_thinking_levels = hs.thinking_levels;
         sv.commands = hs.commands;
-        sv.load_messages_from_rpc(&hs.messages);
+        sv.load_messages_from_rpc_with_orchestration(&hs.messages, &hs.orchestrated_assistants);
         sv.visible_turn_limit = previous_limit.max(pi_desktop::state::INITIAL_VISIBLE_TURNS);
         sv.file_signature = session_file_signature(&session_path);
         sv.pending_file_signature = None;
@@ -5850,8 +5907,173 @@ fn compute_models_signature(models: &[ModelInfo]) -> String {
 
 #[cfg(test)]
 mod window_tests {
-    use super::{compute_models_signature, slice_turn_window};
-    use pi_desktop::protocol::ModelInfo;
+    use super::{
+        build_effort_options, build_model_options, compute_models_signature, orchestration_display,
+        orchestration_plan, slice_turn_window, thinking_level_display, turn_model_label,
+    };
+    use pi_desktop::protocol::{ModelInfo, OrchestrationDispatch, OrchestrationPlan};
+
+    #[test]
+    fn fixed_roles_preview_plan_effort_and_allow_session_override() {
+        use super::{AppState, SessionViewState};
+        let mut st = AppState::default();
+        st.config.harness = serde_json::json!({"config":{"models":{"mode":"roles"}}});
+        let mut sv = SessionViewState::new("s".into(), String::new(), None);
+        sv.state.model = Some(ModelInfo {
+            provider: "pi-harness".into(),
+            id: "orchestrator".into(),
+            api: "pi-virtual".into(),
+            ..Default::default()
+        });
+        sv.telemetry.orchestration = Some(OrchestrationDispatch {
+            role: "review".into(),
+            model: "fixture/plan".into(),
+            thinking_level: Some("low".into()),
+            plan: Some(OrchestrationPlan {
+                model: "fixture/plan".into(),
+                thinking_level: Some("low".into()),
+                default_thinking_level: Some("high".into()),
+                levels: vec!["off".into(), "low".into(), "high".into()],
+                effort_override: Some("low".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let (label, level) = orchestration_display(&sv).unwrap();
+        assert!(label.contains("fixture/plan"));
+        assert_eq!(level.as_deref(), Some("low"));
+        assert_eq!(
+            orchestration_plan(&sv).unwrap().effort_override.as_deref(),
+            Some("low")
+        );
+        st.active_session_key = Some("s".into());
+        st.sessions.insert("s".into(), sv);
+        let rows = build_effort_options(&st, "pi-harness", "orchestrator");
+        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["inherit", "off", "low", "high"]);
+        assert!(
+            rows[0]
+                .label
+                .contains(&thinking_level_display("high").to_string()),
+            "{}",
+            rows[0].label
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.is_active).collect::<Vec<_>>(),
+            vec![false, false, true, false]
+        );
+        let (models, _) = build_model_options(&st, "");
+        let row = models
+            .iter()
+            .find(|r| r.provider == "pi-harness" && r.id == "orchestrator")
+            .unwrap();
+        assert!(row.supports_reasoning);
+        assert!(row.context_label.contains("fixture/plan"));
+        assert_ne!(turn_model_label(true, "fixture/exec"), "fixture/exec");
+        assert!(!turn_model_label(true, "fixture/exec").is_empty());
+        assert_eq!(turn_model_label(false, "fixture/exec"), "fixture/exec");
+        // Turning off reasoning hides the effort panel and retains direct selection.
+        st.sessions
+            .get_mut("s")
+            .unwrap()
+            .telemetry
+            .orchestration
+            .as_mut()
+            .unwrap()
+            .plan
+            .as_mut()
+            .unwrap()
+            .levels
+            .clear();
+        assert!(build_effort_options(&st, "pi-harness", "orchestrator").is_empty());
+        let (models, _) = build_model_options(&st, "");
+        assert!(
+            !models
+                .iter()
+                .find(|r| r.id == "orchestrator")
+                .unwrap()
+                .supports_reasoning
+        );
+    }
+
+    #[test]
+    fn historical_turns_keep_their_own_orchestration_flag() {
+        use super::SessionViewState;
+        let entries = serde_json::json!({
+            "leafId": "a3",
+            "entries": [
+                {"id":"u1","parentId":null,"type":"message","message":{"role":"user"}},
+                {"id":"m1","parentId":"u1","type":"model_change","provider":"fixture","modelId":"a"},
+                {"id":"a1","parentId":"m1","type":"message","message":{"role":"assistant","model":"a"}},
+                {"id":"u2","parentId":"a1","type":"message","message":{"role":"user"}},
+                {"id":"m2","parentId":"u2","type":"model_change","provider":"pi-harness","modelId":"orchestrator"},
+                {"id":"a2","parentId":"m2","type":"message","message":{"role":"assistant","model":"a"}},
+                {"id":"u3","parentId":"a2","type":"message","message":{"role":"user"}},
+                {"id":"m3","parentId":"u3","type":"model_change","provider":"fixture","modelId":"b"},
+                {"id":"a3","parentId":"m3","type":"message","message":{"role":"assistant","model":"b"}},
+                {"id":"alt","parentId":"u1","type":"message","message":{"role":"assistant","model":"x"}}
+            ]
+        });
+        let flags = pi_desktop::state::orchestrated_assistants_from_entries(&entries);
+        assert_eq!(flags, vec![false, true, false]);
+        let mut sv = SessionViewState::new("s".into(), String::new(), None);
+        sv.load_messages_from_rpc_with_orchestration(
+            &[
+                serde_json::json!({"role":"user","content":"one"}),
+                serde_json::json!({"role":"assistant","content":"a","model":"a"}),
+                serde_json::json!({"role":"user","content":"two"}),
+                serde_json::json!({"role":"assistant","content":"small","model":"a"}),
+                serde_json::json!({"role":"user","content":"three"}),
+                serde_json::json!({"role":"assistant","content":"b","model":"b"}),
+            ],
+            &flags,
+        );
+        assert_eq!(
+            sv.messages
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .map(|m| m.orchestrated)
+                .collect::<Vec<_>>(),
+            vec![false, true, false]
+        );
+        // Compaction drops the first assistant from the visible list; flags align by tail.
+        sv.load_messages_from_rpc_with_orchestration(
+            &[
+                serde_json::json!({"role":"compactionSummary","summary":"old"}),
+                serde_json::json!({"role":"user","content":"two"}),
+                serde_json::json!({"role":"assistant","content":"small","model":"a"}),
+                serde_json::json!({"role":"user","content":"three"}),
+                serde_json::json!({"role":"assistant","content":"b","model":"b"}),
+            ],
+            &flags,
+        );
+        assert_eq!(
+            sv.messages
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .map(|m| m.orchestrated)
+                .collect::<Vec<_>>(),
+            vec![true, false]
+        );
+        let mut live = SessionViewState::new("live".into(), String::new(), None);
+        live.state.model = Some(ModelInfo {
+            provider: "pi-harness".into(),
+            id: "orchestrator".into(),
+            ..Default::default()
+        });
+        live.apply_event(&serde_json::json!({
+            "type":"message_start",
+            "message":{"role":"assistant","model":"a"}
+        }));
+        assert!(live.messages[0].orchestrated);
+        live.apply_event(&serde_json::json!({
+            "type":"message_end",
+            "message":{"role":"assistant","model":"a","content":[{"type":"text","text":"done"}],"stopReason":"stop"}
+        }));
+        assert!(live.messages[0].orchestrated);
+        live.apply_event(&serde_json::json!({"type":"agent_settled"}));
+        assert!(live.messages[0].orchestrated);
+    }
 
     #[test]
     fn dialog_replies_are_bound_to_session_and_front_request() {
@@ -6924,6 +7146,14 @@ pub(super) fn orchestration(sv: &SessionViewState) -> Option<&OrchestrationDispa
         .filter(|o| !o.model.is_empty())
 }
 
+fn orchestration_plan(sv: &SessionViewState) -> Option<&OrchestrationPlan> {
+    sv.telemetry
+        .orchestration
+        .as_ref()
+        .and_then(|o| o.plan.as_ref())
+        .filter(|p| !p.model.is_empty())
+}
+
 fn orchestration_display(sv: &SessionViewState) -> Option<(String, Option<String>)> {
     orchestration(sv).map(|o| {
         (
@@ -6940,6 +7170,14 @@ fn orchestration_display(sv: &SessionViewState) -> Option<(String, Option<String
             o.thinking_level.clone(),
         )
     })
+}
+
+fn turn_model_label<'a>(orchestrated: bool, fallback: &'a str) -> &'a str {
+    if orchestrated {
+        tr("Orchestrator", "多角色调度")
+    } else {
+        fallback
+    }
 }
 
 pub(super) fn role_label(role: &str) -> &'static str {
@@ -7046,14 +7284,31 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
                 None => tr("Orchestrator", "多角色调度").to_string(),
             }),
             effort_label: SharedString::from(""),
-            context_label: SharedString::from(match orchestration(sv) {
-                Some(o) => match o.thinking_level.as_deref() {
-                    Some(level) => format!("{} · {}", o.model, thinking_level_display(level)),
-                    None => o.model.clone(),
+            context_label: SharedString::from(match orchestration_plan(sv) {
+                Some(p) if p.unavailable => {
+                    format!("{} · {}", p.model, tr("Unavailable", "不可用"))
+                }
+                Some(p) => {
+                    let mut label = match p.thinking_level.as_deref() {
+                        Some(level) => format!("{} · {}", p.model, thinking_level_display(level)),
+                        None => p.model.clone(),
+                    };
+                    if p.effort_override.is_some() {
+                        label.push_str(&format!(" · {}", tr("Temporary", "临时")));
+                    }
+                    label
+                }
+                None => match orchestration(sv) {
+                    Some(o) => match o.thinking_level.as_deref() {
+                        Some(level) => {
+                            format!("{} · {}", o.model, thinking_level_display(level))
+                        }
+                        None => o.model.clone(),
+                    },
+                    None => tr("Planning → Execution → Review", "规划 → 执行 → 复查").to_string(),
                 },
-                None => "plan → executor → review".to_string(),
             }),
-            supports_reasoning: false,
+            supports_reasoning: orchestration_plan(sv).is_some_and(|p| !p.levels.is_empty()),
             supports_images: true,
             is_selected: sel_provider == "pi-harness" && sel_id == "orchestrator",
         });
@@ -7130,6 +7385,34 @@ fn build_effort_options(
     let Some(sv) = st.active_session() else {
         return Vec::new();
     };
+    if provider == "pi-harness" && model_id == "orchestrator" {
+        let Some(plan) = orchestration_plan(sv) else {
+            return Vec::new();
+        };
+        if plan.levels.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![ThinkingLevelOptionItem {
+            id: SharedString::from("inherit"),
+            label: SharedString::from(format!(
+                "{} · {}",
+                tr("Role default", "角色默认"),
+                thinking_level_display(
+                    plan.default_thinking_level
+                        .as_deref()
+                        .or(plan.thinking_level.as_deref())
+                        .unwrap_or("off")
+                )
+            )),
+            is_active: plan.effort_override.is_none(),
+        }];
+        rows.extend(plan.levels.iter().map(|level| ThinkingLevelOptionItem {
+            id: SharedString::from(level.clone()),
+            label: SharedString::from(thinking_level_display(level)),
+            is_active: plan.effort_override.as_deref() == Some(level.as_str()),
+        }));
+        return rows;
+    }
     let is_active_model = sv
         .state
         .model
@@ -8749,14 +9032,20 @@ async fn prepare_chat_update(
                     .collect::<Vec<_>>()
                     .join("\n\n");
 
-                // Single turn-level summary stats: model · relative time
-                let last_model = tb
-                    .assistants
-                    .iter()
-                    .rev()
-                    .map(|m| m.model_label.trim())
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("");
+                // Single turn-level summary stats: model · relative time. Decide from
+                // the turn's own assistant history, not the model selected now.
+                let turn_orchestrated = tb.assistants.iter().any(|m| {
+                    m.orchestrated || m.tool_calls.iter().any(|tc| tc.name == "harness_handoff")
+                });
+                let last_model = turn_model_label(
+                    turn_orchestrated,
+                    tb.assistants
+                        .iter()
+                        .rev()
+                        .map(|m| m.model_label.trim())
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(""),
+                );
                 let last_ts = tb
                     .assistants
                     .iter()

@@ -355,17 +355,33 @@ test("live Orchestrator projects each physical identity into provider requests",
   const agent = join(dir,"agent");
   mkdirSync(agent);
   const requests = [];
+  let largeStage = 0, smallStage = 0;
   const server = createServer(async (req,res) => {
     let body = "";
     for await (const part of req) body += part;
     const request = JSON.parse(body);
     requests.push(request);
-    const to = ["executor","review"][requests.length - 1];
-    const delta = to ? {tool_calls:[{index:0,id:"call_"+to,type:"function",function:{
-      name:"harness_handoff",arguments:JSON.stringify({to,evidence:"observed",next:"check"})
-    }}]} : {content:"done"};
+    const lastUser = request.messages.findLast(m=>m.role==="user");
+    const isSmall = JSON.stringify(lastUser?.content).includes("small task");
+    let delta, finish;
+    if (isSmall) {
+      if (smallStage++ === 0) {
+        delta = {tool_calls:[{index:0,id:"call_write",type:"function",function:{
+          name:"write",arguments:JSON.stringify({path:"small.txt",content:"ok"})
+        }}]};
+        finish = "tool_calls";
+      } else { delta = {content:"small done"}; finish = "stop"; }
+    } else {
+      const to = ["executor","review"][largeStage++];
+      if (to) {
+        delta = {tool_calls:[{index:0,id:"call_"+to,type:"function",function:{
+          name:"harness_handoff",arguments:JSON.stringify({to})
+        }}]};
+        finish = "tool_calls";
+      } else { delta = {content:"done"}; finish = "stop"; }
+    }
     res.writeHead(200, {"Content-Type":"text/event-stream"});
-    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},to?"tool_calls":"stop"]]) {
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
       res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
     }
     res.end("data: [DONE]\n\n");
@@ -373,26 +389,572 @@ test("live Orchestrator projects each physical identity into provider requests",
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
   t.after(() => server.close());
-  const models = ["a","b","c"].map(id => ({id,name:id,reasoning:true,contextWindow:64000,maxTokens:4096}));
+  const windows = {a:8192,b:16384,c:16000};
+  const models = ["a","b","c"].map(id => ({id,name:id,reasoning:true,contextWindow:windows[id],maxTokens:4096}));
   writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
     baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
   }}}));
   writeFileSync(join(agent,"settings.json"),JSON.stringify({defaultProvider:"fixture",defaultModel:"b"}));
-  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",review:"fixture/c"},efforts:{plan:"high"}}}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",review:"fixture/c"},efforts:{plan:"high",executor:"high"}}}));
   const client = createRpcClient(agent,dir);
   try {
     assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
     const preview = (await client.callBridge("ping")).data.telemetry.orchestration;
     assert.equal(preview.thinkingLevel,"high");
     assert.equal(preview.model,"fixture/a");
+    assert.deepEqual(preview.plan.levels,["off","minimal","low","medium","high"]);
+    assert.equal(preview.plan.override,undefined);
+    assert.equal((await client.callBridge("workbench",{action:"models:effort",input:"low"})).data.text,"");
+    const adjusted = (await client.callBridge("ping")).data.telemetry.orchestration;
+    assert.equal(adjusted.model,"fixture/a");
+    assert.equal(adjusted.thinkingLevel,"low");
+    assert.equal(adjusted.plan.override,"low");
     await client.callRpc({type:"prompt",message:"test team"});
     for (let i=0;i<100 && (await client.callRpc({type:"get_state"})).data.isStreaming;i++) await delay(30);
-    assert.deepEqual(requests.map(r=>r.model),["a","b","c"]);
+    assert.deepEqual(requests.map(r=>r.model),["a","b","a"]);
     for (const [i,r] of requests.entries()) {
       const system = JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
       assert.ok(system.includes("fixture/"+r.model+". Current role: "+["plan","executor","review"][i]),system);
+      assert.ok(system.includes("Thinking effort: "+["low","high","low"][i]),system);
       assert.ok(r.tools.some(t=>t.function.name==="harness_handoff"));
     }
+    assert.equal((await client.callRpc({type:"get_state"})).data.model.provider,"pi-harness");
+    // A small task writes and finishes on the planning model without a handoff.
+    await client.callRpc({type:"prompt",message:"small task"});
+    for (let i=0;i<100 && (requests.length<5 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    assert.deepEqual(requests.slice(3).map(r=>r.model),["a","a"]);
+    assert.equal(readFileSync(join(dir,"small.txt"),"utf8"),"ok");
+    const last = requests.at(-1);
+    assert.ok(JSON.stringify(last.messages).includes("Current role: plan"));
+    assert.ok(JSON.stringify(last.messages).includes("Thinking effort: low"));
+    assert.equal((await client.callBridge("workbench",{action:"models:effort",input:"inherit"})).data.text,"");
+    const restored = (await client.callBridge("ping")).data.telemetry.orchestration;
+    assert.equal(restored.thinkingLevel,"high");
+    assert.equal(restored.plan.override,undefined);
+  } finally { await client.close(); }
+});
+
+test("live Orchestrator resumes interrupted work and starts fresh after a manual model switch", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-resume-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const requests = [];
+  let executorAbortSeen = false;
+  let resolveExecutorSeen, resolveSwitchSeen;
+  const executorSeen = new Promise(resolve => { resolveExecutorSeen = resolve; });
+  const switchSeen = new Promise(resolve => { resolveSwitchSeen = resolve; });
+  let switchExecutorSeen = false;
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
+    const lastUser = request.messages.findLast(m=>m.role==="user");
+    const text = JSON.stringify(lastUser?.content);
+    const role = system.match(/Current role: (plan|executor|review)/)?.[1];
+    let delta, finish;
+    if (!role) {
+      delta = {content:"physical done"}; finish = "stop";
+    } else if (role === "executor" && text.includes("abort task") && !executorAbortSeen) {
+      executorAbortSeen = true;
+      resolveExecutorSeen();
+      await delay(600);
+      if (!res.destroyed && !res.writableEnded) res.end();
+      return;
+    } else if (role === "executor" && text.includes("switch mid") && !switchExecutorSeen) {
+      switchExecutorSeen = true;
+      resolveSwitchSeen();
+      await delay(300);
+      delta = {tool_calls:[{index:0,id:"call_read",type:"function",function:{name:"read",arguments:JSON.stringify({path:"missing.txt"})}}]};
+      finish = "tool_calls";
+    } else if (role === "plan" && (text.includes("abort task") || text.includes("switch mid"))) {
+      delta = {tool_calls:[{index:0,id:"call_exec",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+      finish = "tool_calls";
+    } else if (role === "executor") {
+      delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"review"})}}]};
+      finish = "tool_calls";
+    } else if (role === "review") {
+      delta = {content:"review done"}; finish = "stop";
+    } else {
+      delta = {content:"fresh plan done"}; finish = "stop";
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = ["a","b"].map(id => ({id,name:id,reasoning:false,contextWindow:32000,maxTokens:1024}));
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({defaultProvider:"fixture",defaultModel:"b"}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a"}}}));
+  const client = createRpcClient(agent,dir);
+  try {
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.callRpc({type:"prompt",message:"abort task"});
+    await Promise.race([executorSeen, delay(5000).then(() => { throw new Error("executor request not observed"); })]);
+    await client.callRpc({type:"abort"});
+    for (let i=0;i<100 && (await client.callRpc({type:"get_state"})).data.isStreaming;i++) await delay(20);
+    const beforeContinue = requests.length;
+    await client.callRpc({type:"prompt",message:"continue"});
+    for (let i=0;i<100 && (requests.length < beforeContinue + 2 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
+    const resumed = requests.slice(beforeContinue);
+    assert.deepEqual(resumed.map(r=>r.model),["b","a"]);
+    assert.ok(JSON.stringify(resumed[0].messages).includes("Current role: executor"));
+    assert.ok(JSON.stringify(resumed[1].messages).includes("Current role: review"));
+    // Switching to a single physical model drops orchestrator tools and instructions.
+    assert.equal((await client.callRpc({type:"set_model",provider:"fixture",modelId:"b"})).success,true);
+    const beforePhysical = requests.length;
+    await client.callRpc({type:"prompt",message:"physical task"});
+    for (let i=0;i<100 && (requests.length <= beforePhysical || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
+    const physical = requests.at(-1);
+    assert.ok(!physical.tools.some(t=>t.function.name==="harness_handoff"));
+    assert.ok(!JSON.stringify(physical.messages.filter(m=>["system","developer"].includes(m.role))).includes("Current role:"));
+    // Switching back starts in plan rather than restoring the old review role.
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    const beforeFresh = requests.length;
+    await client.callRpc({type:"prompt",message:"fresh task"});
+    for (let i=0;i<100 && (requests.length <= beforeFresh || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
+    const fresh = requests.at(-1);
+    assert.equal(fresh.model,"a");
+    assert.ok(JSON.stringify(fresh.messages).includes("Current role: plan"));
+    assert.ok(fresh.tools.some(t=>t.function.name==="harness_handoff"));
+    // Switching to a physical model while a routed request is still in flight
+    // must not leave the cached orchestrator role prompt on tool continuations.
+    const beforeSwitch = requests.length;
+    await client.callRpc({type:"prompt",message:"switch mid task"});
+    await Promise.race([switchSeen, delay(5000).then(() => { throw new Error("switch request not observed"); })]);
+    assert.equal((await client.callRpc({type:"set_model",provider:"fixture",modelId:"b"})).success,true);
+    for (let i=0;i<150 && (requests.length < beforeSwitch + 2 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
+    const switched = requests.at(-1);
+    assert.ok(!switched.tools.some(t=>t.function.name==="harness_handoff"));
+    const switchedSystem = JSON.stringify(switched.messages.filter(m=>["system","developer"].includes(m.role)));
+    assert.ok(!switchedSystem.includes("Current role:"));
+    assert.ok(switchedSystem.includes("You are powered by the model b"), switchedSystem.slice(0,500));
+  } finally { await client.close(); }
+});
+
+test("live Orchestrator projects a compact planning view while keeping the raw branch", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-context-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const requests = [];
+  const oldHuge = ("OLD_CONTEXT_".repeat(10) + "\n").repeat(380) + "OLD_KEEP_END";
+  const recentHuge = ("RECENT_KEEP_".repeat(10) + "\n").repeat(380) + "RECENT_KEEP_END";
+  writeFileSync(join(dir,"old.txt"),oldHuge);
+  writeFileSync(join(dir,"recent.txt"),recentHuge);
+  let executorTurns = 0, reviewTurns = 0;
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
+    let delta, finish;
+    if (system.includes("context summarization assistant")) {
+      delta = {content:"CONDENSED SHARED SUMMARY"}; finish = "stop";
+    } else if (system.includes("Current role: plan")) {
+      delta = {tool_calls:[{index:0,id:"call_exec",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+      finish = "tool_calls";
+    } else if (system.includes("Current role: executor")) {
+      executorTurns++;
+      if (executorTurns === 1) {
+        delta = {tool_calls:[{index:0,id:"call_read_old",type:"function",function:{name:"read",arguments:JSON.stringify({path:"old.txt"})}}]};
+        finish = "tool_calls";
+      } else if (executorTurns === 2) {
+        delta = {tool_calls:[{index:0,id:"call_read_recent",type:"function",function:{name:"read",arguments:JSON.stringify({path:"recent.txt"})}}]};
+        finish = "tool_calls";
+      } else if (executorTurns === 3) {
+        delta = {tool_calls:[
+          {index:0,id:"call_read_recent2",type:"function",function:{name:"read",arguments:JSON.stringify({path:"recent.txt"})}},
+          {index:1,id:"call_read_recent3",type:"function",function:{name:"read",arguments:JSON.stringify({path:"recent.txt"})}},
+        ]};
+        finish = "tool_calls";
+      } else if (executorTurns === 4) {
+        delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"review"})}}]};
+        finish = "tool_calls";
+      } else {
+        delta = {content:"improvement done"}; finish = "stop";
+      }
+    } else if (system.includes("Current role: review")) {
+      reviewTurns++;
+      if (reviewTurns === 1) {
+        delta = {tool_calls:[{index:0,id:"call_improve",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+        finish = "tool_calls";
+      } else {
+        delta = {content:"review accepted"}; finish = "stop";
+      }
+    } else if (!system.includes("Current role:")) {
+      delta = {content:"MANUAL_HISTORY_ANSWER"}; finish = "stop";
+    } else {
+      throw new Error("unexpected request: " + system.slice(0,200));
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = [
+    {id:"a",name:"plan-small",reasoning:false,contextWindow:34000,maxTokens:512},
+    {id:"b",name:"exec-large",reasoning:false,contextWindow:200000,maxTokens:2048},
+  ];
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({
+    defaultProvider:"fixture",defaultModel:"b",retry:{enabled:false},
+    compaction:{enabled:true},
+  }));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",executor:"fixture/b"}}}));
+  const client = createRpcClient(agent,dir);
+  try {
+    // Existing manual history on the same executor model must not be mistaken
+    // for execution work once the session switches to Orchestrator.
+    await client.callRpc({type:"prompt",message:"manual history question"});
+    for (let i=0;i<100 && (requests.length < 1 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].model,"b");
+    assert.ok(!JSON.stringify(requests[0].messages).includes("Current role:"));
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.callRpc({type:"prompt",message:"context task"});
+    for (let i=0;i<250 && (requests.length < 8 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    const systemOf = r => JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
+    const summaryRequests = requests.filter(r=>systemOf(r).includes("context summarization assistant"));
+    assert.equal(summaryRequests.length,0);
+    const roleRequests = requests.filter(r=>systemOf(r).includes("Current role:"));
+    assert.deepEqual(roleRequests.map(r=>r.model),["a","b","b","b","b","a","b"]);
+    assert.ok(systemOf(roleRequests[5]).includes("Current role: review"));
+    assert.ok(systemOf(roleRequests[6]).includes("Current role: executor"));
+    // Planning/review receive a deterministic role projection: user requests,
+    // planning/review messages, and a compact executor ledger without raw output.
+    const reviewSent = JSON.stringify(roleRequests[5].messages);
+    assert.ok(roleRequests[5].messages.some(message => message.role === "assistant" && JSON.stringify(message.content ?? "").includes("MANUAL_HISTORY_ANSWER")));
+    assert.ok(reviewSent.includes("Role-scoped context"));
+    assert.ok(reviewSent.includes("read: old.txt"));
+    assert.ok(reviewSent.includes("read: recent.txt"));
+    assert.ok(reviewSent.includes("Handoff executor -> review"));
+    assert.ok(!reviewSent.includes("OLD_KEEP_END"));
+    assert.ok(!reviewSent.includes("RECENT_KEEP_END"));
+    assert.ok(reviewSent.length < JSON.stringify(roleRequests[6].messages).length / 5);
+    // The executor keeps the full raw history within its larger window.
+    const executorSent = JSON.stringify(roleRequests[6].messages);
+    assert.ok(executorSent.includes("OLD_KEEP_END"));
+    assert.ok(executorSent.includes("RECENT_KEEP_END"));
+    // Raw branch history and tree stay intact; planning projection does not
+    // trigger shared-branch compaction.
+    const entries = (await client.callRpc({type:"get_entries"})).data.entries;
+    assert.ok(!entries.some(entry => entry.type === "compaction"));
+    const rawEntries = JSON.stringify(entries);
+    assert.ok(rawEntries.includes("MANUAL_HISTORY_ANSWER"));
+    assert.ok(rawEntries.includes("OLD_KEEP_END"));
+    assert.ok(rawEntries.includes("RECENT_KEEP_END"));
+  } finally { await client.close(); }
+});
+
+test("live Orchestrator lets planning compact naturally and keeps the raw branch searchable", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-natural-compact-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const requests = [];
+  const oldPlan = "OLD_PLAN_UNIQUE " + ("OLD_PLAN_BODY_".repeat(10) + "\n").repeat(380) + "OLD_PLAN_END";
+  const recentPlan = ("RECENT_PLAN_BODY_".repeat(10) + "\n").repeat(380) + "RECENT_PLAN_END";
+  writeFileSync(join(dir,"old-plan.txt"),oldPlan);
+  writeFileSync(join(dir,"recent-plan.txt"),recentPlan);
+  let planTurns = 0;
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
+    let delta, finish;
+    if (system.includes("context summarization assistant")) {
+      delta = {content:"NATURAL_PLAN_SUMMARY"}; finish = "stop";
+    } else if (system.includes("Current role: plan")) {
+      planTurns++;
+      if (planTurns === 1) {
+        delta = {tool_calls:[{index:0,id:"call_read_old_plan",type:"function",function:{name:"read",arguments:JSON.stringify({path:"old-plan.txt"})}}]};
+        finish = "tool_calls";
+      } else if (planTurns === 2) {
+        delta = {tool_calls:[{index:0,id:"call_read_recent_plan",type:"function",function:{name:"read",arguments:JSON.stringify({path:"recent-plan.txt"})}}]};
+        finish = "tool_calls";
+      } else if (planTurns === 3) {
+        delta = {tool_calls:[{index:0,id:"call_search_old",type:"function",function:{name:"branch_search",arguments:JSON.stringify({query:"OLD_PLAN_UNIQUE"})}}]};
+        finish = "tool_calls";
+      } else {
+        delta = {content:"plan searched raw history"}; finish = "stop";
+      }
+    } else {
+      throw new Error("unexpected request: " + system.slice(0,200));
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = [
+    {id:"a",name:"plan-small",reasoning:false,contextWindow:34000,maxTokens:512},
+    {id:"b",name:"exec-large",reasoning:false,contextWindow:200000,maxTokens:2048},
+  ];
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({defaultProvider:"fixture",defaultModel:"b",retry:{enabled:false},compaction:{enabled:true}}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",executor:"fixture/b"}},memory:{enabled:true}}));
+  const client = createRpcClient(agent,dir);
+  try {
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.callRpc({type:"prompt",message:"natural planning compaction task"});
+    for (let i=0;i<300 && (requests.length < 5 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    const systemOf = r => JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
+    const summaryRequests = requests.filter(r=>systemOf(r).includes("context summarization assistant"));
+    assert.ok(summaryRequests.length >= 1);
+    assert.ok(summaryRequests.every(r=>r.model==="b"), JSON.stringify(summaryRequests.map(r=>r.model)));
+    const roleRequests = requests.filter(r=>systemOf(r).includes("Current role: plan"));
+    assert.ok(roleRequests.length >= 4);
+    assert.ok(roleRequests.every(r=>r.model==="a"));
+    const postSummary = roleRequests.filter(r=>JSON.stringify(r.messages).includes("NATURAL_PLAN_SUMMARY"));
+    assert.ok(postSummary.length >= 2);
+    assert.ok(!JSON.stringify(postSummary[0].messages).includes("OLD_PLAN_UNIQUE"));
+    assert.ok(postSummary.slice(1).some(r=>JSON.stringify(r.messages).includes("OLD_PLAN_UNIQUE")), "planning should recover compacted raw history via branch_search");
+    const entries = (await client.callRpc({type:"get_entries"})).data.entries;
+    assert.ok(entries.some(entry => entry.type === "compaction"));
+    assert.ok(JSON.stringify(entries).includes("OLD_PLAN_UNIQUE"));
+  } finally { await client.close(); }
+});
+
+test("live Orchestrator keeps a long request on a 272K planner after 500K execution", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-context-real-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const requests = [];
+  const requirement = "USER_START_" + "a".repeat(40000) + "USER_MIDDLE" + "b".repeat(40000) + "USER_END";
+  const rawWork = "EXEC_RAW_FILE_".repeat(2000) + "EXEC_RAW_FILE_END";
+  writeFileSync(join(dir,"work.txt"),rawWork);
+  let executorTurns = 0;
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
+    let delta, finish;
+    if (system.includes("context summarization assistant")) {
+      throw new Error("unexpected summarization request");
+    } else if (system.includes("Current role: plan")) {
+      delta = {tool_calls:[{index:0,id:"call_exec",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+      finish = "tool_calls";
+    } else if (system.includes("Current role: executor")) {
+      executorTurns++;
+      if (executorTurns === 1) {
+        delta = {tool_calls:[{index:0,id:"call_read_work",type:"function",function:{name:"read",arguments:JSON.stringify({path:"work.txt"})}}]};
+      } else {
+        delta = {tool_calls:[{index:0,id:"call_review",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"review"})}}]};
+      }
+      finish = "tool_calls";
+    } else if (system.includes("Current role: review")) {
+      delta = {content:"review accepted"}; finish = "stop";
+    } else {
+      throw new Error("unexpected request: " + system.slice(0,200));
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = [
+    {id:"a",name:"plan-272k",reasoning:false,contextWindow:272000,maxTokens:8192},
+    {id:"b",name:"exec-500k",reasoning:false,contextWindow:500000,maxTokens:16384},
+  ];
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({defaultProvider:"fixture",defaultModel:"b",retry:{enabled:false},compaction:{enabled:true}}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",executor:"fixture/b"}}}));
+  const client = createRpcClient(agent,dir);
+  try {
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.callRpc({type:"prompt",message:requirement});
+    for (let i=0;i<250 && (requests.length < 4 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    assert.deepEqual(requests.map(r=>r.model),["a","b","b","a"]);
+    const maxTokensOf = request => request.max_completion_tokens ?? request.max_tokens;
+    assert.equal(maxTokensOf(requests[0]),8192);
+    assert.equal(maxTokensOf(requests[3]),8192);
+    const reviewSent = JSON.stringify(requests[3].messages);
+    assert.ok(reviewSent.includes("USER_MIDDLE"));
+    assert.ok(reviewSent.includes("USER_END"));
+    assert.ok(reviewSent.includes("Role-scoped context"));
+    assert.ok(reviewSent.includes("read: work.txt"));
+    assert.ok(!reviewSent.includes("EXEC_RAW_FILE_END"));
+    const executorSent = JSON.stringify(requests[2].messages);
+    assert.ok(executorSent.includes("USER_MIDDLE"));
+    assert.ok(executorSent.includes("EXEC_RAW_FILE_END"));
+    const entries = (await client.callRpc({type:"get_entries"})).data.entries;
+    assert.ok(!entries.some(entry => entry.type === "compaction"));
+    assert.ok(JSON.stringify(entries).includes("EXEC_RAW_FILE_END"));
+  } finally { await client.close(); }
+});
+
+test("live Orchestrator uses the larger team model for compaction before a smaller executor", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-context-reverse-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const requests = [];
+  const oldHuge = ("OLD_REVERSE_".repeat(10) + "\n").repeat(380) + "OLD_REVERSE_END";
+  const recentHuge = ("RECENT_REV_".repeat(10) + "\n").repeat(380) + "RECENT_REVERSE_END";
+  writeFileSync(join(dir,"old.txt"),oldHuge);
+  writeFileSync(join(dir,"recent.txt"),recentHuge);
+  let planTurns = 0;
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
+    let delta, finish;
+    if (system.includes("context summarization assistant")) {
+      delta = {content:"REVERSE CONDENSED SUMMARY"}; finish = "stop";
+    } else if (system.includes("Current role: plan")) {
+      planTurns++;
+      if (planTurns === 1) {
+        delta = {tool_calls:[{index:0,id:"call_read_old",type:"function",function:{name:"read",arguments:JSON.stringify({path:"old.txt"})}}]};
+      } else if (planTurns === 2) {
+        delta = {tool_calls:[{index:0,id:"call_read_recent",type:"function",function:{name:"read",arguments:JSON.stringify({path:"recent.txt"})}}]};
+      } else {
+        delta = {tool_calls:[{index:0,id:"call_exec",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+      }
+      finish = "tool_calls";
+    } else if (system.includes("Current role: executor")) {
+      delta = {content:"executor accepted"}; finish = "stop";
+    } else {
+      throw new Error("unexpected request: " + system.slice(0,200));
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = [
+    {id:"a",name:"plan-large",reasoning:false,contextWindow:200000,maxTokens:2048},
+    {id:"b",name:"exec-small",reasoning:false,contextWindow:34000,maxTokens:512},
+  ];
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({
+    defaultProvider:"fixture",defaultModel:"b",retry:{enabled:false},
+    compaction:{enabled:true},
+  }));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",executor:"fixture/b"}}}));
+  const client = createRpcClient(agent,dir);
+  try {
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.callRpc({type:"prompt",message:"reverse context task"});
+    for (let i=0;i<250 && (requests.filter(r=>JSON.stringify(r.messages).includes("context summarization assistant")).length < 1 || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(30);
+    const summaryRequests = requests.filter(r=>JSON.stringify(r.messages).includes("context summarization assistant"));
+    assert.ok(summaryRequests.length >= 1);
+    assert.ok(summaryRequests.every(r=>r.model==="a"), JSON.stringify(summaryRequests.map(r=>r.model)));
+    const roleRequests = requests.filter(r=>!JSON.stringify(r.messages).includes("context summarization assistant"));
+    assert.deepEqual(roleRequests.map(r=>r.model),["a","a","a","b"]);
+    const executorRequest = JSON.stringify(roleRequests[3].messages);
+    assert.ok(executorRequest.includes("REVERSE CONDENSED SUMMARY"));
+    assert.ok(executorRequest.includes("RECENT_REVERSE_END"));
+    assert.ok(!executorRequest.includes("OLD_REVERSE_END"));
+  } finally { await client.close(); }
+});
+
+test("live Orchestrator persists a manual switch reset across session restart", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-switch-restart-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const session = join(dir,"session.jsonl");
+  const requests = [];
+  let abortSeen = false;
+  let resolveAbortSeen;
+  const abortPromise = new Promise(resolve => { resolveAbortSeen = resolve; });
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const system = JSON.stringify(request.messages.filter(m=>["system","developer"].includes(m.role)));
+    const text = JSON.stringify(request.messages.findLast(m=>m.role==="user")?.content);
+    const role = system.match(/Current role: (plan|executor|review)/)?.[1];
+    let delta, finish;
+    if (!role) {
+      delta = {content:"physical done"}; finish = "stop";
+    } else if (role === "plan" && text.includes("abort task")) {
+      delta = {tool_calls:[{index:0,id:"call_exec",type:"function",function:{name:"harness_handoff",arguments:JSON.stringify({to:"executor"})}}]};
+      finish = "tool_calls";
+    } else if (role === "executor" && text.includes("abort task") && !abortSeen) {
+      abortSeen = true;
+      resolveAbortSeen();
+      await delay(600);
+      if (!res.destroyed && !res.writableEnded) res.end();
+      return;
+    } else {
+      delta = {content:"fresh plan done"}; finish = "stop";
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},finish]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = ["a","b"].map(id => ({id,name:id,reasoning:false,contextWindow:32000,maxTokens:1024}));
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({defaultProvider:"fixture",defaultModel:"b"}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a"}}}));
+  let client = createRpcClient(agent,dir,session);
+  try {
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.callRpc({type:"prompt",message:"abort task"});
+    await Promise.race([abortPromise, delay(5000).then(() => { throw new Error("executor request not observed"); })]);
+    await client.callRpc({type:"abort"});
+    for (let i=0;i<100 && (await client.callRpc({type:"get_state"})).data.isStreaming;i++) await delay(20);
+    assert.equal((await client.callRpc({type:"set_model",provider:"fixture",modelId:"b"})).success,true);
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    await client.close();
+    const beforeRestart = requests.length;
+    client = createRpcClient(agent,dir,session);
+    assert.equal((await client.callRpc({type:"prompt",message:"continue"})).success,true);
+    for (let i=0;i<100 && (requests.length <= beforeRestart || (await client.callRpc({type:"get_state"})).data.isStreaming);i++) await delay(20);
+    const resumed = requests.at(-1);
+    assert.equal(resumed.model,"a");
+    assert.ok(JSON.stringify(resumed.messages).includes("Current role: plan"));
   } finally { await client.close(); }
 });
 

@@ -338,6 +338,22 @@ pub struct QuotaWindow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchestrationPlan {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, rename = "thinkingLevel")]
+    pub thinking_level: Option<String>,
+    #[serde(default, rename = "defaultThinkingLevel")]
+    pub default_thinking_level: Option<String>,
+    #[serde(default)]
+    pub levels: Vec<String>,
+    #[serde(default, rename = "override")]
+    pub effort_override: Option<String>,
+    #[serde(default)]
+    pub unavailable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchestrationDispatch {
     #[serde(default)]
     pub role: String,
@@ -347,6 +363,8 @@ pub struct OrchestrationDispatch {
     pub thinking_level: Option<String>,
     #[serde(default)]
     pub unavailable: bool,
+    #[serde(default)]
+    pub plan: Option<OrchestrationPlan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

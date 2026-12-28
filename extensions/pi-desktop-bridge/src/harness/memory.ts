@@ -3,14 +3,108 @@ import type { TSchema } from "typebox";
 
 export const MEMORY = "harness.memory";
 type RecordItem = { id: string; source: string; text: string; kind: string };
-const sensitive = /auth\.json|-----BEGIN [^\n]*PRIVATE KEY|\b(?:bearer\s+\S+|sk-[a-z0-9_-]{12,}|(?:password|token|api[_-]?key|secret)\s*[:=]\s*\S+)/i;
+type AnyEntry = Record<string, any>;
+type AnyMessage = Record<string, any>;
+const sensitive = /auth\.json|-----BEGIN [^\n]*PRIVATE KEY|bearer\s+\S+|sk-[a-z0-9_-]{12,}|["']?(?:password|passwd|token|api[_-]?key|secret|credential|authorization)["']?\s*[:=]\s*["']?\S+/i;
+const DEFAULT_READ_LIMIT = 12000;
+const MAX_READ_LIMIT = 50000;
+
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const b = block as AnyMessage;
+    if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+    else if (b.type === "image") parts.push("[image]");
+    else if (b.type === "toolCall") {
+      const args = typeof b.arguments === "string" ? b.arguments : JSON.stringify(b.arguments ?? {});
+      parts.push(`[toolCall ${String(b.name ?? "tool")}] ${args}`);
+    }
+    // Thinking and redacted thinking are deliberately never searchable/readable.
+  }
+  return parts.join("\n");
+}
+
+function editsFor(entries: AnyEntry[]) {
+  const edits = new Map<string, unknown>();
+  for (const entry of entries) {
+    if (entry.type === "context_edit" && typeof entry.targetId === "string") {
+      edits.set(entry.targetId, entry.replacement);
+    }
+  }
+  return edits;
+}
+
+function messageRecord(entry: AnyEntry, replacement: {content?: unknown} | null | undefined, edited: boolean): RecordItem | undefined {
+  const message = entry.message as AnyMessage | undefined;
+  if (!message || typeof message !== "object") return undefined;
+  const role = String(message.role ?? "");
+  if (role === "system") return undefined;
+  let kind = role || "message";
+  let text = "";
+  const content = edited ? replacement?.content : message.content;
+  if (role === "user") {
+    text = contentText(content);
+  } else if (role === "assistant") {
+    text = contentText(content);
+  } else if (role === "toolResult") {
+    const toolName = typeof message.toolName === "string" ? message.toolName : "result";
+    kind = `tool:${toolName}`;
+    const body = contentText(content);
+    text = `[tool ${toolName}${message.isError ? " error" : ""}]\n${body}`;
+  } else if (role === "bashExecution") {
+    if (!edited && message.excludeFromContext) return undefined;
+    kind = "bash";
+    text = `[command]\n${String(content ?? message.command ?? "")}\n[output]\n${String(message.output ?? "")}`;
+  } else if (role === "compactionSummary" || role === "branchSummary") {
+    kind = role === "compactionSummary" ? "compaction" : "branch_summary";
+    text = String(message.summary ?? contentText(content));
+  } else {
+    text = contentText(content);
+  }
+  text = text.trim();
+  if (!text || sensitive.test(text)) return undefined;
+  return { id: entry.id, source: entry.id, kind, text };
+}
+
+function recordForEntry(entry: AnyEntry, edits: Map<string, unknown>): RecordItem | undefined {
+  if (entry.type === "message" || entry.type === "custom_message") {
+    const edited = edits.has(entry.id);
+    const replacement = edited ? edits.get(entry.id) as {content?: unknown} | null : undefined;
+    // An explicit context edit omission removes the entry from search/read too.
+    if (edited && replacement === null) return undefined;
+    if (entry.type === "message") return messageRecord(entry, replacement, edited);
+    const content = edited ? replacement?.content : entry.content;
+    const text = contentText(content).trim();
+    return text && !sensitive.test(text)
+      ? { id: entry.id, source: entry.id, kind: String(entry.customType || "custom"), text }
+      : undefined;
+  }
+  if (entry.type === "compaction" || entry.type === "branch_summary") {
+    const text = String(entry.summary ?? "").trim();
+    return text && !sensitive.test(text)
+      ? { id: entry.id, source: entry.id, kind: entry.type === "compaction" ? "compaction" : "branch_summary", text }
+      : undefined;
+  }
+  return undefined;
+}
+
+function conversationRecords(entries: AnyEntry[]): RecordItem[] {
+  const edits = editsFor(entries);
+  return entries.map(entry => recordForEntry(entry, edits)).filter((record): record is RecordItem => record !== undefined);
+}
 
 // IDs refer to native Pi entries. Fork copies ancestors; there is no mutable
 // session-global index to invalidate or accidentally share across branches.
+// Message search intentionally walks the raw branch, so entries summarized by
+// native compaction remain recoverable; abandoned branches and context-edit
+// omissions are excluded, and hidden thinking never enters a record.
 export function branchRecords(ctx: ExtensionContext, includeMessages = false) {
+  const entries = ctx.sessionManager.getBranch() as AnyEntry[];
   const live = new Map<string, RecordItem>();
-  const conversation: RecordItem[] = [];
-  for (const entry of ctx.sessionManager.getBranch()) {
+  for (const entry of entries) {
     if (entry.type === "custom" && entry.customType === MEMORY) {
       const data = entry.data as { replaces?: string; text?: string; source?: string } | undefined;
       if (data?.replaces) live.delete(data.replaces);
@@ -19,20 +113,7 @@ export function branchRecords(ctx: ExtensionContext, includeMessages = false) {
       }
     }
   }
-  if (includeMessages) {
-    for (const { sourceEntry: entry, messages } of ctx.sessionManager.buildSessionProjection().entries) {
-      if (!messages.length) continue;
-      let text = "", kind: string = entry.type;
-      if (entry.type === "message") {
-        const msg = messages[0];
-        if (msg.role !== "user" && msg.role !== "assistant") continue;
-        kind = msg.role;
-        const blocks = msg.content;
-        text = typeof blocks === "string" ? blocks : blocks.filter(b => b.type === "text").map(b => b.text).join("\n");
-      } else if (entry.type === "compaction" || entry.type === "branch_summary") text = entry.summary;
-      if (text && !sensitive.test(text)) conversation.push({ id: entry.id, source: entry.id, kind, text });
-    }
-  }
+  const conversation = includeMessages ? conversationRecords(entries) : [];
   return [...conversation, ...live.values()].reverse();
 }
 
@@ -53,10 +134,40 @@ export function findRecords(records: RecordItem[], query: string, limit = 12) {
     const hay = record.text.toLowerCase();
     const indices = words.map(w => hay.indexOf(w)).filter(i => i >= 0);
     if (!indices.length) continue;
-    const start = Math.max(0, Math.min(...indices) - 65);
-    hits.push({ ...record, text: record.text.slice(start, start + 360), score: indices.length });
+    const start = Math.max(0, Math.min(...indices) - 100);
+    hits.push({ ...record, text: record.text.slice(start, start + 480), score: indices.length });
   }
   return hits.sort((a,b) => b.score - a.score).slice(0, limit);
+}
+
+function formatHits(hits: Array<RecordItem & {score?: number}>) {
+  return hits.map(r => `[${r.kind} ${r.id}${r.kind === "note" ? ` ← ${r.source}` : ""}] ${r.text}`).join("\n\n");
+}
+
+function readRecord(ctx: ExtensionContext, id: string, offset = 0, limit = DEFAULT_READ_LIMIT) {
+  if (!Number.isInteger(offset) || offset < 0) throw new Error("Expected a non-negative integer offset");
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_READ_LIMIT) throw new Error(`Expected limit between 1 and ${MAX_READ_LIMIT}`);
+  const entries = ctx.sessionManager.getBranch() as AnyEntry[];
+  const entry = entries.find(item => item.id === id);
+  if (!entry) throw new Error("Entry not found on the current branch");
+  const record = entry.type === "custom" && entry.customType === MEMORY
+    ? branchRecords(ctx, false).find(r => r.id === id)
+    : recordForEntry(entry, editsFor(entries));
+  if (!record) throw new Error("Entry is omitted by a context edit, protected as sensitive, or has no readable conversation content");
+  const text = record.text;
+  if (offset >= text.length) {
+    return {
+      text: `End of entry ${record.id} (${text.length} chars).`,
+      details: { id: record.id, kind: record.kind, offset, end: text.length, total: text.length },
+    };
+  }
+  const end = Math.min(text.length, offset + limit);
+  const header = `[${record.kind} ${record.id}] characters ${offset}-${end} of ${text.length}`;
+  const suffix = end < text.length ? `\n… Continue with offset ${end}` : "";
+  return {
+    text: `${header}\n${text.slice(offset, end)}${suffix}`,
+    details: { id: record.id, kind: record.kind, offset, end, total: text.length },
+  };
 }
 
 export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
@@ -65,7 +176,7 @@ export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
     if (action === "search" || action === "list") {
       const records = branchRecords(ctx, action === "search");
       const hits = action === "search" ? findRecords(records, value) : records.slice(0, 40);
-      return hits.map(r => `[${r.kind} ${r.id}${r.kind === "note" ? ` ← ${r.source}` : ""}] ${r.text}`).join("\n\n").slice(0, 10000) || "—";
+      return formatHits(hits).slice(0, 10000) || "—";
     }
     if (!["save", "capture", "revise", "forget"].includes(action)) throw new Error("Expected list, search, save, capture, revise or forget");
     const target = action === "save" ? undefined : value.split(/\s/)[0];
@@ -87,11 +198,29 @@ export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
     },
   });
   pi.registerTool({
-    name: "branch_search", label: "Branch search", description: "Search visible messages, summaries and saved notes on this branch. Returns up to 12 excerpts and their Pi entry IDs.",
-    parameters: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 512 } }, required: ["query"] } as unknown as TSchema,
+    name: "branch_search", label: "Branch search", description: "Search the complete current branch history, including messages before compaction, tool calls/results, summaries and saved notes. Returns ranked excerpts with Pi entry IDs; use branch_read for full text.",
+    parameters: { type: "object", properties: {
+      query: { type: "string", minLength: 1, maxLength: 512 },
+      limit: { type: "integer", minimum: 1, maximum: 50 },
+    }, required: ["query"], additionalProperties: false } as unknown as TSchema,
     async execute(_, params, _signal, _update, ctx) {
-      const text = await run(ctx, "search", (params as {query: string}).query);
+      const { query, limit } = params as {query: string; limit?: number};
+      const size = limit === undefined ? 12 : Math.min(50, Math.max(1, Math.floor(limit)));
+      const text = formatHits(findRecords(branchRecords(ctx, true), query, size)).slice(0, 20000) || "—";
       return { content: [{ type: "text", text }], details: {} };
+    },
+  });
+  pi.registerTool({
+    name: "branch_read", label: "Branch read", description: `Read one complete record from the current branch by Pi entry ID, including history summarized by compaction. offset and limit are characters (default 0 and ${DEFAULT_READ_LIMIT}, maximum ${MAX_READ_LIMIT}); continue with the suggested offset for long records.`,
+    parameters: { type: "object", properties: {
+      id: { type: "string", minLength: 1, maxLength: 200 },
+      offset: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: MAX_READ_LIMIT },
+    }, required: ["id"], additionalProperties: false } as unknown as TSchema,
+    async execute(_, params, _signal, _update, ctx) {
+      const { id, offset, limit } = params as {id: string; offset?: number; limit?: number};
+      const result = readRecord(ctx, id, offset ?? 0, limit ?? DEFAULT_READ_LIMIT);
+      return { content: [{ type: "text", text: result.text }], details: result.details };
     },
   });
   if (autoRecall) pi.on("context", (event, ctx) => {

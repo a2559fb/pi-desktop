@@ -946,7 +946,7 @@ fn populate_preview_data(ui: &MainWindow) {
             name: "Orchestrator · Planning".into(),
             effort_label: "".into(),
             context_label: "fixture/plan · high".into(),
-            supports_reasoning: false,
+            supports_reasoning: true,
             supports_images: true,
             is_selected: false,
         },
@@ -2288,6 +2288,64 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("popover_model.ppm"),
     )
     .expect("write popover_model.ppm");
+
+    // 4a-2. Orchestrator row opens the temporary planning effort sub-panel.
+    ui.set_focused_model_provider("pi-harness".into());
+    ui.set_focused_model_id("orchestrator".into());
+    ui.set_focused_supports_reasoning(true);
+    ui.set_focused_model_row_index(0);
+    ui.set_effort_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ThinkingLevelOptionItem {
+            id: "inherit".into(),
+            label: "Role default · High".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "high".into(),
+            label: "High".into(),
+            is_active: true,
+        },
+        ThinkingLevelOptionItem {
+            id: "low".into(),
+            label: "Low".into(),
+            is_active: false,
+        },
+    ]))));
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_orchestrator_effort.ppm"),
+    )
+    .expect("write popover_orchestrator_effort.ppm");
+    ui.set_focused_model_row_index(5);
+    ui.set_effort_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ThinkingLevelOptionItem {
+            id: "off".into(),
+            label: "Off".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "low".into(),
+            label: "Low".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "medium".into(),
+            label: "Medium".into(),
+            is_active: false,
+        },
+        ThinkingLevelOptionItem {
+            id: "high".into(),
+            label: "High".into(),
+            is_active: true,
+        },
+        ThinkingLevelOptionItem {
+            id: "max".into(),
+            label: "Max".into(),
+            is_active: false,
+        },
+    ]))));
 
     // 4b. Light Model Popover (hovered state: row-aligned Thinking effort sub-panel)
     ui.set_focused_model_provider("proxy".into());

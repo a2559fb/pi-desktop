@@ -56,7 +56,7 @@
 - **项目文件夹管理**：侧栏项目行不再提供单独的“添加文件夹”按钮，也不再把附加文件夹展示成带独立设置/新建入口的子项目；文件夹的添加、移除与删除项目统一收敛到项目设置页的 `Project Folders` 卡片。多文件夹项目对模型呈现为聚合工作目录，新增会话使用该工作区作为 cwd。
 - **全局悬浮提示**：[theme.slint](../ui/theme.slint) 中的 `TooltipHub`（由 [app.slint](../ui/app.slint) 重新导出）配合延迟 `Timer` 驱动顶层 [TooltipOverlay](../ui/components/common.slint)。提示框本身不挂载 `TouchArea`，确保不遮挡点击、不被 `ScrollView` 裁剪。
 - **动态锚定浮层**（[popovers.slint](../ui/components/popovers.slint)）：
-  - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；Orchestrator 虚拟模型常驻模型选择器顶部，不建立独立 provider 分类，也不提供会话内规划模型临时选择；底部仅保留 `Manage Models`。
+  - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；Orchestrator 虚拟模型常驻模型选择器顶部，不建立独立 provider 分类；规划模型支持推理时该行可展开右侧 `Planning effort` 级联面板，提供 `Role default` 与模型支持的档位，仅调整当前会话的规划和复查强度，不支持推理时直接选中；底部仅保留 `Manage Models`。
   - `SettingsModelPopover`：复用对话模型选择器的搜索、刷新、`Provider -> Model` 折叠手风琴与行对齐 `Thinking effort` 级联面板，用于全局与项目设置统一配置默认模型与思考强度；模型列表遵循 `enabledModels` 开关过滤，强度列表遵循 `thinkingLevelMap` 隐藏不可用项。
   - `ContextUsagePopover`：锚定上下文环形进度按钮，展示窗口占用分段条、缓存命中与当前 provider 的额度窗口（例如 5 小时/每周额度的剩余比例与重置时间）；provider 无额度时不显示额度行。
   - `StatusBarPopover`：点击输入栏右端状态展开，只读显示当前可见的内置原生状态与广播状态；配置入口位于设置页输入栏分类。

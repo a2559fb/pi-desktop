@@ -85,8 +85,6 @@ pub(super) fn settings(cfg: &BridgeConfigData, project: bool) -> HarnessSettings
     for (role, label) in [
         ("plan", tr("Planning", "规划")),
         ("executor", tr("Executor", "执行")),
-        ("review", tr("Review", "审查")),
-        ("explorer", tr("Explore", "探索")),
         ("side", tr("Side question", "旁路提问")),
         ("title", tr("Conversation title", "会话标题")),
     ] {
@@ -104,7 +102,6 @@ pub(super) fn settings(cfg: &BridgeConfigData, project: bool) -> HarnessSettings
             .filter(|s| !s.is_empty())
             .unwrap_or(match role {
                 "plan" | "executor" => tr("Default model", "默认模型"),
-                "review" => tr("Planning model", "规划模型"),
                 _ => tr("Current model", "当前模型"),
             });
         let effort = layer["models"]["efforts"][role]

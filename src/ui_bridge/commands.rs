@@ -649,7 +649,10 @@ impl Context {
             let mut new =
                 SessionViewState::new(path.clone(), source.cwd.clone(), Some(path.clone()));
             new.telemetry = source.telemetry.clone();
-            new.load_messages_from_rpc(&hs.messages);
+            new.load_messages_from_rpc_with_orchestration(
+                &hs.messages,
+                &hs.orchestrated_assistants,
+            );
             refresh_session_file_signature(&mut new);
             // Forking before the first message produces an unsaved session.
             if !new.has_sent_message {
@@ -675,7 +678,10 @@ impl Context {
                 && !hs.state.is_streaming
                 && sv.state.message_count != hs.messages.len()
             {
-                sv.load_messages_from_rpc(&hs.messages);
+                sv.load_messages_from_rpc_with_orchestration(
+                    &hs.messages,
+                    &hs.orchestrated_assistants,
+                );
                 refresh_session_file_signature(sv);
             }
             apply_handshake(sv, hs);

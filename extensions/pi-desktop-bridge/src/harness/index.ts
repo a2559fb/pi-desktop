@@ -38,6 +38,10 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
     if (area === "git") return git(ctx, action, input, t);
     if (area === "todo") { await todo(ctx, op); return {text: "", rows: []}; }
     if (action === "terminal" && config.workspace.terminal && ctx.isProjectTrusted()) return {text: "", root: ctx.cwd};
+    if (area === "models" && op === "effort" && models) {
+      await models(ctx, "effort", input);
+      return {text: "", rows: []};
+    }
     if (area === "side" && models && config.models.side) {
       if (op === "clear") await models(ctx, "clear", "");
       else if (input.trim()) await models(ctx, "side", input);

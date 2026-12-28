@@ -715,6 +715,9 @@ msgstr "管理模型"
 msgid "Thinking effort"
 msgstr "推理强度"
 
+msgid "Planning effort"
+msgstr "规划推理强度"
+
 msgid "Workspace"
 msgstr "项目"
 

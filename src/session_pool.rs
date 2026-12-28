@@ -38,6 +38,7 @@ pub enum PoolEvent {
 pub struct SessionHandshake {
     pub state: SessionState,
     pub messages: Vec<Value>,
+    pub orchestrated_assistants: Vec<bool>,
     pub stats: SessionStats,
     pub models: Vec<ModelInfo>,
     pub thinking_levels: Vec<String>,
@@ -366,6 +367,12 @@ impl SessionPool {
             .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
             .unwrap_or_default();
 
+        let entries_resp = worker.call(json!({ "type": "get_entries" })).await.ok();
+        let orchestrated_assistants = entries_resp
+            .and_then(|r| if r.success { r.data } else { None })
+            .map(|d| crate::state::orchestrated_assistants_from_entries(&d))
+            .unwrap_or_default();
+
         let stats_resp = worker
             .call(json!({ "type": "get_session_stats" }))
             .await
@@ -405,6 +412,7 @@ impl SessionPool {
         Ok(SessionHandshake {
             state,
             messages,
+            orchestrated_assistants,
             stats,
             models,
             thinking_levels,
