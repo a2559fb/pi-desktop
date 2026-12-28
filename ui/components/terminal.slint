@@ -1,0 +1,31 @@
+import { Theme } from "../theme.slint";
+export struct TerminalRun { row: int, col: int, span: int, text: string, fg: color, bg: color, bold: bool }
+export component Terminal inherits Rectangle {
+    in property <[TerminalRun]> runs;
+    callback send(string, string, int, int);
+    private property <int> cols: Math.max(2, Math.floor((self.width - 8px) / 8px));
+    private property <int> rows: Math.max(2, Math.floor((self.height - 8px) / 18px));
+    init => { root.send("open", "", root.cols, root.rows); keys.focus(); }
+    Timer { interval: 250ms; running: root.runs.length == 0; triggered => { keys.focus(); root.send("open", "", root.cols, root.rows); } }
+    Timer { interval: 120ms; running: !keys.has-focus; triggered => { keys.focus(); } }
+    changed cols => { root.send("resize", "", root.cols, root.rows); }
+    changed rows => { root.send("resize", "", root.cols, root.rows); }
+    background: #191b20; clip: true; border-radius: 6px;
+    for r in root.runs : Rectangle {
+        x: 4px + r.col * 8px; y: 4px + r.row * 18px; width: r.span * 8px; height: 18px; background: r.bg;
+        Text { text: r.text; color: r.fg; font-family: Theme.font-mono; font-size: 13.25px; font-weight: r.bold ? 700 : 400; vertical-alignment: center; }
+    }
+    TouchArea {
+        clicked => { keys.focus(); }
+        scroll-event(e) => { root.send("scroll", "", e.delta-y > 0px ? 3 : -3, 0); return accept; }
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control && e.modifiers.shift && (e.text == "V" || e.text == "v") { root.send("paste", "", 0, 0); return accept; }
+            if e.modifiers.control && e.modifiers.shift && (e.text == "C" || e.text == "c") { root.send("copy", "", 0, 0); return accept; }
+            if e.text == "" { return reject; }
+            root.send("key", e.text, e.modifiers.control ? 1 : 0, e.modifiers.alt ? 1 : 0);
+            return accept;
+        }
+    }
+}

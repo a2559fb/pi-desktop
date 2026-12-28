@@ -327,6 +327,17 @@ pub struct BridgeToolInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QuotaWindow {
+    pub provider: String,
+    pub window: String,
+    pub remaining: f32,
+    pub source: String,
+    pub timestamp: i64,
+    #[serde(default, rename = "resetAt")]
+    pub reset_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BridgeTelemetry {
     #[serde(default)]
     pub cwd: String,
@@ -340,8 +351,8 @@ pub struct BridgeTelemetry {
     pub cache_hit: Option<f64>,
     #[serde(default)]
     pub route: Option<String>,
-    #[serde(default, rename = "isSubscription")]
-    pub is_subscription: bool,
+    #[serde(default)]
+    pub quotas: Vec<QuotaWindow>,
     #[serde(default, rename = "activeTools")]
     pub active_tools: Vec<String>,
     #[serde(default, rename = "allTools")]
@@ -527,6 +538,10 @@ pub struct BridgeConfigData {
     pub cwd: Option<String>,
     #[serde(default, rename = "globalSettings")]
     pub global_settings: Value,
+    #[serde(default)]
+    pub harness: Value,
+    #[serde(default, rename = "harnessError")]
+    pub harness_error: bool,
     #[serde(default, rename = "projectSettings")]
     pub project_settings: Value,
     #[serde(default)]

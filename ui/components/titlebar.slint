@@ -23,6 +23,10 @@ export component TitleBar inherits Rectangle {
     in property <bool> can-switch-project: false;
     in property <bool> window-maximized: false;
 
+    in property <bool> workbench-open;
+    in property <bool> workbench-available;
+    callback show-tree;
+    callback toggle-workbench;
     callback toggle-sidebar;
     callback toggle-search;
     callback toggle-project-popover;
@@ -232,6 +236,9 @@ export component TitleBar inherits Rectangle {
             HorizontalLayout {
                 padding-right: 10px;
                 spacing: 3px;
+
+                if root.active-page == 0 : VerticalLayout { alignment: center; IconButton { icon: @image-url("../../assets/icons/git-fork.svg"); size: 30px; icon-size: 15px; tooltip: @tr("Session Tree & Fork"); clicked => { root.show-tree(); } } }
+                if root.active-page == 0 && root.workbench-available : VerticalLayout { alignment: center; IconButton { icon: @image-url("../../assets/icons/wrench.svg"); tooltip: @tr("Workbench"); active: root.workbench-open; size: 30px; icon-size: 15px; clicked => { root.toggle-workbench(); } } }
 
                 VerticalLayout {
                     alignment: center;

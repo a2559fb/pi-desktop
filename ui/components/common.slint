@@ -656,6 +656,13 @@ export component FlatSelect inherits Rectangle {
             : value == "all" ? @tr("all")
             : value == "idle" ? @tr("idle")
             : value == "streaming" ? @tr("streaming")
+            : value == "roles" ? @tr("Fixed roles")
+            : value == "adaptive" ? @tr("Adaptive (experimental)")
+            : value == "native" ? @tr("Pi default")
+            : value == "manual" ? @tr("Manual only")
+            : value == "confirm" ? @tr("Confirm first")
+            : value == "allow" ? @tr("Allow")
+            : value == "deny" ? @tr("Deny")
             : value == "ask" ? @tr("ask")
             : value == "always" ? @tr("always")
             : value == "never" ? @tr("never")
@@ -793,6 +800,7 @@ export component FlatSelect inherits Rectangle {
 }
 
 export component FlatTextArea inherits Rectangle {
+    callback committed(string);
     in-out property <string> text: "";
     in property <string> placeholder: "";
     in property <bool> monospace: true;
@@ -823,6 +831,7 @@ export component FlatTextArea inherits Rectangle {
             }
 
             inp := TextInput {
+                changed has-focus => { if !self.has-focus { root.committed(self.text); } }
                 font-family: root.monospace ? Theme.font-mono : "";
                 font-size: root.font-size;
                 color: Theme.text-primary;

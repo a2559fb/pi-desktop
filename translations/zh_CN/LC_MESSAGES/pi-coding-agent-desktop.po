@@ -957,3 +957,399 @@ msgstr "确定重置此模型的自定义覆盖吗？此操作无法撤销。"
 
 msgid "Reset"
 msgstr "重置"
+
+msgid "Workbench"
+msgstr "工作台"
+
+msgid "Files"
+msgstr "文件"
+
+msgid "Terminal"
+msgstr "终端"
+
+msgid "Side question"
+msgstr "旁路提问"
+
+msgid "Branch memory"
+msgstr "分支记忆"
+
+msgid "Revert files"
+msgstr "回退文件"
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "Save note"
+msgstr "保存记忆"
+
+msgid "Revise"
+msgstr "修订"
+
+msgid "Forget note"
+msgstr "遗忘记忆"
+
+msgid "Search notes and conversation"
+msgstr "搜索记忆与对话"
+
+msgid "Clear conversation"
+msgstr "清空旁路对话"
+
+msgid "Terminate shell"
+msgstr "终止终端进程"
+
+msgid "You"
+msgstr "你"
+
+msgid "Assistant"
+msgstr "助手"
+
+msgid "Stage"
+msgstr "暂存"
+
+msgid "Unstage"
+msgstr "取消暂存"
+
+msgid "Subscription quota"
+msgstr "订阅额度"
+
+msgid "No quota reported by the current provider"
+msgstr "当前服务商暂未提供可用的额度数据"
+
+msgid "Remaining by window · independent of the selected date range"
+msgstr "各时间窗口剩余额度 · 不受统计日期范围影响"
+
+msgid "Fixed roles"
+msgstr "固定角色"
+
+msgid "Adaptive (experimental)"
+msgstr "自主选型（实验性）"
+
+msgid "Pi default"
+msgstr "Pi 默认"
+
+msgid "Manual only"
+msgstr "仅手动"
+
+msgid "Confirm first"
+msgstr "先确认"
+
+msgid "Current model"
+msgstr "当前模型"
+
+msgid "Repair pi-harness.json before changing extension settings."
+msgstr "请先修复 pi-harness.json 再修改扩展设置。"
+
+msgid "Desktop features"
+msgstr "桌面扩展能力"
+
+msgid "Applies to all projects. Busy sessions reload when idle."
+msgstr "适用于所有项目。运行中的会话将在空闲时重载。"
+
+msgid "Project role overrides"
+msgstr "项目模型分工"
+
+msgid "Model delegation"
+msgstr "模型分工"
+
+msgid "Choose a model and effort, or restore the global role."
+msgstr "覆盖角色的模型与思考强度，或恢复继承全局配置。"
+
+msgid "Roles use fixed models. Adaptive lets the main model choose for each consultation."
+msgstr "固定角色使用指定模型，自主选型由主模型在每次咨询时选择。"
+
+msgid "Delegation mode"
+msgstr "分工模式"
+
+msgid "Consultations per run"
+msgstr "每次任务的咨询次数上限"
+
+msgid "Tool approvals"
+msgstr "工具审批"
+
+msgid "Applies to Pi tool calls, not a shell sandbox."
+msgstr "规则适用于 Pi 工具调用，不是终端沙箱。"
+
+msgid "Prompts and skills"
+msgstr "提示词与技能"
+
+msgid "Clear a field to inherit the global value."
+msgstr "留空继承全局配置。"
+
+msgid "Use one absolute path or skill name per line."
+msgstr "路径和技能列表每行填写一个绝对路径或技能名。"
+
+msgid "Automatic compaction"
+msgstr "自动压缩策略"
+
+msgid "Additional instructions"
+msgstr "附加提示词"
+
+msgid "Skill paths"
+msgstr "技能路径"
+
+msgid "Prompt template paths"
+msgstr "提示词模板路径"
+
+msgid "Excluded skill names"
+msgstr "排除的技能名称"
+
+msgid "available"
+msgstr "可用"
+
+msgid "Command output"
+msgstr "命令输出"
+
+msgid "Commands"
+msgstr "命令"
+
+msgid "Dismiss command output"
+msgstr "关闭命令输出"
+
+msgid "↑↓ Navigate  ·  Tab complete  ·  Esc close"
+msgstr "↑↓ 导航  ·  Tab 补全  ·  Esc 关闭"
+
+msgid "Agent tools and approvals"
+msgstr "代理工具与审批"
+
+msgid "Always allow a custom text answer in the composer-area popover"
+msgstr "始终允许在输入框上方浮窗中填写自定义文本答案"
+
+msgid "Automatic conversation title"
+msgstr "自动命名对话"
+
+msgid "Auxiliary model roles"
+msgstr "辅助模型角色"
+
+msgid "Changes, staging, discard and commits across project repositories"
+msgstr "跨项目仓库查看更改、暂存、放弃更改与提交"
+
+msgid "Clarification · ask"
+msgstr "澄清提问 · ask"
+
+msgid "Conversation assistance"
+msgstr "对话辅助"
+
+msgid "Current-branch checkpoints in the native session tree"
+msgstr "原生会话树中的当前分支文件检查点"
+
+msgid "Enable customization"
+msgstr "启用定制"
+
+msgid "File checkpoints"
+msgstr "文件检查点"
+
+msgid "File manager"
+msgstr "文件管理"
+
+msgid "Inject up to three relevant saved notes temporarily, never write them back"
+msgstr "临时插入最多三条相关已存记忆，不写回会话"
+
+msgid "Interactive terminals"
+msgstr "交互终端"
+
+msgid "Name the conversation after the first reply"
+msgstr "首条回复后自动命名对话"
+
+msgid "No additional model calls unless the relevant option is enabled."
+msgstr "除非启用对应选项，否则不增加模型调用。"
+
+msgid "Optional panels share the current trusted workspace. Project folders use the same file-tree layout."
+msgstr "可选面板共享当前受信任工作区。项目内各文件夹使用相同的文件树布局。"
+
+msgid "Persistent per-conversation PTYs with multiple instances"
+msgstr "按会话保活、支持多实例的交互式 PTY"
+
+msgid "Pi tool boundaries, not an operating-system sandbox."
+msgstr "规则用于 Pi 工具边界，不是操作系统沙箱。"
+
+msgid "Provider-reported windows in Analytics, never guessed from local cost"
+msgstr "在用量统计中展示服务商报告的额度窗口，不根据本地费用猜测"
+
+msgid "Read-only conversation context, separate from the main transcript"
+msgstr "只读访问当前对话上下文，与主对话分离"
+
+msgid "Recall saved notes"
+msgstr "自动召回已存记忆"
+
+msgid "Save, search, revise and forget notes on the native branch"
+msgstr "在原生分支上保存、检索、修订和遗忘记忆"
+
+msgid "Show live progress above the composer"
+msgstr "在输入框上方实时显示进度"
+
+msgid "Single click selects; double click opens with the system default"
+msgstr "单击选中；双击使用系统默认应用打开"
+
+msgid "Task list · todo"
+msgstr "任务清单 · todo"
+
+msgid "Workspace tools"
+msgstr "工作台工具"
+
+msgid "Clear tasks"
+msgstr "清除任务"
+
+msgid "Current decision"
+msgstr "当前决策"
+
+msgid "Nothing to show"
+msgstr "暂无可显示内容"
+
+msgid "Open Providers & Models"
+msgstr "打开服务商与模型"
+
+msgid "Question"
+msgstr "提问"
+
+msgid "Submit answer"
+msgstr "提交回答"
+
+msgid "Tasks"
+msgstr "任务"
+
+msgid "Type your own answer…"
+msgstr "输入你的回答…"
+
+msgid "Configure composer bar"
+msgstr "配置输入栏"
+
+msgid "Expanded"
+msgstr "展开显示"
+
+msgid "Hidden"
+msgstr "完全隐藏"
+
+msgid "No status items"
+msgstr "没有状态项"
+
+msgid "On bar"
+msgstr "直接显示"
+
+msgid "Plan model"
+msgstr "规划模型"
+
+msgid "Status bar items"
+msgstr "状态栏项目"
+
+msgid "Usage by period"
+msgstr "分时用量"
+
+msgid "Assistance"
+msgstr "对话辅助"
+
+msgid "Atomic save for global Model Context Protocol servers"
+msgstr "原子保存全局 Model Context Protocol 服务配置"
+
+msgid "Disable optional workbench and model-assisted features. Native Pi tools, providers, appearance and project trust are unchanged. Saved role models, prompts, skills and approval rules are preserved."
+msgstr "关闭可选工作台与模型辅助能力。原生 Pi 工具、服务商、外观和项目信任保持不变；已保存的角色模型、提示词、技能与审批规则会保留。"
+
+msgid "Enhanced capabilities"
+msgstr "增强能力"
+
+msgid "Global MCP Config (mcp.json)"
+msgstr "全局 MCP 配置（mcp.json）"
+
+msgid "Optional workbench, memory, side questions and model delegation"
+msgstr "可选工作台、记忆、旁路提问与模型委派"
+
+msgid "Sign Out"
+msgstr "退出登录"
+
+msgid "Turn off all enhancements"
+msgstr "关闭全部增强能力"
+
+msgid "Collapse conversations"
+msgstr "折叠独立对话"
+
+msgid "Expand conversations"
+msgstr "展开独立对话"
+
+msgid "Answering from the visible conversation…"
+msgstr "正在基于当前可见对话回答…"
+
+msgid "Ask about the visible conversation…"
+msgstr "围绕当前可见对话提问…"
+
+msgid "Back to changes"
+msgstr "返回更改列表"
+
+msgid "Back to repositories"
+msgstr "返回仓库列表"
+
+msgid "Commit"
+msgstr "提交"
+
+msgid "Commit staged changes"
+msgstr "提交已暂存更改"
+
+msgid "Cut"
+msgstr "剪切"
+
+msgid "Delete terminal"
+msgstr "删除终端"
+
+msgid "Discard changes"
+msgstr "放弃更改"
+
+msgid "New file"
+msgstr "新建文件"
+
+msgid "New folder"
+msgstr "新建文件夹"
+
+msgid "New terminal"
+msgstr "新建终端"
+
+msgid "Open with system default"
+msgstr "用系统默认应用打开"
+
+msgid "Paste"
+msgstr "粘贴"
+
+msgid "Close terminal"
+msgstr "关闭终端"
+
+msgid "Show a collapsible progress list at the bottom of the conversation"
+msgstr "在对话底部显示可折叠的任务进度列表"
+
+msgid "All status items"
+msgstr "全部状态项"
+
+msgid "Built-in statuses and extension broadcasts share one three-state visibility setting (direct / expanded / hidden) in ~/.pi/agent/pi-desktop.json"
+msgstr "内置状态与扩展广播共用一套三态可见性配置（直接显示 / 展开显示 / 完全隐藏），保存在 ~/.pi/agent/pi-desktop.json"
+
+msgid "Provider quota"
+msgstr "服务商额度"
+
+msgid "No quota windows reported by this provider"
+msgstr "当前服务商未报告额度窗口"
+
+msgid "Left status bar"
+msgstr "左侧状态栏"
+
+msgid "Project, branch, tools and activity information on the left side"
+msgstr "左侧展示项目、分支、工具与在线活动信息"
+
+msgid "Right status slot"
+msgstr "右侧状态项"
+
+msgid "Right-side telemetry and extension broadcasts; choose whether each item appears on the bar, only in the expanded list, or is completely hidden"
+msgstr "右侧遥测与扩展广播；可分别设置为直接显示、仅展开显示或完全隐藏"
+
+msgid "Context window"
+msgstr "上下文窗口"
+
+msgid "Independent context ring, detail popup style and alert thresholds"
+msgstr "独立配置上下文环、详情弹层样式与告警阈值"
+
+msgid "Show context window button"
+msgstr "显示上下文窗口按钮"
+
+msgid "Thought"
+msgstr "思考"
+
+msgid "Edit and resend"
+msgstr "编辑并重发"
+
+msgid "Todo"
+msgstr "Todo"

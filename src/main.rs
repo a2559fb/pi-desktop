@@ -763,6 +763,11 @@ fn populate_preview_data(ui: &MainWindow) {
             text: "Today $0.42".into(),
             tone: "default".into(),
         },
+        StatusChipItem {
+            key: "broadcast:tests".into(),
+            text: "tests: 12 passed".into(),
+            tone: "success".into(),
+        },
     ]))));
     ui.set_status_has_context(true);
     ui.set_status_context_percent(0.68);
@@ -784,23 +789,155 @@ fn populate_preview_data(ui: &MainWindow) {
         today_cost_label: "Today $0.42".into(),
         speed_tools_sub: "64.2 tok/s · 12 tool calls".into(),
     });
-    ui.set_live_statuses(ModelRc::from(Rc::new(VecModel::from(vec![
+    ui.set_quotas(ModelRc::from(Rc::new(VecModel::from(vec![
         StatusKvItem {
-            key: "quota · 5h".into(),
-            value: "67% left".into(),
+            key: "fixture · 5h · HTTP".into(),
+            value: "67% · resets 12-28 18:00".into(),
             tone: "success".into(),
             has_percent: true,
             percent: 0.67,
+            hidden: false,
         },
         StatusKvItem {
-            key: "quota · weekly".into(),
-            value: "64% left".into(),
+            key: "fixture · 7d · HTTP".into(),
+            value: "64% · resets 01-03 00:00".into(),
             tone: "success".into(),
             has_percent: true,
             percent: 0.64,
+            hidden: false,
         },
     ]))));
+    ui.set_live_statuses(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusKvItem {
+            key: "tests".into(),
+            value: "12 passed".into(),
+            tone: "success".into(),
+            has_percent: false,
+            percent: 0.0,
+            hidden: false,
+        },
+        StatusKvItem {
+            key: "lint".into(),
+            value: "clean".into(),
+            tone: "muted".into(),
+            has_percent: false,
+            percent: 0.0,
+            hidden: false,
+        },
+    ]))));
+    ui.set_status_left_entries(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusEntryItem {
+            key: "project".into(),
+            label: "Project".into(),
+            value: "taskgraph".into(),
+            tone: "default".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "branch".into(),
+            label: "Branch".into(),
+            value: "master".into(),
+            tone: "accent".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "tools".into(),
+            label: "Tools".into(),
+            value: "7 tools (12 calls)".into(),
+            tone: "muted".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "workers".into(),
+            label: "Active sessions".into(),
+            value: "—".into(),
+            tone: "muted".into(),
+            mode: "hidden".into(),
+        },
+    ]))));
+    ui.set_status_right_entries(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusEntryItem {
+            key: "tps".into(),
+            label: "TPS".into(),
+            value: "64.2 tok/s".into(),
+            tone: "muted".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "cacheHit".into(),
+            label: "Cache hit".into(),
+            value: "CH 97%".into(),
+            tone: "success".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "tokens".into(),
+            label: "Tokens".into(),
+            value: "↑12.4K ↓3.2K".into(),
+            tone: "muted".into(),
+            mode: "expanded".into(),
+        },
+        StatusEntryItem {
+            key: "broadcast:tests".into(),
+            label: "tests".into(),
+            value: "12 passed".into(),
+            tone: "success".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "broadcast:lint".into(),
+            label: "lint".into(),
+            value: "clean".into(),
+            tone: "muted".into(),
+            mode: "expanded".into(),
+        },
+    ]))));
+    ui.set_status_visible_entries(ModelRc::from(Rc::new(VecModel::from(vec![
+        StatusEntryItem {
+            key: "tps".into(),
+            label: "TPS".into(),
+            value: "64.2 tok/s".into(),
+            tone: "muted".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "cacheHit".into(),
+            label: "Cache hit".into(),
+            value: "CH 97%".into(),
+            tone: "success".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "broadcast:tests".into(),
+            label: "tests".into(),
+            value: "12 passed".into(),
+            tone: "success".into(),
+            mode: "bar".into(),
+        },
+        StatusEntryItem {
+            key: "broadcast:lint".into(),
+            label: "lint".into(),
+            value: "clean".into(),
+            tone: "muted".into(),
+            mode: "expanded".into(),
+        },
+    ]))));
+    ui.set_status_context_mode("bar".into());
     ui.set_model_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        ModelOptionItem {
+            row_kind: "model".into(),
+            provider: "pi-harness".into(),
+            provider_label: "".into(),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: "orchestrator".into(),
+            name: "Orchestrator".into(),
+            effort_label: "".into(),
+            context_label: "plan → executor → review".into(),
+            supports_reasoning: false,
+            supports_images: true,
+            is_selected: false,
+        },
         ModelOptionItem {
             row_kind: "provider".into(),
             provider: "proxy".into(),
@@ -903,7 +1040,7 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_focused_model_provider("proxy".into());
     ui.set_focused_model_id("kimi-k3.1-pro".into());
     ui.set_focused_supports_reasoning(true);
-    ui.set_focused_model_row_index(4);
+    ui.set_focused_model_row_index(5);
     ui.set_effort_options(ModelRc::from(Rc::new(VecModel::from(vec![
         ThinkingLevelOptionItem {
             id: "off".into(),
@@ -1382,20 +1519,6 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_project_settings_steering("inherit".into());
     ui.set_project_settings_follow_up("inherit".into());
     ui.set_project_settings_transport("inherit".into());
-    ui.set_project_settings_builtin_exts(ModelRc::from(Rc::new(VecModel::from(vec![
-        SettingToggleItem {
-            key: "builtin:mcp".into(),
-            label: "builtin:mcp".into(),
-            description: "Built-in Model Context Protocol support".into(),
-            enabled: true,
-        },
-        SettingToggleItem {
-            key: "builtin:codemode".into(),
-            label: "builtin:codemode".into(),
-            description: "Built-in scripted codemode tool".into(),
-            enabled: true,
-        },
-    ]))));
 }
 
 fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
@@ -1412,6 +1535,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     .expect("set software platform");
 
     let ui = create_window()?;
+    ui.set_reduce_motion(true);
     populate_preview_data(&ui);
 
     // 1. Light Conversations
@@ -1427,14 +1551,414 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     )
     .expect("write light.ppm");
 
-    ui.set_tree_nodes(slint::ModelRc::from(Rc::new(slint::VecModel::from(
-        (1..=20)
-            .map(|n| TreeNodeItem {
-                role: "user".into(),
-                label: format!("{n}. 从这条消息分叉 / {}", "long-message".repeat(8)).into(),
+    ui.set_harness(HarnessSettings {
+        tabs: ModelRc::from(Rc::new(VecModel::from(
+            [
+                ("files", "Files"),
+                ("git", "Git"),
+                ("terminal", "Terminal"),
+                ("side", "Side question"),
+                ("memory", "Memory"),
+            ]
+            .into_iter()
+            .map(|(action, label)| WorkbenchRow {
+                action: action.into(),
+                label: label.into(),
                 ..Default::default()
             })
             .collect::<Vec<_>>(),
+        ))),
+        quota: true,
+        terminal: true,
+        ..Default::default()
+    });
+    ui.set_workbench_open(true);
+    ui.set_workbench_tab("files".into());
+    ui.set_workbench_root_name("project".into());
+    ui.set_workbench_output("export const schema = { valid: true };".into());
+    ui.set_workbench_actions(ModelRc::from(Rc::new(VecModel::from(vec![
+        WorkbenchRow {
+            label: "Open".into(),
+            action: "files:open".into(),
+            value: "main.rs".into(),
+            ..Default::default()
+        },
+        WorkbenchRow {
+            label: "Copy".into(),
+            action: "files:copy".into(),
+            value: "main.rs".into(),
+            ..Default::default()
+        },
+        WorkbenchRow {
+            label: "Delete".into(),
+            action: "files:delete".into(),
+            value: "main.rs".into(),
+            ..Default::default()
+        },
+    ]))));
+    ui.set_workbench_rows(ModelRc::from(Rc::new(VecModel::from(
+        [
+            "src",
+            "ui_bridge",
+            "main.rs",
+            "protocol.rs",
+            "state.rs",
+            "workspace.rs",
+        ]
+        .into_iter()
+        .map(|label| WorkbenchRow {
+            label: label.into(),
+            action: if label.contains('.') {
+                "files:select"
+            } else {
+                "files:expand"
+            }
+            .into(),
+            value: label.into(),
+            depth: if label == "src" { 0 } else { 1 },
+            detail: if label == "src" {
+                "open"
+            } else if label == "main.rs" {
+                "selected"
+            } else {
+                ""
+            }
+            .into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>(),
+    ))));
+    for theme in ["light", "dark"] {
+        ui.set_theme_mode(theme.into());
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("workbench_{theme}.ppm")),
+        )
+        .expect("write workbench preview");
+    }
+    ui.set_theme_mode("light".into());
+    for (tab, items) in [
+        (
+            "git",
+            vec![
+                ("group", "已暂存的更改", "1"),
+                ("git:index", "src/main.rs", "M"),
+                ("group", "更改", "2"),
+                ("git:diff", "ui/app.slint", "M"),
+                ("git:diff", "assets/icons/file.svg", "?"),
+            ],
+        ),
+        (
+            "memory",
+            vec![
+                ("note", "工作台默认只显示已启用的功能。", "来源 · 844d"),
+                ("note", "测试时使用独立临时目录。", "来源 · 834d"),
+            ],
+        ),
+        (
+            "side",
+            vec![
+                ("user", "这个改动影响主对话吗？", ""),
+                (
+                    "assistant",
+                    "旁路提问拥有独立上下文，回答不会追加到主对话。",
+                    "",
+                ),
+                ("user", "那用量呢？", ""),
+                ("assistant", "仍然计入统一的用量统计。", ""),
+            ],
+        ),
+    ] {
+        ui.set_workbench_tab(tab.into());
+        if tab == "side" {
+            let thinking = "先确认旁路提问只读取当前可见对话，不追加主对话消息。";
+            let blocks = ui_bridge::markdown_blocks(
+                "旁路提问拥有独立上下文，回答不会追加到主对话。\n\n- 可访问当前可见对话\n- 不获得工具",
+            );
+            let turns = vec![
+                ChatTurnItem {
+                    id: "side-0".into(),
+                    kind: "turn".into(),
+                    user_text: "这个改动影响主对话吗？".into(),
+                    user_image_count: 0,
+                    user_entry_id: "".into(),
+                    segments: ModelRc::from(Rc::new(VecModel::from(vec![
+                        TurnSegmentItem {
+                            id: "side-work-0".into(),
+                            kind: "work".into(),
+                            work_summary: "Thought".into(),
+                            work_expanded: false,
+                            work_is_live: false,
+                            work_entries: ModelRc::from(Rc::new(VecModel::from(vec![
+                                WorkEntryItem {
+                                    id: "side-think-0".into(),
+                                    has_thinking: true,
+                                    thinking_preview: pi_desktop::markdown::to_slint_styled_text(
+                                        thinking, thinking,
+                                    ),
+                                    thinking_blocks: ModelRc::from(Rc::new(VecModel::from(
+                                        ui_bridge::markdown_blocks(thinking),
+                                    ))),
+                                    thinking_can_expand: true,
+                                    thinking_expanded: false,
+                                    expanded: true,
+                                    can_expand: true,
+                                    ..Default::default()
+                                },
+                            ]))),
+                            blocks: ModelRc::default(),
+                            error_message: "".into(),
+                            revision: "".into(),
+                        },
+                        TurnSegmentItem {
+                            id: "side-answer-0".into(),
+                            kind: "message".into(),
+                            work_summary: "".into(),
+                            work_expanded: false,
+                            work_is_live: false,
+                            work_entries: ModelRc::default(),
+                            blocks: ModelRc::from(Rc::new(VecModel::from(blocks))),
+                            error_message: "".into(),
+                            revision: "".into(),
+                        },
+                    ]))),
+                    live_items: ModelRc::default(),
+                    turn_copy_text: "旁路提问拥有独立上下文，回答不会追加到主对话。".into(),
+                    turn_meta: "deepseek-v4.1-flash".into(),
+                    is_streaming: false,
+                    standalone_role: "".into(),
+                    standalone_title: "".into(),
+                    standalone_meta: "".into(),
+                    standalone_text: "".into(),
+                    standalone_is_error: false,
+                    revision: "".into(),
+                },
+                ChatTurnItem {
+                    id: "side-1".into(),
+                    kind: "turn".into(),
+                    user_text: "那用量呢？".into(),
+                    user_image_count: 0,
+                    user_entry_id: "".into(),
+                    segments: ModelRc::from(Rc::new(VecModel::from(vec![TurnSegmentItem {
+                        id: "side-answer-1".into(),
+                        kind: "message".into(),
+                        work_summary: "".into(),
+                        work_expanded: false,
+                        work_is_live: false,
+                        work_entries: ModelRc::default(),
+                        blocks: ModelRc::from(Rc::new(VecModel::from(ui_bridge::markdown_blocks(
+                            "仍然计入统一的用量统计，不增加主对话消息。",
+                        )))),
+                        error_message: "".into(),
+                        revision: "".into(),
+                    }]))),
+                    live_items: ModelRc::default(),
+                    turn_copy_text: "仍然计入统一的用量统计，不增加主对话消息。".into(),
+                    turn_meta: "deepseek-v4.1-flash".into(),
+                    is_streaming: false,
+                    standalone_role: "".into(),
+                    standalone_title: "".into(),
+                    standalone_meta: "".into(),
+                    standalone_text: "".into(),
+                    standalone_is_error: false,
+                    revision: "".into(),
+                },
+            ];
+            ui.set_side_turns(ModelRc::from(Rc::new(VecModel::from(turns))));
+            ui.set_workbench_rows(ModelRc::default());
+        } else {
+            ui.set_workbench_rows(ModelRc::from(Rc::new(VecModel::from(
+                items
+                    .into_iter()
+                    .map(|(action, label, detail)| WorkbenchRow {
+                        action: action.into(),
+                        value: label.into(),
+                        label: label.into(),
+                        detail: detail.into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>(),
+            ))));
+        }
+        ui.set_workbench_output(if tab == "git" {
+            "taskgraph · main".into()
+        } else {
+            "".into()
+        });
+        ui.set_workbench_root_name(if tab == "git" {
+            "taskgraph".into()
+        } else {
+            "".into()
+        });
+        ui.set_workbench_git_diff(false);
+        ui.set_workbench_actions(if tab == "git" {
+            ModelRc::from(Rc::new(VecModel::from(vec![
+                WorkbenchRow {
+                    label: "Stage all".into(),
+                    action: "git:stage-all".into(),
+                    ..Default::default()
+                },
+                WorkbenchRow {
+                    label: "Unstage all".into(),
+                    action: "git:unstage-all".into(),
+                    ..Default::default()
+                },
+                WorkbenchRow {
+                    label: "Discard all".into(),
+                    action: "git:discard-all".into(),
+                    ..Default::default()
+                },
+                WorkbenchRow {
+                    label: "Commit staged".into(),
+                    action: "git:commit".into(),
+                    ..Default::default()
+                },
+            ])))
+        } else {
+            ModelRc::default()
+        });
+        render_frame_ppm(
+            &window,
+            width as usize,
+            height as usize,
+            &out_dir.join(format!("workbench_{tab}.ppm")),
+        )
+        .expect("workbench preview");
+    }
+    ui.set_workbench_tab("git".into());
+    ui.set_workbench_output("src/main.rs".into());
+    ui.set_workbench_root_name("taskgraph".into());
+    ui.set_workbench_actions(ModelRc::from(Rc::new(VecModel::from(vec![
+        WorkbenchRow {
+            label: "Back to changes".into(),
+            action: "git:back-diff".into(),
+            value: "src/main.rs".into(),
+            ..Default::default()
+        },
+        WorkbenchRow {
+            label: "Stage".into(),
+            action: "git:stage".into(),
+            value: "src/main.rs".into(),
+            ..Default::default()
+        },
+        WorkbenchRow {
+            label: "Discard changes".into(),
+            action: "git:discard".into(),
+            value: "src/main.rs".into(),
+            ..Default::default()
+        },
+    ]))));
+    ui.set_workbench_rows(ModelRc::from(Rc::new(VecModel::from(vec![WorkbenchRow {
+        action: "line".into(),
+        label: "+ fn example() {}".into(),
+        ..Default::default()
+    }]))));
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_diff.ppm"),
+    )
+    .expect("diff preview");
+    ui.set_workbench_tab("terminal".into());
+    ui.set_workbench_output("".into());
+    ui.set_workbench_root_name("project".into());
+    ui.set_workbench_terminals(ModelRc::from(Rc::new(VecModel::from(vec![
+        "Terminal 1".into(),
+        "Terminal 2".into(),
+    ]))));
+    ui.set_terminal_active("1".into());
+    ui.set_workbench_rows(ModelRc::default());
+    ui.set_terminal_runs(ModelRc::from(Rc::new(VecModel::from(vec![TerminalRun {
+        row: 0,
+        col: 0,
+        span: 2,
+        text: "% ".into(),
+        fg: slint::Color::from_rgb_u8(228, 231, 237),
+        bg: slint::Color::from_rgb_u8(25, 27, 32),
+        bold: false,
+    }]))));
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_terminal.ppm"),
+    )
+    .expect("terminal preview");
+    ui.set_ext_dialog(ExtensionDialogState {
+        visible: true,
+        method: "select".into(),
+        title: format!("Tool approval\n{}", "very-long-path/".repeat(80)).into(),
+        options: ModelRc::from(Rc::new(VecModel::from(vec![
+            "Deny".into(),
+            "Allow once".into(),
+            "Allow this exact operation for this session".into(),
+        ]))),
+        ..Default::default()
+    });
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_approval.ppm"),
+    )
+    .expect("write workbench approval preview");
+    ui.set_ext_dialog(ExtensionDialogState {
+        visible: true,
+        method: "select".into(),
+        title: "Question · Which target should receive this change?".into(),
+        message: "Select a preset or type your own option below.".into(),
+        placeholder: "Type your own answer…".into(),
+        options: ModelRc::from(Rc::new(VecModel::from(vec![
+            "Staging".into(),
+            "Production".into(),
+        ]))),
+        ..Default::default()
+    });
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_ask.ppm"),
+    )
+    .expect("ask preview");
+    ui.set_ext_dialog(ExtensionDialogState::default());
+    ui.set_todo_items(ModelRc::from(Rc::new(VecModel::from(vec![
+        TodoDisplayItem {
+            text: "Inspect layout".into(),
+            done: true,
+        },
+        TodoDisplayItem {
+            text: "Verify previews".into(),
+            done: false,
+        },
+    ]))));
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_todo.ppm"),
+    )
+    .expect("todo preview");
+    ui.set_todo_items(ModelRc::default());
+    ui.set_workbench_open(false);
+    ui.set_theme_mode("light".into());
+
+    ui.set_tree_nodes(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+        (1..=12).map(|n| {
+            let assistant = n % 2 == 0;
+            TreeNodeItem {
+                role: if assistant { "assistant".into() } else { "user".into() },
+                label: if assistant { format!("模型输出 {}: 已定位并修复布局问题，附上验证结果。", n / 2) } else { format!("用户消息 {}: 请调整这一处实现", (n + 1) / 2) }.into(),
+                detail: if assistant && n <= 10 { format!("过程 · 思考 · edit · bash\n\n完整模型输出 {}：折叠的过程详情和输出文本。", n / 2) } else { String::new() }.into(),
+                kind: if assistant && n <= 10 { "process".into() } else { "message".into() },
+                depth: 0,
+                is_leaf: n == 12,
+                ..Default::default()
+            }
+        }).collect::<Vec<_>>(),
     ))));
     ui.set_tree_modal_open(true);
     ui.set_fork_only(true);
@@ -1725,6 +2249,16 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("popover_context.ppm"),
     )
     .expect("write popover_context.ppm");
+    ui.set_context_popover_open(false);
+    ui.set_status_popover_open(true);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_status.ppm"),
+    )
+    .expect("write popover_status.ppm");
+    ui.set_status_popover_open(false);
 
     // 4a. Light Model Popover (initial unfocused state: no row shaded, no auto-opened effort panel)
     ui.set_theme_mode(SharedString::from("light"));
@@ -1747,7 +2281,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_focused_model_provider("proxy".into());
     ui.set_focused_model_id("kimi-k3.1-pro".into());
     ui.set_focused_supports_reasoning(true);
-    ui.set_focused_model_row_index(4);
+    ui.set_focused_model_row_index(5);
     ui.set_model_popover_open(true);
     render_frame_ppm(
         &window,
@@ -1773,7 +2307,78 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     // 6. Light Settings -> Providers & Models visual manager tab (modal closed)
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(2);
-    ui.set_settings_tab(3);
+    ui.set_settings_tab(2);
+    let mut harness = ui.get_harness();
+    harness.mode = "roles".into();
+    harness.limit = "4".into();
+    harness.switches = ModelRc::from(Rc::new(VecModel::from(
+        ["文件浏览", "Git", "终端", "旁路提问"]
+            .into_iter()
+            .map(|label| SettingToggleItem {
+                label: label.into(),
+                enabled: label != "Git",
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    harness.roles = ModelRc::from(Rc::new(VecModel::from(
+        ["规划", "实现", "审查"]
+            .into_iter()
+            .map(|label| WorkbenchRow {
+                label: label.into(),
+                value: "local / sample".into(),
+                detail: "high".into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    harness.custom = true;
+    ui.set_harness(harness);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_settings.ppm"),
+    )
+    .expect("extensions settings preview");
+    ui.set_settings_tab(1);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_settings_workspace.ppm"),
+    )
+    .expect("workspace settings preview");
+    ui.set_settings_tab(6);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("settings_composer.ppm"),
+    )
+    .expect("composer settings preview");
+    ui.set_settings_tab(2);
+    let mut project_harness = ui_bridge::preview_harness(true);
+    project_harness.roles = ui.get_harness().roles;
+    ui.set_project_harness(project_harness);
+    ui.set_active_page(3);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_project_settings.ppm"),
+    )
+    .expect("project override preview");
+    ui.set_active_page(1);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_analytics.ppm"),
+    )
+    .expect("analytics quota preview");
+    ui.set_active_page(2);
+    ui.set_settings_tab(5);
     ui.set_model_editor_open(false);
     render_frame_ppm(
         &window,

@@ -5,6 +5,7 @@ import { getModelsCatalog, mutateModels } from "./models.ts";
 import { parseBridgeArgs, sendError, sendResponse } from "./protocol.ts";
 import { deleteSessionFile, listAllSessions, navigateSessionTree } from "./sessions.ts";
 import { TelemetryTracker } from "./telemetry.ts";
+import { installHarness } from "./harness/index.ts";
 
 export default function piDesktopBridge(pi: ExtensionAPI): void {
   // Stay completely dormant unless explicitly launched by pi-desktop
@@ -15,13 +16,27 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
   const telemetry = new TelemetryTracker();
   let delayedModelSyncTimer: ReturnType<typeof setTimeout> | undefined;
 
-  pi.on("project_trust", async (event, ctx) => {
-    if (ctx.mode !== "rpc" || !ctx.hasUI) return;
-    const confirmed = await ctx.ui.confirm(
-      "Trust project resources?",
-      `Load project-local .pi settings, extensions, and MCP servers from:\n${event.cwd}`,
-    );
-    return { decision: confirmed ? "trusted" : "untrusted" };
+  // Pi's native project trust flow honors saved decisions and uses RPC select.
+  if (process.env.PI_DESKTOP_CONTROL !== "1") {
+    const run = installHarness(pi, telemetry);
+    pi.registerCommand("desktop:workbench", {
+      description: "Internal workbench actions",
+      handler: async (args, ctx) => {
+        if (ctx.mode !== "rpc") return;
+        const { reqId, payload } = parseBridgeArgs(args);
+        const reply = { hasUI: ctx.hasUI, ui: ctx.ui };
+        try {
+          const { action, input, chinese } = (payload ?? {}) as Record<string, unknown>;
+          if (typeof action !== "string" || typeof input !== "string" || input.length > 8192) throw new Error("Invalid workbench request");
+          sendResponse(reply, reqId, await run(ctx, action, input, chinese === true));
+        } catch (error) { sendError(reply, reqId, error); }
+      },
+    });
+  }
+
+  pi.on("session_tree", (_, ctx) => {
+    telemetry.onSessionStart(ctx);
+    telemetry.emit(pi, ctx, true);
   });
 
   pi.on("session_start", async (_event, ctx) => {
@@ -66,8 +81,8 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
   });
 
   pi.on("message_update", async (event, ctx) => {
-    const usage = (event as { usage?: Record<string, unknown> }).usage;
-    telemetry.onMessageUpdate(usage);
+    const usage = event.message.role === "assistant" ? event.message.usage : undefined;
+    telemetry.onMessageUpdate(usage as unknown as Record<string, unknown> | undefined);
     telemetry.emit(pi, ctx, false);
   });
 

@@ -122,6 +122,7 @@ pub struct SessionViewState {
     pub is_compacting: bool,
     pub has_sent_message: bool,
     pub switching_session: bool,
+    pub harness_reload: bool,
     pub extension_command: bool,
     pub retry_note: Option<String>,
     pub draft_text: String,
@@ -258,7 +259,7 @@ impl SessionViewState {
                     });
                 }
                 "compactionSummary" => {
-                    let summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let _summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                     let before = msg
                         .get("tokensBefore")
                         .and_then(|v| v.as_u64())
@@ -266,7 +267,7 @@ impl SessionViewState {
                     self.messages.push(ChatMessageState {
                         id: format!("msg-{idx}"),
                         role: "compaction".to_string(),
-                        text: summary.to_string(),
+                        text: String::new(),
                         thinking: String::new(),
                         thinking_summary: String::new(),
                         thinking_redacted: false,
@@ -856,7 +857,7 @@ impl SessionViewState {
             "compaction_end" => {
                 self.is_compacting = false;
                 if let Some(res) = event.get("result") {
-                    let summary = res.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let _summary = res.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                     let before = res
                         .get("tokensBefore")
                         .and_then(|v| v.as_u64())
@@ -864,7 +865,7 @@ impl SessionViewState {
                     self.messages.push(ChatMessageState {
                         id: format!("compact-{}", self.messages.len()),
                         role: "compaction".to_string(),
-                        text: summary.to_string(),
+                        text: String::new(),
                         thinking: String::new(),
                         thinking_summary: String::new(),
                         thinking_redacted: false,

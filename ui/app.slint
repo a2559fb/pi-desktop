@@ -22,22 +22,28 @@ import {
     SettingToggleItem,
     StatusBarModuleItem,
     StatusChipItem,
+    StatusEntryItem,
     StatusKvItem,
     StringEntryItem,
     ThinkingLevelOptionItem,
     ToastItem,
+    TodoDisplayItem,
     TreeNodeItem,
     WidgetCardItem,
 } from "types.slint";
 import { TitleBar } from "components/titlebar.slint";
 import { Sidebar } from "components/sidebar.slint";
+import { Workbench } from "components/workbench.slint";
+import { HarnessSettings } from "components/harness_settings.slint";
+import { TerminalRun } from "components/terminal.slint";
+import { WorkbenchRow } from "types.slint";
 import { MessageList } from "components/message_list.slint";
 import { Composer } from "components/composer.slint";
 import { AnalyticsView } from "components/analytics_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 import { ProjectSettingsView } from "components/project_settings_view.slint";
-import { CommandDialogModal, ConfirmModal, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
-import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, WorkspaceSortPopover } from "components/popovers.slint";
+import { CommandDialogModal, ConfirmModal, AskPopover, TodoProgress, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
+import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, StatusBarPopover, WorkspaceSortPopover } from "components/popovers.slint";
 import { TooltipOverlay } from "components/common.slint";
 
 export component MainWindow inherits Window {
@@ -52,6 +58,7 @@ export component MainWindow inherits Window {
     background: Theme.bg-canvas;
 
     in-out property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <bool> reduce-motion: false;
     in-out property <bool> pointer-down <=> Interaction.pointer-down;
 
     changed pointer-down => {
@@ -87,6 +94,69 @@ export component MainWindow inherits Window {
     in-out property <string> theme-mode <=> Theme.mode;
     in-out property <int> active-page: 0; // 0=Conversations, 1=Analytics, 2=Global Settings, 3=Project Settings
     in-out property <bool> sidebar-collapsed: false;
+    in-out property <bool> workbench-open;
+    in-out property <string> workbench-session;
+    in-out property <string> workbench-tab;
+    in-out property <HarnessSettings> harness;
+    in-out property <HarnessSettings> project-harness;
+    in-out property <[TerminalRun]> terminal-runs;
+    callback terminal-event(string, string, int, int);
+    callback harness-save(bool, string, string);
+    function pick-role(target: string, ax: length, atop: length, abot: length) {
+        root.settings-model-popover-x = ax;
+        root.settings-model-popover-top-y = atop;
+        root.settings-model-popover-bottom-y = abot;
+        root.settings-model-popover-target = target;
+        root.open-settings-model-picker(target);
+    }
+    in-out property <int> workbench-seq;
+    in-out property <bool> workbench-busy;
+    in-out property <bool> workbench-failed;
+    in-out property <bool> workbench-can-create;
+    in-out property <bool> workbench-git-diff;
+    in-out property <string> workbench-output;
+    in-out property <[WorkbenchRow]> workbench-rows;
+    in-out property <[WorkbenchRow]> workbench-actions;
+    in-out property <[ChatTurnItem]> side-turns;
+    in-out property <string> workbench-root-name;
+    in-out property <[string]> workbench-terminals;
+    in-out property <string> terminal-active;
+    private property <length> workbench-target-width: root.show-workbench ? 360px : 0px;
+    private property <length> workbench-animated-width: root.workbench-target-width;
+    animate workbench-animated-width { duration: 170ms; easing: ease-out; }
+    private property <length> workbench-width: root.reduce-motion ? root.workbench-target-width : root.workbench-animated-width;
+    private property <float> workbench-target-opacity: root.show-workbench ? 1.0 : 0.0;
+    private property <float> workbench-animated-opacity: root.workbench-target-opacity;
+    animate workbench-animated-opacity { duration: 150ms; easing: ease-out; }
+    private property <float> workbench-opacity: root.reduce-motion ? root.workbench-target-opacity : root.workbench-animated-opacity;
+    private property <bool> show-workbench: root.workbench-open && root.active-page == 0;
+    private property <bool> compact-sidebar: root.sidebar-collapsed || (root.show-workbench && root.width < 1260px);
+    callback workbench-request(string, int, string, string);
+    changed workbench-session => { root.close-workbench(); }
+    changed harness => {
+        if !root.harness.terminal { root.terminal-event("stop-all", "", 0, 0); }
+        if root.harness.tabs.length == 0 || (root.workbench-tab == "terminal" && !root.harness.terminal) { root.close-workbench(); }
+    }
+    changed active-page => { if (root.active-page != 0) { root.close-workbench(); root.status-popover-open = false; } }
+    function close-workbench() {
+        root.workbench-open = false;
+        root.workbench-seq += 1;
+        root.workbench-busy = false;
+    }
+    function run-workbench(action: string, input: string) {
+        let is-tab = action == "files" || action == "git" || action == "side" || action == "terminal" || action == "memory";
+        let switched = is-tab && action != root.workbench-tab;
+        if is-tab { root.workbench-tab = action; }
+        if switched {
+            root.workbench-rows = [];
+            root.workbench-actions = [];
+            root.workbench-output = "";
+        }
+        root.workbench-busy = true;
+        root.workbench-failed = false;
+        root.workbench-seq += 1;
+        root.workbench-request(root.workbench-session, root.workbench-seq, action, input);
+    }
     in-out property <bool> sidebar-search-open: false;
     in-out property <string> sidebar-search: "";
     in-out property <string> workspace-sort: "recent";
@@ -132,6 +202,11 @@ export component MainWindow inherits Window {
     // Bridge-Native Composer Tray Info Bar & Context Popover
     in-out property <[StatusChipItem]> status-left-chips;
     in-out property <[StatusChipItem]> status-right-chips;
+    in-out property <[StatusEntryItem]> status-left-entries;
+    in-out property <[StatusEntryItem]> status-right-entries;
+    in-out property <[StatusEntryItem]> status-visible-entries;
+    in-out property <string> status-context-mode: "bar";
+    in-out property <bool> status-popover-open: false;
     in-out property <float> status-context-percent: 0.0;
     in-out property <bool> status-has-context: false;
     in-out property <string> status-context-tone: "muted";
@@ -172,6 +247,7 @@ export component MainWindow inherits Window {
     in-out property <[BreakdownRowItem]> by-project;
     in-out property <[BreakdownRowItem]> top-tools;
     in-out property <[StatusKvItem]> live-statuses;
+    in-out property <[StatusKvItem]> quotas;
 
     // Global Settings State
     in-out property <int> settings-tab: 0;
@@ -279,7 +355,6 @@ export component MainWindow inherits Window {
     in-out property <bool> project-settings-retry-enabled: true;
     in-out property <string> project-settings-retry-max: "3";
     in-out property <string> project-settings-transport: "inherit";
-    in-out property <[SettingToggleItem]> project-settings-builtin-exts;
     in-out property <[StringEntryItem]> project-settings-packages;
     in-out property <[StringEntryItem]> project-settings-ext-paths;
     in-out property <string> project-settings-mcp-json: "{}";
@@ -298,6 +373,7 @@ export component MainWindow inherits Window {
     // Modals & Toasts
     in-out property <ExtensionDialogState> ext-dialog;
     in-out property <string> ext-dialog-input: "";
+    in-out property <[TodoDisplayItem]> todo-items: [];
     in-out property <bool> tree-modal-open: false;
     in-out property <bool> fork-only: false;
     in-out property <[TreeNodeItem]> tree-nodes;
@@ -316,8 +392,8 @@ export component MainWindow inherits Window {
 
     // Geometry helpers anchored directly above the bottom composer toolbar buttons
     property <length> frame-inset: root.maximized ? 0px : 1px;
-    property <length> pane-x: root.frame-inset + (root.sidebar-collapsed ? 58px : 288px);
-    property <length> pane-w: Math.max(0px, root.width - root.pane-x - root.frame-inset);
+    property <length> pane-x: root.frame-inset + (root.compact-sidebar ? 58px : 288px);
+    property <length> pane-w: Math.max(0px, root.width - root.pane-x - root.frame-inset - root.workbench-width);
     property <length> composer-left-x: root.pane-x + Math.max(32px, (root.pane-w - 840px) / 2);
     property <length> composer-right-x: root.composer-left-x + Math.min(840px, Math.max(0px, root.pane-w - 64px));
     property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 59px;
@@ -428,13 +504,13 @@ export component MainWindow inherits Window {
     callback settings-status-context-style-changed(string);
     callback settings-save-status-config;
     callback settings-reload-runtime;
+    callback set-status-mode(string, string);
 
     // Callbacks — Per-Project Settings
     callback project-settings-save-trust(string);
     callback project-settings-provider-changed(string);
     callback project-settings-save-general;
     callback project-settings-save-context;
-    callback project-settings-toggle-builtin-ext(string, bool);
     callback project-settings-add-package(string);
     callback project-settings-remove-package(string);
     callback project-settings-add-ext-path(string);
@@ -445,9 +521,9 @@ export component MainWindow inherits Window {
     callback project-settings-delete-project;
 
     // Callbacks — Modals & Toasts
-    callback ext-dialog-value(string);
-    callback ext-dialog-confirm(bool);
-    callback ext-dialog-cancel;
+    callback ext-dialog-value(string, string, string);
+    callback ext-dialog-confirm(string, string, bool);
+    callback ext-dialog-cancel(string, string);
     callback input-modal-submit(string);
     callback input-modal-close;
     callback command-dialog-action(string, string);
@@ -519,7 +595,21 @@ export component MainWindow inherits Window {
             spacing: 0px;
 
             TitleBar {
-                sidebar-collapsed: root.sidebar-collapsed;
+                sidebar-collapsed: root.compact-sidebar;
+                workbench-open: root.show-workbench;
+                workbench-available: root.harness.tabs.length > 0 && root.has-session;
+                show-tree => { root.open-tree-modal(); }
+                toggle-workbench => {
+                    if (root.show-workbench) { root.close-workbench(); }
+                    else {
+                        root.model-popover-open = false;
+                        root.context-popover-open = false;
+                        root.project-popover-open = false;
+                        root.sort-popover-open = false;
+                        root.workbench-open = true;
+                        root.run-workbench(root.harness.tabs[0].action, "");
+                    }
+                }
                 search-open: root.sidebar-search-open;
                 active-page: root.active-page;
                 project-name: root.breadcrumb(root.project-name, 20);
@@ -529,7 +619,10 @@ export component MainWindow inherits Window {
                 can-switch-project: root.can-switch-project;
                 window-maximized: root.maximized;
 
-                toggle-sidebar => { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                toggle-sidebar => {
+                    if (root.show-workbench && root.width < 1230px) { root.close-workbench(); root.sidebar-collapsed = false; }
+                    else { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                }
                 toggle-search => {
                     root.sidebar-search-open = !root.sidebar-search-open;
                     if (!root.sidebar-search-open && root.sidebar-search != "") {
@@ -557,7 +650,7 @@ export component MainWindow inherits Window {
                 spacing: 0px;
 
                 Sidebar {
-                    collapsed: root.sidebar-collapsed;
+                    collapsed: root.compact-sidebar;
                     search-open: root.sidebar-search-open;
                     active-page: root.active-page;
                     search-text <=> root.sidebar-search;
@@ -673,9 +766,19 @@ export component MainWindow inherits Window {
                             chat-ready(seq) => { root.chat-ready(seq); }
                         }
 
+                        if root.todo-items.length > 0 : HorizontalLayout {
+                            height: todo-box.preferred-height;
+                            alignment: center;
+                            todo-box := TodoProgress {
+                                width: Math.min(840px, Math.max(0px, root.pane-w - 64px));
+                                items: root.todo-items;
+                            }
+                        }
+
                         Composer {
                             text: root.composer-text;
                             has-session: root.has-session;
+                            show-context: root.status-context-mode != "hidden";
                             is-streaming: root.is-streaming;
                             model-label: root.active-model-label;
                             thinking-display: root.active-thinking-display;
@@ -688,9 +791,11 @@ export component MainWindow inherits Window {
                             context-tone: root.status-context-tone;
                             top-left-chips: root.status-left-chips;
                             top-right-chips: root.status-right-chips;
+                            status-popover-open: root.status-popover-open;
                             attachments: root.attachments;
                             steering-queue: root.steering-queue;
                             follow-up-queue: root.follow-up-queue;
+                            broadcasts: root.live-statuses;
                             widgets-above: root.widgets-above;
                             widgets-below: root.widgets-below;
                             command-suggestions: root.command-suggestions;
@@ -722,7 +827,15 @@ export component MainWindow inherits Window {
                                 root.model-popover-open = false;
                                 root.project-popover-open = false;
                                 root.sort-popover-open = false;
+                                root.status-popover-open = false;
                                 root.context-popover-open = !root.context-popover-open;
+                            }
+                            toggle-status-popover => {
+                                root.model-popover-open = false;
+                                root.project-popover-open = false;
+                                root.sort-popover-open = false;
+                                root.context-popover-open = false;
+                                root.status-popover-open = !root.status-popover-open;
                             }
                             toggle-project-popover => {
                                 root.model-popover-open = false;
@@ -739,7 +852,7 @@ export component MainWindow inherits Window {
                             continue-list(text, pos) => { root.continue-list(text, pos) }
                             editor-resized(growth) => { root.editor-growth = growth; }
                             open-tools-settings => {
-                                root.settings-tab = 1;
+                                root.settings-tab = 3;
                                 root.active-page = 2;
                                 root.select-page(2);
                             }
@@ -767,7 +880,8 @@ export component MainWindow inherits Window {
                         by-model: root.by-model;
                         by-project: root.by-project;
                         top-tools: root.top-tools;
-                        live-statuses: root.live-statuses;
+                        quotas: root.quotas;
+                        quota-enabled: root.harness.quota;
 
                         range-changed(r) => {
                             root.analytics-range = r;
@@ -777,6 +891,9 @@ export component MainWindow inherits Window {
                     }
 
                     if root.active-page == 2 : SettingsView {
+                        harness: root.harness;
+                        harness-save(k, v) => { root.harness-save(false, k, v); }
+                        harness-pick(role, ax, top, bottom) => { root.pick-role("global:" + role, ax, top, bottom); }
                         vertical-stretch: 1;
                         tab <=> root.settings-tab;
                         agent-dir: root.settings-agent-dir;
@@ -823,7 +940,10 @@ export component MainWindow inherits Window {
 
                         preview-left-chips: root.status-left-chips;
                         preview-right-chips: root.status-right-chips;
-                        status-modules: root.settings-status-modules;
+                        left-status-entries: root.status-left-entries;
+                        right-status-entries: root.status-right-entries;
+                        context-enabled: root.status-context-mode != "hidden";
+                        set-status-mode(k, m) => { root.set-status-mode(k, m); }
                         ctx-style <=> root.settings-ctx-style;
                         ctx-warn-at <=> root.settings-ctx-warn-at;
                         ctx-crit-at <=> root.settings-ctx-crit-at;
@@ -872,6 +992,9 @@ export component MainWindow inherits Window {
                     }
 
                     if root.active-page == 3 : ProjectSettingsView {
+                        harness: root.project-harness;
+                        harness-save(k, v) => { root.harness-save(true, k, v); }
+                        harness-pick(role, ax, top, bottom) => { root.pick-role("project:" + role, ax, top, bottom); }
                         vertical-stretch: 1;
                         project-name: root.project-settings-name;
                         project-cwd: root.project-settings-cwd;
@@ -893,7 +1016,6 @@ export component MainWindow inherits Window {
                         retry-enabled <=> root.project-settings-retry-enabled;
                         retry-max <=> root.project-settings-retry-max;
                         transport-mode <=> root.project-settings-transport;
-                        builtin-ext-toggles: root.project-settings-builtin-exts;
                         packages-list: root.project-settings-packages;
                         extension-paths-list: root.project-settings-ext-paths;
                         project-mcp-json <=> root.project-settings-mcp-json;
@@ -912,7 +1034,6 @@ export component MainWindow inherits Window {
                         }
                         save-general => { root.project-settings-save-general(); }
                         save-context => { root.project-settings-save-context(); }
-                        toggle-builtin-ext(k, e) => { root.project-settings-toggle-builtin-ext(k, e); }
                         add-package(p) => { root.project-settings-add-package(p); }
                         remove-package(p) => { root.project-settings-remove-package(p); }
                         add-ext-path(p) => { root.project-settings-add-ext-path(p); }
@@ -925,6 +1046,30 @@ export component MainWindow inherits Window {
                         }
                         reload-runtime => { root.settings-reload-runtime(); }
                     }
+                }
+                Workbench {
+                    width: root.workbench-width;
+                    opacity: root.workbench-opacity;
+                    tabs: root.harness.tabs;
+                    runs: root.terminal-runs;
+                    side-turns: root.side-turns;
+                    terminals: root.workbench-terminals;
+                    terminal-active: root.terminal-active;
+                    can-create: root.workbench-can-create;
+                    git-diff: root.workbench-git-diff;
+                    root-name: root.workbench-root-name;
+                    terminal-event(op, data, a, b) => { root.terminal-event(op, data, a, b); }
+                    actions: root.workbench-actions;
+                    rows: root.workbench-rows;
+                    output: root.workbench-output;
+                    tab: root.workbench-tab;
+                    busy: root.workbench-busy;
+                    failed: root.workbench-failed;
+                    request(action, input) => { root.run-workbench(action, input); }
+                    close => { root.close-workbench(); }
+                    tree => { root.open-tree-modal(); }
+                    copy(t) => { root.copy-text(t); }
+                    link-clicked(u) => { root.link-clicked(u); }
                 }
             }
         }
@@ -944,11 +1089,20 @@ export component MainWindow inherits Window {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.context-popover-open && root.active-page == 0;
         data: root.context-popover;
-        live-statuses: root.live-statuses;
+        quotas: root.quotas;
         anchor-right-x: root.composer-right-x - 42px;
         anchor-bottom-y: root.composer-bottom-toolbar-y;
         open-analytics => { root.active-page = 1; root.select-page(1); }
         close => { root.context-popover-open = false; }
+    }
+
+    StatusBarPopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.status-popover-open && root.active-page == 0;
+        entries: root.status-visible-entries;
+        anchor-right-x: root.composer-right-x;
+        anchor-bottom-y: root.composer-top-bar-y;
+        close => { root.status-popover-open = false; }
     }
 
     ModelEffortPopover {
@@ -970,7 +1124,7 @@ export component MainWindow inherits Window {
         clear-model-focus => { root.clear-model-focus(); }
         select-model-with-effort(p, id, lvl) => { root.select-model-with-effort(p, id, lvl); }
         open-manage-models => {
-            root.settings-tab = 3;
+            root.settings-tab = 5;
             root.active-page = 2;
             root.select-page(2);
         }
@@ -993,7 +1147,7 @@ export component MainWindow inherits Window {
     SettingsModelPopover {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.settings-model-popover-open && (root.active-page == 2 || root.active-page == 3);
-        auto-option-label: root.settings-model-popover-target == "project" ? @tr("Inherit global default") : @tr("Automatic (Pi default)");
+        auto-option-label: root.settings-model-popover-target.starts-with("project") ? @tr("Inherit global default") : root.settings-model-popover-target.starts-with("global:") ? @tr("Current model") : @tr("Automatic (Pi default)");
         auto-option-selected: root.settings-model-auto-selected;
         query <=> root.settings-model-picker-query;
         models: root.settings-model-picker-options;
@@ -1013,7 +1167,7 @@ export component MainWindow inherits Window {
         select-auto => { root.select-settings-model-with-effort(root.settings-model-popover-target, "", "", ""); }
         select-model-with-effort(p, id, lvl) => { root.select-settings-model-with-effort(root.settings-model-popover-target, p, id, lvl); }
         open-manage-models => {
-            root.settings-tab = 3;
+            root.settings-tab = 5;
             root.active-page = 2;
             root.select-page(2);
         }
@@ -1057,7 +1211,9 @@ export component MainWindow inherits Window {
         open: root.tree-modal-open;
         nodes: root.tree-nodes;
         fork-only: root.fork-only;
-        navigate-to(id) => { root.tree-navigate(id); }
+        history-enabled: root.harness.history;
+        revert(id) => { root.tree-modal-open = false; root.workbench-request(root.workbench-session, 0, "history:revert", id); }
+        navigate-to(id) => { root.close-workbench(); root.tree-navigate(id); }
         fork-from(id) => { root.tree-fork(id); }
         clone-session => { root.tree-clone(); }
         close => { root.tree-modal-open = false; }
@@ -1077,13 +1233,21 @@ export component MainWindow inherits Window {
         close => { root.command-dialog-close(); }
     }
 
+    AskPopover {
+        visible: root.ext-dialog.visible && root.ext-dialog.method == "select" && root.ext-dialog.title.starts-with("Question · ");
+        x: root.composer-left-x; y: Math.max(50px, root.composer-top-bar-y - 285px);
+        width: Math.min(620px, root.pane-w - 16px);
+        dialog <=> root.ext-dialog; input-text <=> root.ext-dialog-input;
+        respond-value(v) => { root.ext-dialog-value(root.ext-dialog.session-key, root.ext-dialog.id, v); }
+        respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
+    }
     ExtensionDialogModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
         dialog <=> root.ext-dialog;
         input-text <=> root.ext-dialog-input;
-        respond-value(v) => { root.ext-dialog-value(v); }
-        respond-confirm(c) => { root.ext-dialog-confirm(c); }
-        respond-cancel => { root.ext-dialog-cancel(); }
+        respond-value(v) => { root.ext-dialog-value(root.ext-dialog.session-key, root.ext-dialog.id, v); }
+        respond-confirm(c) => { root.ext-dialog-confirm(root.ext-dialog.session-key, root.ext-dialog.id, c); }
+        respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
     }
 
     TextInputModal {

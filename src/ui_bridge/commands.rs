@@ -325,6 +325,16 @@ fn ordered_entries(entries: Vec<Value>, leaf: &str) -> Vec<TreeNodeItem> {
     let mut children: HashMap<String, Vec<Value>> = HashMap::new();
     let mut seen = HashSet::new();
     let mut labels = HashMap::new();
+    let mut ancestors = HashSet::from([leaf.to_owned()]);
+    for entry in entries.iter().rev() {
+        if entry["id"]
+            .as_str()
+            .is_some_and(|id| ancestors.contains(id))
+            && let Some(parent) = entry["parentId"].as_str()
+        {
+            ancestors.insert(parent.to_owned());
+        }
+    }
     for entry in entries {
         let Some(id) = entry["id"].as_str() else {
             continue;
@@ -362,6 +372,9 @@ fn ordered_entries(entries: Vec<Value>, leaf: &str) -> Vec<TreeNodeItem> {
         let mut node = json!({"label": labels.remove(id)});
         node["entry"] = entry;
         flatten_tree_nodes(&[node], depth, leaf, &mut nodes);
+    }
+    for row in &mut nodes {
+        row.checkpoint &= ancestors.contains(row.entry_id.as_str());
     }
     nodes
 }
@@ -424,7 +437,16 @@ impl Context {
                     TreeFork(id) => json!({"type":"fork", "entryId":id}),
                     _ => json!({"type":"clone"}),
                 };
-                let data = rpc(worker, payload).await?;
+                // A fork may wait for the new runtime's file restore confirmation.
+                let response = worker
+                    .call_timeout(payload, Duration::from_secs(180))
+                    .await?;
+                ensure!(
+                    response.success,
+                    "{}",
+                    response.error.unwrap_or_else(|| "Fork failed".into())
+                );
+                let data = response.data.unwrap_or_default();
                 if data["cancelled"] == true {
                     return Ok(Some((
                         title(tr("Session branch", "会话分支")),
@@ -675,7 +697,7 @@ impl Context {
     }
 }
 
-fn apply_handshake(sv: &mut SessionViewState, hs: SessionHandshake) {
+pub(super) fn apply_handshake(sv: &mut SessionViewState, hs: SessionHandshake) {
     sv.state = hs.state;
     sv.stats = hs.stats;
     sv.last_models_signature = compute_models_signature(&hs.models);
@@ -1166,7 +1188,7 @@ pub(super) async fn dialog_action(
             } else {
                 String::new()
             };
-            let _ = cmd_tx.send(UiCommand::OpenSettingsTab { tab: 3, provider });
+            let _ = cmd_tx.send(UiCommand::OpenSettingsTab { tab: 5, provider });
         }
         ("providers", "logout") => {
             let provider = id.to_string();

@@ -7,6 +7,9 @@ use std::sync::{Condvar, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod commands;
+mod harness;
+mod terminal;
+mod workbench;
 use crate::tr;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -20,14 +23,14 @@ use crate::{
     CommandDialogItem, CommandSuggestionItem, ContextPopoverData, DailyMetricBar, EffortMapRow,
     ExtensionDialogState, LiveActivityItem, MainWindow, MarkdownBlockItem, MarkdownListRow,
     ModelOptionItem, ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, SessionListItem,
-    SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusKvItem, StringEntryItem,
-    TableRowItem, ThinkingLevelOptionItem, ToastItem, ToolCallViewItem, TreeNodeItem,
-    TurnSegmentItem, WidgetCardItem, WorkEntryItem,
+    SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusEntryItem, StatusKvItem,
+    StringEntryItem, TableRowItem, ThinkingLevelOptionItem, ToastItem, TodoDisplayItem,
+    ToolCallViewItem, TreeNodeItem, TurnSegmentItem, WidgetCardItem, WorkEntryItem,
 };
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
     FolderPickResult, copy_to_clipboard, load_image_attachment, open_external_url,
-    pick_folders_dialog, pick_image_files_dialog, pick_session_file_dialog,
+    open_system_target, pick_folders_dialog, pick_image_files_dialog, pick_session_file_dialog,
     resolve_bridge_extension, resolve_pi_binary, send_system_notification,
 };
 use pi_desktop::protocol::{
@@ -41,8 +44,8 @@ use pi_desktop::state::{
     summarize_tool_calls_localized,
 };
 use pi_desktop::status_bar::{
-    STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, extract_percent_from_text,
-    format_compact_tokens, parse_ansi_text, render_status_bar,
+    STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, format_compact_tokens, parse_ansi_text,
+    render_status_bar,
 };
 
 static POINTER_DOWN: AtomicBool = AtomicBool::new(false);
@@ -218,6 +221,7 @@ pub enum UiCommand {
     DeleteCustomModel(String, String),
     SettingsToggleStatusModule(String, bool),
     SettingsStatusContextStyle(String),
+    SetStatusMode(String, String),
     SettingsSaveStatusConfig {
         warn_at: String,
         crit_at: String,
@@ -242,7 +246,6 @@ pub enum UiCommand {
         retry_max: String,
         transport: String,
     },
-    ProjectSettingsToggleBuiltinExt(String, bool),
     ProjectSettingsAddPackage(String),
     ProjectSettingsRemovePackage(String),
     ProjectSettingsAddExtPath(String),
@@ -252,9 +255,11 @@ pub enum UiCommand {
     ProjectSettingsRemoveFolder(String),
     ProjectSettingsDeleteProject,
 
-    ExtDialogValue(String),
-    ExtDialogConfirm(bool),
-    ExtDialogCancel,
+    Workbench(workbench::Request),
+    HarnessSave(bool, String, String),
+    ExtDialogValue(String, String, String),
+    ExtDialogConfirm(String, String, bool),
+    ExtDialogCancel(String, String),
     InputModalSubmit(String),
     InputModalClose,
     DismissToast(String),
@@ -356,6 +361,7 @@ pub fn start_controller(ui: &MainWindow) -> mpsc::UnboundedSender<UiCommand> {
 }
 
 fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
+    terminal::bind(ui);
     let send = |tx: &mpsc::UnboundedSender<UiCommand>, cmd: UiCommand| {
         let _ = tx.send(cmd);
     };
@@ -469,11 +475,11 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_delete_custom_model, p, id => UiCommand::DeleteCustomModel(p.to_string(), id.to_string()));
     bind!(on_settings_toggle_status_module, k, e => UiCommand::SettingsToggleStatusModule(k.to_string(), e));
     bind!(on_settings_status_context_style_changed, s => UiCommand::SettingsStatusContextStyle(s.to_string()));
+    bind!(on_set_status_mode, k, m => UiCommand::SetStatusMode(k.to_string(), m.to_string()));
     bind!(on_settings_reload_runtime, => UiCommand::SettingsReloadRuntime);
 
     bind!(on_project_settings_save_trust, d => UiCommand::ProjectSettingsSaveTrust(d.to_string()));
     bind!(on_project_settings_provider_changed, p => UiCommand::ProjectSettingsProviderChanged(p.to_string()));
-    bind!(on_project_settings_toggle_builtin_ext, k, e => UiCommand::ProjectSettingsToggleBuiltinExt(k.to_string(), e));
     bind!(on_project_settings_add_package, p => UiCommand::ProjectSettingsAddPackage(p.to_string()));
     bind!(on_project_settings_remove_package, p => UiCommand::ProjectSettingsRemovePackage(p.to_string()));
     bind!(on_project_settings_add_ext_path, p => UiCommand::ProjectSettingsAddExtPath(p.to_string()));
@@ -483,9 +489,13 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_project_settings_remove_folder, p => UiCommand::ProjectSettingsRemoveFolder(p.to_string()));
     bind!(on_project_settings_delete_project, => UiCommand::ProjectSettingsDeleteProject);
 
-    bind!(on_ext_dialog_value, v => UiCommand::ExtDialogValue(v.to_string()));
-    bind!(on_ext_dialog_confirm, c => UiCommand::ExtDialogConfirm(c));
-    bind!(on_ext_dialog_cancel, => UiCommand::ExtDialogCancel);
+    bind!(on_harness_save, project, k, v => UiCommand::HarnessSave(project, k.to_string(), v.to_string()));
+    bind!(on_workbench_request, key, seq, action, input => UiCommand::Workbench(workbench::Request {
+        key: key.to_string(), seq, action: action.to_string(), input: input.to_string(),
+    }));
+    bind!(on_ext_dialog_value, k, id, v => UiCommand::ExtDialogValue(k.to_string(), id.to_string(), v.to_string()));
+    bind!(on_ext_dialog_confirm, k, id, c => UiCommand::ExtDialogConfirm(k.to_string(), id.to_string(), c));
+    bind!(on_ext_dialog_cancel, k, id => UiCommand::ExtDialogCancel(k.to_string(), id.to_string()));
     bind!(on_input_modal_submit, v => UiCommand::InputModalSubmit(v.to_string()));
     bind!(on_input_modal_close, => UiCommand::InputModalClose);
     bind!(on_dismiss_toast, id => UiCommand::DismissToast(id.to_string()));
@@ -1214,6 +1224,7 @@ async fn run_event_loop(
                 }
             }
             _ = file_watch_interval.tick() => {
+                harness::reload_idle(&ui, &pool, &state, &toasts).await;
                 let mut to_reload: Vec<(String, String, String)> = Vec::new();
                 {
                     let mut st = state.lock().await;
@@ -1284,6 +1295,14 @@ async fn run_event_loop(
     }
 
     pool.shutdown_all().await;
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.invoke_terminal_event("stop-all".into(), "".into(), 0, 0);
+            }
+        }
+    });
     let (lock, cv) = shutdown_signal();
     if let Ok(mut done) = lock.lock() {
         *done = true;
@@ -1303,6 +1322,30 @@ async fn handle_extension_ui(
         "notify" => {
             let kind = req.notify_type.as_deref().unwrap_or("info");
             let msg = req.message.unwrap_or_default();
+            if let Some(raw) = msg.strip_prefix("todo-progress:") {
+                let items = serde_json::from_str::<Vec<serde_json::Value>>(raw).unwrap_or_default();
+                let entries = items
+                    .into_iter()
+                    .filter_map(|item| {
+                        item.get("id")?.as_u64()?;
+                        let text = item.get("text")?.as_str()?.to_string();
+                        let done = item.get("done")?.as_bool()?;
+                        Some(TodoDisplayItem {
+                            text: text.into(),
+                            done,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let _ = slint::invoke_from_event_loop({
+                    let ui = ui.clone();
+                    move || {
+                        if let Some(u) = ui.upgrade() {
+                            u.set_todo_items(ModelRc::from(Rc::new(VecModel::from(entries))));
+                        }
+                    }
+                });
+                return;
+            }
             if msg.trim().is_empty() {
                 return;
             }
@@ -1398,16 +1441,35 @@ async fn handle_extension_ui(
             }
         }
         "select" | "confirm" | "input" | "editor" => {
-            pool.mark_dialog(&session_key, true).await;
+            let timeout = req.timeout.filter(|ms| *ms > 0);
+            let id = req.id.clone();
             {
                 let mut st = state.lock().await;
-                if let Some(sv) = st.sessions.get_mut(&session_key) {
-                    sv.pending_dialogs.push(req);
-                } else {
-                    st.control_dialogs.push(req);
-                }
+                let Some(queue) = dialog_queue(&mut st, &session_key) else {
+                    return;
+                };
+                queue.push(req);
             }
+            pool.mark_dialog(&session_key, true).await;
             sync_dialog(ui, state).await;
+            // Pi resolves timed-out prompts internally without sending a dismissal.
+            if let Some(ms) = timeout {
+                let (ui, state, pool) = (ui.clone(), state.clone(), pool.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    let pending = {
+                        let mut st = state.lock().await;
+                        let Some((_, pending)) = take_dialog(&mut st, &session_key, &id, true)
+                        else {
+                            return;
+                        };
+                        pending
+                    };
+                    pool.mark_dialog(&session_key, pending).await;
+                    sync_dialog(&ui, &state).await;
+                    sync_sidebar(&ui, &state).await;
+                });
+            }
         }
         _ => {}
     }
@@ -2518,6 +2580,15 @@ async fn handle_ui_command(
                 pool_c.remove_worker(&path).await;
                 match pool_c.delete_session(&path).await {
                     Ok(()) => {
+                        let _ = slint::invoke_from_event_loop({
+                            let ui = ui_c.clone();
+                            let path = path.clone();
+                            move || {
+                                if let Some(u) = ui.upgrade() {
+                                    u.invoke_terminal_event("remove".into(), path.into(), 0, 0);
+                                }
+                            }
+                        });
                         let active_deleted = {
                             let mut st = state_c.lock().await;
                             st.sessions.remove(&path);
@@ -3084,15 +3155,16 @@ async fn handle_ui_command(
                         }
                     }
 
-                    if !level.is_empty() {
+                    let effective_level = level.clone();
+                    if !effective_level.is_empty() {
                         match w
-                            .call(json!({ "type": "set_thinking_level", "level": level }))
+                            .call(json!({ "type": "set_thinking_level", "level": effective_level }))
                             .await
                         {
                             Ok(resp) if resp.success => {
                                 if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
-                                    sv.state.thinking_level = level.clone();
-                                    sv.telemetry.thinking_level = Some(level.clone());
+                                    sv.state.thinking_level = effective_level.clone();
+                                    sv.telemetry.thinking_level = Some(effective_level.clone());
                                 }
                             }
                             Ok(resp) => {
@@ -3419,17 +3491,86 @@ async fn handle_ui_command(
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
                 let state_c = state.clone();
+                let pool_c = pool.clone();
+                {
+                    let mut st = state.lock().await;
+                    let Some(sv) = st.active_session_mut().filter(|s| s.session_key == key) else {
+                        return;
+                    };
+                    if sv.is_streaming || sv.is_compacting || sv.switching_session {
+                        drop(st);
+                        push_toast(
+                            ui,
+                            toasts,
+                            tr(
+                                "Wait for the session to become idle",
+                                "请等待会话空闲后再切换节点",
+                            ),
+                            "warning",
+                        )
+                        .await;
+                        return;
+                    }
+                    sv.switching_session = true;
+                }
                 tokio::spawn(async move {
-                    match w
+                    let result = w
                         .call_bridge::<Value>(
                             "navigate-tree",
                             Some(json!({ "targetId": target_id, "summarize": false })),
-                            Duration::from_secs(30),
+                            Duration::from_secs(180),
                         )
-                        .await
+                        .await;
+                    let handshake = if result
+                        .as_ref()
+                        .is_ok_and(|r| r["cancelled"] != true && r["aborted"] != true)
                     {
+                        pool_c.handshake(&w).await.ok()
+                    } else {
+                        None
+                    };
+                    let same_worker = pool_c
+                        .get_worker(&key)
+                        .await
+                        .is_some_and(|worker| Arc::ptr_eq(&worker, &w));
+                    let refreshed = handshake.is_some();
+                    {
+                        let mut st = state_c.lock().await;
+                        let Some(sv) = st.sessions.get_mut(&key) else {
+                            return;
+                        };
+                        sv.switching_session = false;
+                        if !same_worker {
+                            return;
+                        }
+                        if let Some(hs) = handshake {
+                            sv.load_messages_from_rpc(&hs.messages);
+                            commands::apply_handshake(sv, hs);
+                            refresh_session_file_signature(sv);
+                        }
+                        if st.active_session_key.as_ref() != Some(&key)
+                            || st.active_page != ActivePage::Conversations
+                        {
+                            return;
+                        }
+                    }
+                    match result {
+                        Ok(result) if result["cancelled"] == true || result["aborted"] == true => {
+                            show_command_output(
+                                &ui_c,
+                                &state_c,
+                                tr("Session tree", "会话树"),
+                                tr("Cancelled", "已取消"),
+                            )
+                            .await;
+                        }
                         Ok(_) => {
-                            refresh_session_messages(&w, &state_c, &ui_c, &key).await;
+                            if refreshed {
+                                sync_active_chat(&ui_c, &state_c, true).await;
+                                sync_footer(&ui_c, &state_c).await;
+                            } else {
+                                refresh_session_messages(&w, &state_c, &ui_c, &key).await;
+                            }
                             show_command_output(
                                 &ui_c,
                                 &state_c,
@@ -3934,6 +4075,20 @@ async fn handle_ui_command(
                     )))));
                 }
             });
+            if let Some((scope, role)) = target.split_once(':') {
+                let id = (!is_auto).then(|| format!("{provider}/{model_id}"));
+                let effort = (!is_auto && !level.is_empty() && level != "inherit").then_some(level);
+                harness::save(
+                    ui,
+                    pool,
+                    state,
+                    toasts,
+                    scope == "project",
+                    json!({"models":{"roles":{(role):id},"efforts":{(role):effort}}}),
+                )
+                .await;
+                return;
+            }
             if target == "project" {
                 let cwd = {
                     let st = state.lock().await;
@@ -4742,20 +4897,22 @@ async fn handle_ui_command(
         UiCommand::SettingsToggleStatusModule(key, enabled) => {
             let (sb_val, cwd) = {
                 let mut st = state.lock().await;
-                let c = &mut st.status_bar_config;
-                match key.as_str() {
-                    "showProject" => c.show_project = enabled,
-                    "showBranch" => c.show_branch = enabled,
-                    "showContext" => c.show_context = enabled,
-                    "showCacheHit" => c.show_cache_hit = enabled,
-                    "showTps" => c.show_tps = enabled,
-                    "showTokens" => c.show_tokens = enabled,
-                    "showCost" => c.show_cost = enabled,
-                    "showCostToday" => c.show_cost_today = enabled,
-                    "showTools" => c.show_tools = enabled,
-                    "showWorkers" => c.show_workers = enabled,
-                    "showExtensionStatuses" => c.show_extension_statuses = enabled,
-                    _ => {}
+                let canonical = match key.as_str() {
+                    "showProject" => "project",
+                    "showBranch" => "branch",
+                    "showContext" => "context",
+                    "showCacheHit" => "cacheHit",
+                    "showTps" => "tps",
+                    "showTokens" => "tokens",
+                    "showCost" => "cost",
+                    "showCostToday" => "costToday",
+                    "showTools" => "tools",
+                    "showWorkers" => "workers",
+                    _ => "",
+                };
+                if !canonical.is_empty() {
+                    st.status_bar_config
+                        .set_mode(canonical, if enabled { "bar" } else { "hidden" });
                 }
                 let v = serde_json::to_value(&st.status_bar_config).unwrap_or(json!({}));
                 (v, st.active_cwd())
@@ -4791,6 +4948,36 @@ async fn handle_ui_command(
                 (v, st.active_cwd())
             };
             sync_footer(ui, state).await;
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config(
+                        "desktop",
+                        json!({ "statusBar": sb_val }),
+                        false,
+                        cwd.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(cfg) => state_c.lock().await.config = cfg,
+                    Err(e) => {
+                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await
+                    }
+                }
+            });
+        }
+        UiCommand::SetStatusMode(key, mode) => {
+            let (sb_val, cwd) = {
+                let mut st = state.lock().await;
+                st.status_bar_config.set_mode(&key, &mode);
+                let v = serde_json::to_value(&st.status_bar_config).unwrap_or(json!({}));
+                (v, st.active_cwd())
+            };
+            sync_footer(ui, state).await;
+            sync_settings(ui, state).await;
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
@@ -5057,44 +5244,6 @@ async fn handle_ui_command(
             });
             save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
         }
-        UiCommand::ProjectSettingsToggleBuiltinExt(ext_id, enabled) => {
-            let (cwd, mut exts) = {
-                let st = state.lock().await;
-                let list: Vec<String> = st
-                    .project_config
-                    .project_settings
-                    .get("extensions")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (st.project_settings_effective_cwd(), list)
-            };
-            if cwd.is_empty() {
-                return;
-            }
-            let disable_entry = format!("-{ext_id}");
-            let enable_entry = format!("+{ext_id}");
-            exts.retain(|e| e != &ext_id && e != &disable_entry && e != &enable_entry);
-            if !enabled {
-                exts.push(disable_entry);
-            } else {
-                exts.push(enable_entry);
-            }
-            save_project_settings_patch(
-                ui,
-                pool,
-                state,
-                toasts,
-                cwd,
-                json!({ "extensions": exts }),
-                "Project extension updated",
-            )
-            .await;
-        }
         UiCommand::ProjectSettingsAddPackage(pkg) => {
             update_project_string_array(ui, pool, state, toasts, "packages", Some(pkg), None).await;
         }
@@ -5146,14 +5295,26 @@ async fn handle_ui_command(
                 }
             });
         }
-        UiCommand::ExtDialogValue(val) => {
-            resolve_active_dialog(ui, pool, state, DialogReply::Value(val)).await;
+        UiCommand::Workbench(request) => request.dispatch(ui.clone(), state.clone(), pool.clone()),
+        UiCommand::HarnessSave(project, key, text) => {
+            harness::save(
+                ui,
+                pool,
+                state,
+                toasts,
+                project,
+                harness::patch(project, &key, &text),
+            )
+            .await
         }
-        UiCommand::ExtDialogConfirm(confirmed) => {
-            resolve_active_dialog(ui, pool, state, DialogReply::Confirm(confirmed)).await;
+        UiCommand::ExtDialogValue(key, id, val) => {
+            resolve_active_dialog(ui, pool, state, key, id, DialogReply::Value(val)).await;
         }
-        UiCommand::ExtDialogCancel => {
-            resolve_active_dialog(ui, pool, state, DialogReply::Cancel).await;
+        UiCommand::ExtDialogConfirm(key, id, confirmed) => {
+            resolve_active_dialog(ui, pool, state, key, id, DialogReply::Confirm(confirmed)).await;
+        }
+        UiCommand::ExtDialogCancel(key, id) => {
+            resolve_active_dialog(ui, pool, state, key, id, DialogReply::Cancel).await;
         }
         UiCommand::InputModalSubmit(val) => {
             let mode = input_mode.lock().await.take();
@@ -5271,6 +5432,29 @@ async fn handle_ui_command(
     }
 }
 
+fn dialog_queue<'a>(st: &'a mut AppState, key: &str) -> Option<&'a mut Vec<ExtensionUiRequest>> {
+    if key == "__control__" {
+        Some(&mut st.control_dialogs)
+    } else {
+        st.sessions.get_mut(key).map(|sv| &mut sv.pending_dialogs)
+    }
+}
+
+fn take_dialog(
+    st: &mut AppState,
+    key: &str,
+    id: &str,
+    expired: bool,
+) -> Option<(ExtensionUiRequest, bool)> {
+    let queue = dialog_queue(st, key)?;
+    let index = queue.iter().position(|req| req.id == id)?;
+    // Only expiry can remove a prompt that hasn't been shown yet.
+    if index != 0 && !expired {
+        return None;
+    }
+    Some((queue.remove(index), !queue.is_empty()))
+}
+
 enum DialogReply {
     Value(String),
     Confirm(bool),
@@ -5281,34 +5465,16 @@ async fn resolve_active_dialog(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
+    key: String,
+    id: String,
     reply: DialogReply,
 ) {
     let popped = {
         let mut st = state.lock().await;
-        if !st.control_dialogs.is_empty() {
-            Some(("__control__".to_string(), st.control_dialogs.remove(0)))
-        } else {
-            let mut found: Option<(String, ExtensionUiRequest)> = None;
-            for (sk, sv) in st.sessions.iter_mut() {
-                if !sv.pending_dialogs.is_empty() {
-                    found = Some((sk.clone(), sv.pending_dialogs.remove(0)));
-                    break;
-                }
-            }
-            found
-        }
+        take_dialog(&mut st, &key, &id, false)
     };
-    if let Some((sk, req)) = popped {
-        let still_pending = {
-            let st = state.lock().await;
-            if sk == "__control__" {
-                !st.control_dialogs.is_empty()
-            } else {
-                st.sessions
-                    .get(&sk)
-                    .is_some_and(|s| !s.pending_dialogs.is_empty())
-            }
-        };
+    if let Some((req, still_pending)) = popped {
+        let sk = key;
         pool.mark_dialog(&sk, still_pending).await;
 
         let worker_opt = if sk == "__control__" {
@@ -5607,19 +5773,35 @@ async fn reload_session_from_external(
 }
 
 fn status_bar_module_enabled(cfg: &StatusBarConfig, key: &str) -> bool {
+    let (canonical, fallback) = match key {
+        "showProject" => ("project", true),
+        "showBranch" => ("branch", true),
+        "showContext" => ("context", true),
+        "showCacheHit" => ("cacheHit", true),
+        "showTps" => ("tps", true),
+        "showTokens" => ("tokens", true),
+        "showCost" => ("cost", true),
+        "showCostToday" => ("costToday", true),
+        "showTools" => ("tools", true),
+        "showWorkers" => ("workers", false),
+        _ => return false,
+    };
+    cfg.mode(canonical, fallback) == "bar"
+}
+
+fn native_status_fallback(cfg: &StatusBarConfig, key: &str) -> bool {
     match key {
-        "showProject" => cfg.show_project,
-        "showBranch" => cfg.show_branch,
-        "showContext" => cfg.show_context,
-        "showCacheHit" => cfg.show_cache_hit,
-        "showTps" => cfg.show_tps,
-        "showTokens" => cfg.show_tokens,
-        "showCost" => cfg.show_cost,
-        "showCostToday" => cfg.show_cost_today,
-        "showTools" => cfg.show_tools,
-        "showWorkers" => cfg.show_workers,
-        "showExtensionStatuses" => cfg.show_extension_statuses,
-        _ => false,
+        "project" => cfg.show_project,
+        "branch" => cfg.show_branch,
+        "context" => cfg.show_context,
+        "cacheHit" => cfg.show_cache_hit,
+        "tps" => cfg.show_tps,
+        "tokens" => cfg.show_tokens,
+        "cost" => cfg.show_cost,
+        "costToday" => cfg.show_cost_today,
+        "tools" => cfg.show_tools,
+        "workers" => cfg.show_workers,
+        _ => true,
     }
 }
 
@@ -5667,6 +5849,61 @@ fn compute_models_signature(models: &[ModelInfo]) -> String {
 mod window_tests {
     use super::{compute_models_signature, slice_turn_window};
     use pi_desktop::protocol::ModelInfo;
+
+    #[test]
+    fn dialog_replies_are_bound_to_session_and_front_request() {
+        use super::*;
+        let mut st = AppState::default();
+        for key in ["a", "b"] {
+            st.sessions.insert(
+                key.into(),
+                SessionViewState::new(key.into(), String::new(), None),
+            );
+            for id in ["first", "second"] {
+                dialog_queue(&mut st, key)
+                    .unwrap()
+                    .push(serde_json::from_value(json!({"id":id, "method":"confirm"})).unwrap());
+            }
+        }
+        assert!(take_dialog(&mut st, "missing", "first", false).is_none());
+        assert!(take_dialog(&mut st, "a", "second", false).is_none());
+        assert!(take_dialog(&mut st, "b", "second", true).unwrap().1);
+        assert!(!take_dialog(&mut st, "b", "first", false).unwrap().1);
+        assert!(take_dialog(&mut st, "b", "first", false).is_none());
+        assert_eq!(st.sessions["a"].pending_dialogs.len(), 2);
+        assert!(st.control_dialogs.is_empty());
+    }
+
+    #[test]
+    fn session_tree_default_rows_only_messages_and_fold_process() {
+        use serde_json::json;
+        let tree = json!([{
+            "entry": {"id":"u1","type":"message","message":{"role":"user","content":"hello"}},
+            "children": [{
+                "entry": {"id":"a1","type":"message","message":{"role":"assistant","content":[
+                    {"type":"thinking","thinking":"hidden thought"},
+                    {"type":"toolCall","name":"bash","arguments":{}},
+                    {"type":"text","text":"visible answer"}
+                ]}},
+                "children": []
+            }]
+        }]);
+        let mut out = Vec::new();
+        super::flatten_tree_nodes(tree.as_array().unwrap(), 0, "a1", &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].role, "user");
+        assert_eq!(out[1].role, "assistant");
+        assert_eq!(out[1].label, "visible answer");
+        assert_eq!(out[1].kind, "process");
+        assert!(
+            !out.iter()
+                .any(|n| n.label.contains("bash") && n.kind != "process")
+        );
+        assert!(out[1].detail.contains("思考"));
+        assert!(out[1].detail.contains("bash"));
+        assert!(!out[1].label.contains("hidden thought"));
+        assert!(out[1].detail.contains("visible answer"));
+    }
 
     #[test]
     fn default_session_title_skips_line_breaks_until_limit() {
@@ -6240,6 +6477,12 @@ mod window_tests {
 }
 
 fn current_default_model_pair(st: &AppState, target: &str) -> (String, String) {
+    if let Some((id, _)) = harness::role(st, target) {
+        return id
+            .split_once('/')
+            .map(|(p, m)| (p.into(), m.into()))
+            .unwrap_or_default();
+    }
     let src = if target == "project" {
         &st.project_config.project_settings
     } else {
@@ -6259,6 +6502,9 @@ fn current_default_model_pair(st: &AppState, target: &str) -> (String, String) {
 }
 
 fn current_default_thinking(st: &AppState, target: &str) -> String {
+    if let Some((_, level)) = harness::role(st, target) {
+        return level.into();
+    }
     let src = if target == "project" {
         &st.project_config.project_settings
     } else {
@@ -6435,6 +6681,9 @@ fn build_settings_model_options(st: &AppState, target: &str, query: &str) -> Vec
 
     if !st.models_catalog.providers.is_empty() {
         for p in &st.models_catalog.providers {
+            if p.id == "pi-harness" {
+                continue;
+            }
             let plabel = if p.name.trim().is_empty() {
                 p.id.clone()
             } else {
@@ -6486,6 +6735,9 @@ fn build_settings_model_options(st: &AppState, target: &str, query: &str) -> Vec
     if let Some(sv) = st.active_session() {
         for m in &sv.available_models {
             if seen.contains(&(m.provider.clone(), m.id.clone())) {
+                continue;
+            }
+            if m.provider == "pi-harness" || m.api == "pi-virtual" {
                 continue;
             }
             let is_sel = m.provider == sel_provider && m.id == sel_id;
@@ -6691,10 +6943,16 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
 
     let mut grouped: BTreeMap<String, Vec<&ModelInfo>> = BTreeMap::new();
     for m in &sv.available_models {
+        if m.provider == "pi-harness" || m.api == "pi-virtual" {
+            continue;
+        }
         let is_active = m.provider == sel_provider && m.id == sel_id;
         if let Some(ref enabled) = enabled_filter {
             let key = format!("{}/{}", m.provider, m.id);
-            if !is_active && !enabled.contains(&key) {
+            if !is_active
+                && !(m.provider == "pi-harness" && m.id == "orchestrator")
+                && !enabled.contains(&key)
+            {
                 continue;
             }
         }
@@ -6725,6 +6983,28 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
     let focused_target = st.model_popover_focused.as_ref();
     let mut rows = Vec::new();
     let mut focused_row_index: i32 = -1;
+    let roles_mode = st.config.harness["config"]["models"]["mode"] == "roles";
+    if roles_mode
+        && (q.is_empty()
+            || "orchestrator".contains(&q)
+            || q.contains("orchestrator")
+            || tr("Orchestrator", "多角色调度").to_lowercase().contains(&q))
+    {
+        rows.push(ModelOptionItem {
+            row_kind: SharedString::from("model"),
+            provider: SharedString::from("pi-harness"),
+            provider_label: SharedString::from(""),
+            provider_expanded: true,
+            provider_model_count: 0,
+            id: SharedString::from("orchestrator"),
+            name: SharedString::from(tr("Orchestrator", "多角色调度")),
+            effort_label: SharedString::from(""),
+            context_label: SharedString::from("plan → executor → review"),
+            supports_reasoning: false,
+            supports_images: true,
+            is_selected: sel_provider == "pi-harness" && sel_id == "orchestrator",
+        });
+    }
 
     for pid in provider_order {
         let Some(models) = grouped.get(&pid) else {
@@ -7140,6 +7420,7 @@ async fn sync_models_catalog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>
 }
 
 fn flatten_tree_nodes(arr: &[Value], depth: i32, leaf_id: &str, out: &mut Vec<TreeNodeItem>) {
+    let clip = |text: String, max: usize| text.chars().take(max).collect::<String>();
     for node in arr {
         if let Some(entry) = node.get("entry") {
             let entry_id = entry
@@ -7151,62 +7432,124 @@ fn flatten_tree_nodes(arr: &[Value], depth: i32, leaf_id: &str, out: &mut Vec<Tr
                 .get("type")
                 .and_then(|v| v.as_str())
                 .unwrap_or("entry");
-            let (role, label) = if etype == "message" {
+            let mut nodes: Vec<(String, String, String, String)> = Vec::new();
+            if etype == "message" {
                 let msg = entry.get("message");
-                let r = msg
+                let role = msg
                     .and_then(|m| m.get("role"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("msg")
-                    .to_string();
-                let preview = msg
+                    .unwrap_or("msg");
+                let text = msg
                     .and_then(|m| m.get("content"))
-                    .map(|c| {
-                        if let Some(s) = c.as_str() {
+                    .map(|content| {
+                        if let Some(s) = content.as_str() {
                             s.to_string()
-                        } else if let Some(a) = c.as_array() {
-                            a.iter()
-                                .filter_map(|x| x.get("text").and_then(|v| v.as_str()))
+                        } else if let Some(blocks) = content.as_array() {
+                            blocks
+                                .iter()
+                                .filter(|b| b["type"] == "text")
+                                .filter_map(|b| b["text"].as_str())
                                 .collect::<Vec<_>>()
-                                .join(" ")
+                                .join("\n")
                         } else {
                             String::new()
                         }
                     })
                     .unwrap_or_default();
-                let one_line: String = preview
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(72)
-                    .collect();
-                (r, one_line)
-            } else {
-                let l = node
+                let (thinking, tools) = msg
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                    .map(|blocks| {
+                        (
+                            blocks.iter().filter(|b| b["type"] == "thinking").count(),
+                            blocks
+                                .iter()
+                                .filter(|b| b["type"] == "toolCall")
+                                .filter_map(|b| b["name"].as_str())
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let has_process = thinking > 0 || !tools.is_empty();
+                if !text.trim().is_empty() {
+                    let preview = clip(text.replace(['\n', '\r'], " "), 180);
+                    let process = format!(
+                        "{}{}",
+                        if thinking > 0 {
+                            format!("{} · ", tr("Thinking", "思考"))
+                        } else {
+                            String::new()
+                        },
+                        tools.join(" · ")
+                    );
+                    let detail = if has_process {
+                        format!("{}\n\n{}", clip(process, 240), clip(text, 8000))
+                    } else {
+                        clip(text, 8000)
+                    };
+                    nodes.push((
+                        role.into(),
+                        preview,
+                        detail,
+                        if has_process {
+                            "process".into()
+                        } else {
+                            "message".into()
+                        },
+                    ));
+                }
+            } else if entry["customType"] == "harness.checkpoint" {
+                let count = entry["data"]["count"].as_u64().unwrap_or_default();
+                nodes.push((
+                    tr("Files", "文件").into(),
+                    format!("{} · {count}", tr("Checkpoint", "检查点")),
+                    String::new(),
+                    "checkpoint".into(),
+                ));
+            } else if entry["customType"] == "harness.memory" {
+                nodes.push((
+                    tr("Memory", "记忆").into(),
+                    tr("Branch note", "分支记忆").into(),
+                    String::new(),
+                    "memory".into(),
+                ));
+            } else if role_is_visible(etype) {
+                let label = node
                     .get("label")
                     .and_then(|v| v.as_str())
                     .unwrap_or(etype)
                     .to_string();
-                (etype.to_string(), l)
-            };
-            if role != "system" {
-                out.push(TreeNodeItem {
-                    entry_id: SharedString::from(entry_id.clone()),
-                    label: SharedString::from(if label.is_empty() {
-                        role.clone()
-                    } else {
-                        label
-                    }),
-                    role: SharedString::from(role),
-                    depth,
-                    is_leaf: entry_id == leaf_id,
-                });
+                nodes.push((
+                    etype.into(),
+                    clip(label, 180),
+                    String::new(),
+                    "entry".into(),
+                ));
+            }
+            for (role, label, detail, kind) in nodes {
+                if role != "system" {
+                    out.push(TreeNodeItem {
+                        entry_id: SharedString::from(entry_id.clone()),
+                        label: SharedString::from(label),
+                        detail: SharedString::from(detail),
+                        role: SharedString::from(role),
+                        kind: SharedString::from(kind),
+                        depth,
+                        is_leaf: entry_id == leaf_id,
+                        checkpoint: entry["customType"] == "harness.checkpoint",
+                        expanded: false,
+                    });
+                }
             }
         }
         if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
             flatten_tree_nodes(children, depth + 1, leaf_id, out);
         }
     }
+}
+
+fn role_is_visible(kind: &str) -> bool {
+    kind != "system"
 }
 
 fn default_session_title(first_message: &str, limit: usize) -> String {
@@ -7667,6 +8010,136 @@ async fn sync_sidebar(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     });
 }
 
+pub(crate) fn markdown_blocks(text: &str) -> Vec<MarkdownBlockItem> {
+    parse_markdown_blocks(text)
+        .into_iter()
+        .map(|b| match b {
+            ParsedBlock::Heading {
+                level,
+                inline_md,
+                plain,
+            } => MarkdownBlockItem {
+                kind: SharedString::from("heading"),
+                level: level as i32,
+                styled: to_slint_styled_text(&inline_md, &plain),
+                plain: SharedString::from(plain),
+                lang: SharedString::from(""),
+                code: SharedString::from(""),
+                table_text: SharedString::from(""),
+                table_rows: ModelRc::default(),
+                list_items: ModelRc::default(),
+            },
+            ParsedBlock::Paragraph { inline_md, plain } => MarkdownBlockItem {
+                kind: SharedString::from("paragraph"),
+                level: 0,
+                styled: to_slint_styled_text(&inline_md, &plain),
+                plain: SharedString::from(plain),
+                lang: SharedString::from(""),
+                code: SharedString::from(""),
+                table_text: SharedString::from(""),
+                table_rows: ModelRc::default(),
+                list_items: ModelRc::default(),
+            },
+            ParsedBlock::Quote { inline_md, plain } => MarkdownBlockItem {
+                kind: SharedString::from("quote"),
+                level: 0,
+                styled: to_slint_styled_text(&inline_md, &plain),
+                plain: SharedString::from(plain),
+                lang: SharedString::from(""),
+                code: SharedString::from(""),
+                table_text: SharedString::from(""),
+                table_rows: ModelRc::default(),
+                list_items: ModelRc::default(),
+            },
+            ParsedBlock::List {
+                inline_md,
+                plain,
+                items,
+            } => {
+                let rows: Vec<MarkdownListRow> = items
+                    .into_iter()
+                    .map(|it| MarkdownListRow {
+                        depth: it.depth as i32,
+                        marker: SharedString::from(it.marker),
+                        task_state: it.task_state,
+                        styled: to_slint_styled_text(&it.inline_md, &it.plain),
+                    })
+                    .collect();
+                MarkdownBlockItem {
+                    kind: SharedString::from("list"),
+                    level: 0,
+                    styled: to_slint_styled_text(&inline_md, &plain),
+                    plain: SharedString::from(plain),
+                    lang: SharedString::from(""),
+                    code: SharedString::from(""),
+                    table_text: SharedString::from(""),
+                    table_rows: ModelRc::default(),
+                    list_items: ModelRc::from(Rc::new(VecModel::from(rows))),
+                }
+            }
+            ParsedBlock::CodeBlock { lang, code } => MarkdownBlockItem {
+                kind: SharedString::from("code"),
+                level: 0,
+                styled: slint::StyledText::default(),
+                plain: SharedString::from(""),
+                lang: SharedString::from(lang),
+                code: SharedString::from(code),
+                table_text: SharedString::from(""),
+                table_rows: ModelRc::default(),
+                list_items: ModelRc::default(),
+            },
+            ParsedBlock::Table {
+                headers,
+                rows,
+                text,
+            } => {
+                let mut ui_rows = Vec::with_capacity(1 + rows.len());
+                if !headers.is_empty() {
+                    ui_rows.push(TableRowItem {
+                        cells: ModelRc::from(Rc::new(VecModel::from(
+                            headers
+                                .into_iter()
+                                .map(SharedString::from)
+                                .collect::<Vec<_>>(),
+                        ))),
+                        is_header: true,
+                    });
+                }
+                for r in rows {
+                    ui_rows.push(TableRowItem {
+                        cells: ModelRc::from(Rc::new(VecModel::from(
+                            r.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+                        ))),
+                        is_header: false,
+                    });
+                }
+                MarkdownBlockItem {
+                    kind: SharedString::from("table"),
+                    level: 0,
+                    styled: slint::StyledText::default(),
+                    plain: SharedString::from(""),
+                    lang: SharedString::from(""),
+                    code: SharedString::from(""),
+                    table_text: SharedString::from(text),
+                    table_rows: ModelRc::from(Rc::new(VecModel::from(ui_rows))),
+                    list_items: ModelRc::default(),
+                }
+            }
+            ParsedBlock::Rule => MarkdownBlockItem {
+                kind: SharedString::from("rule"),
+                level: 0,
+                styled: slint::StyledText::default(),
+                plain: SharedString::from(""),
+                lang: SharedString::from(""),
+                code: SharedString::from(""),
+                table_text: SharedString::from(""),
+                table_rows: ModelRc::default(),
+                list_items: ModelRc::default(),
+            },
+        })
+        .collect()
+}
+
 async fn sync_active_chat(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>, auto_scroll: bool) {
     let update = prepare_chat_update(ui, state, auto_scroll).await;
     let _ = slint::invoke_from_event_loop(update);
@@ -7678,6 +8151,7 @@ async fn prepare_chat_update(
     auto_scroll: bool,
 ) -> impl FnOnce() + Send + 'static {
     struct ChatSnapshot {
+        session_key: String,
         has_session: bool,
         can_switch_project: bool,
         is_standalone: bool,
@@ -7759,6 +8233,7 @@ async fn prepare_chat_update(
                 && sv.messages.is_empty()
                 && !sv.is_streaming;
             ChatSnapshot {
+                session_key: sv.session_key.clone(),
                 has_session: true,
                 can_switch_project,
                 is_standalone,
@@ -7794,6 +8269,7 @@ async fn prepare_chat_update(
             }
         } else {
             ChatSnapshot {
+                session_key: String::new(),
                 has_session: false,
                 can_switch_project: false,
                 is_standalone: false,
@@ -7825,135 +8301,7 @@ async fn prepare_chat_update(
             let Some(u) = ui.upgrade() else { return };
             let now_ms = Utc::now().timestamp_millis();
 
-            let build_blocks = |text: &str| -> Vec<MarkdownBlockItem> {
-                parse_markdown_blocks(text)
-                    .into_iter()
-                    .map(|b| match b {
-                        ParsedBlock::Heading {
-                            level,
-                            inline_md,
-                            plain,
-                        } => MarkdownBlockItem {
-                            kind: SharedString::from("heading"),
-                            level: level as i32,
-                            styled: to_slint_styled_text(&inline_md, &plain),
-                            plain: SharedString::from(plain),
-                            lang: SharedString::from(""),
-                            code: SharedString::from(""),
-                            table_text: SharedString::from(""),
-                            table_rows: ModelRc::default(),
-                            list_items: ModelRc::default(),
-                        },
-                        ParsedBlock::Paragraph { inline_md, plain } => MarkdownBlockItem {
-                            kind: SharedString::from("paragraph"),
-                            level: 0,
-                            styled: to_slint_styled_text(&inline_md, &plain),
-                            plain: SharedString::from(plain),
-                            lang: SharedString::from(""),
-                            code: SharedString::from(""),
-                            table_text: SharedString::from(""),
-                            table_rows: ModelRc::default(),
-                            list_items: ModelRc::default(),
-                        },
-                        ParsedBlock::Quote { inline_md, plain } => MarkdownBlockItem {
-                            kind: SharedString::from("quote"),
-                            level: 0,
-                            styled: to_slint_styled_text(&inline_md, &plain),
-                            plain: SharedString::from(plain),
-                            lang: SharedString::from(""),
-                            code: SharedString::from(""),
-                            table_text: SharedString::from(""),
-                            table_rows: ModelRc::default(),
-                            list_items: ModelRc::default(),
-                        },
-                        ParsedBlock::List {
-                            inline_md,
-                            plain,
-                            items,
-                        } => {
-                            let rows: Vec<MarkdownListRow> = items
-                                .into_iter()
-                                .map(|it| MarkdownListRow {
-                                    depth: it.depth as i32,
-                                    marker: SharedString::from(it.marker),
-                                    task_state: it.task_state,
-                                    styled: to_slint_styled_text(&it.inline_md, &it.plain),
-                                })
-                                .collect();
-                            MarkdownBlockItem {
-                                kind: SharedString::from("list"),
-                                level: 0,
-                                styled: to_slint_styled_text(&inline_md, &plain),
-                                plain: SharedString::from(plain),
-                                lang: SharedString::from(""),
-                                code: SharedString::from(""),
-                                table_text: SharedString::from(""),
-                                table_rows: ModelRc::default(),
-                                list_items: ModelRc::from(Rc::new(VecModel::from(rows))),
-                            }
-                        }
-                        ParsedBlock::CodeBlock { lang, code } => MarkdownBlockItem {
-                            kind: SharedString::from("code"),
-                            level: 0,
-                            styled: slint::StyledText::default(),
-                            plain: SharedString::from(""),
-                            lang: SharedString::from(lang),
-                            code: SharedString::from(code),
-                            table_text: SharedString::from(""),
-                            table_rows: ModelRc::default(),
-                            list_items: ModelRc::default(),
-                        },
-                        ParsedBlock::Table {
-                            headers,
-                            rows,
-                            text,
-                        } => {
-                            let mut ui_rows = Vec::with_capacity(1 + rows.len());
-                            if !headers.is_empty() {
-                                ui_rows.push(TableRowItem {
-                                    cells: ModelRc::from(Rc::new(VecModel::from(
-                                        headers
-                                            .into_iter()
-                                            .map(SharedString::from)
-                                            .collect::<Vec<_>>(),
-                                    ))),
-                                    is_header: true,
-                                });
-                            }
-                            for r in rows {
-                                ui_rows.push(TableRowItem {
-                                    cells: ModelRc::from(Rc::new(VecModel::from(
-                                        r.into_iter().map(SharedString::from).collect::<Vec<_>>(),
-                                    ))),
-                                    is_header: false,
-                                });
-                            }
-                            MarkdownBlockItem {
-                                kind: SharedString::from("table"),
-                                level: 0,
-                                styled: slint::StyledText::default(),
-                                plain: SharedString::from(""),
-                                lang: SharedString::from(""),
-                                code: SharedString::from(""),
-                                table_text: SharedString::from(text),
-                                table_rows: ModelRc::from(Rc::new(VecModel::from(ui_rows))),
-                                list_items: ModelRc::default(),
-                            }
-                        }
-                        ParsedBlock::Rule => MarkdownBlockItem {
-                            kind: SharedString::from("rule"),
-                            level: 0,
-                            styled: slint::StyledText::default(),
-                            plain: SharedString::from(""),
-                            lang: SharedString::from(""),
-                            code: SharedString::from(""),
-                            table_text: SharedString::from(""),
-                            table_rows: ModelRc::default(),
-                            list_items: ModelRc::default(),
-                        },
-                    })
-                    .collect()
-            };
+            let build_blocks = markdown_blocks;
 
             struct PendingWorkEntry {
                 item: WorkEntryItem,
@@ -8480,6 +8828,14 @@ async fn prepare_chat_update(
                 turn.revision = SharedString::from(format!("{:016x}", hash_turn(turn)));
             }
 
+            let old_session = u.get_workbench_session();
+            let session_key = SharedString::from(snap.session_key);
+            if old_session != session_key {
+                // Close the departed session before changing the sender, so
+                // remove/reset addresses the old key rather than the new one.
+                u.invoke_terminal_event("remove".into(), old_session, 0, 0);
+                u.set_workbench_session(session_key.clone());
+            }
             u.set_has_session(snap.has_session);
             u.set_can_switch_project(snap.can_switch_project);
             u.set_active_is_standalone(snap.is_standalone);
@@ -8970,6 +9326,14 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         has_percent: bool,
         percent: f32,
     }
+    #[derive(Clone)]
+    struct StatusEntrySnap {
+        key: String,
+        label: String,
+        value: String,
+        tone: String,
+        mode: String,
+    }
     struct PopoverSnap {
         has_context: bool,
         percent_label: String,
@@ -8988,7 +9352,16 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         speed_tools_sub: String,
     }
 
-    let (rendered, live_statuses, popover) = {
+    let (
+        rendered,
+        live_statuses,
+        popover,
+        quotas,
+        left_entries,
+        right_entries,
+        visible_entries,
+        context_mode,
+    ) = {
         let st = state.lock().await;
         let empty_statuses = HashMap::new();
         let sv = st.active_session();
@@ -9064,12 +9437,16 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             active_tools_count: sv.map(|s| s.telemetry.active_tools.len()).unwrap_or(0),
             cost_today,
             sessions_active: st.active_worker_count,
-            statuses,
         };
 
         let mut rendered = render_status_bar(&st.status_bar_config, &input);
         if crate::chinese_ui() {
-            for chip in rendered.left.iter_mut().chain(rendered.right.iter_mut()) {
+            for chip in rendered
+                .left
+                .iter_mut()
+                .chain(rendered.right.iter_mut())
+                .chain(rendered.all.iter_mut())
+            {
                 chip.text = match chip.key.as_str() {
                     "tools" if total_tool_calls > 0 => format!(
                         "{} 个工具（调用 {total_tool_calls} 次）",
@@ -9117,17 +9494,122 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             .iter()
             .map(|(k, v)| {
                 let (clean, tone) = parse_ansi_text(v);
-                let pct = extract_percent_from_text(&clean);
                 StatusKvSnap {
                     key: k.clone(),
                     value: clean,
                     tone,
-                    has_percent: pct.is_some(),
-                    percent: pct.unwrap_or(0.0),
+                    has_percent: false,
+                    percent: 0.0,
                 }
             })
             .collect();
         status_kvs.sort_by(|a, b| a.key.cmp(&b.key));
+
+        let native_existing: HashMap<&str, &pi_desktop::status_bar::StatusChip> = rendered
+            .all
+            .iter()
+            .map(|chip| (chip.key.as_str(), chip))
+            .collect();
+        let mut status_entries: Vec<StatusEntrySnap> = [
+            ("project", tr("Project", "项目")),
+            ("branch", tr("Branch", "分支")),
+            ("tools", tr("Tools", "工具")),
+            ("workers", tr("Active sessions", "在线会话")),
+            ("tps", "TPS"),
+            ("cacheHit", tr("Cache hit", "缓存命中")),
+            ("context", tr("Context", "上下文")),
+            ("tokens", tr("Tokens", "Token")),
+            ("cost", tr("Session cost", "会话费用")),
+            ("costToday", tr("Today cost", "今日费用")),
+        ]
+        .into_iter()
+        .map(|(key, label)| {
+            let chip = native_existing.get(key);
+            StatusEntrySnap {
+                key: key.to_string(),
+                label: label.to_string(),
+                value: chip
+                    .map(|c| c.text.clone())
+                    .unwrap_or_else(|| "—".to_string()),
+                tone: chip
+                    .map(|c| c.tone.clone())
+                    .unwrap_or_else(|| "muted".to_string()),
+                mode: st
+                    .status_bar_config
+                    .mode(key, native_status_fallback(&st.status_bar_config, key))
+                    .to_string(),
+            }
+        })
+        .collect();
+        let mut broadcast_shown = 0usize;
+        let mut broadcast_more = 0usize;
+        for kv in &status_kvs {
+            let key = format!("broadcast:{}", kv.key);
+            let mode = st.status_bar_config.mode(&key, true).to_string();
+            status_entries.push(StatusEntrySnap {
+                key: key.clone(),
+                label: if kv.key.is_empty() {
+                    tr("Extension status", "扩展状态").to_string()
+                } else {
+                    kv.key.clone()
+                },
+                value: kv.value.clone(),
+                tone: kv.tone.clone(),
+                mode: mode.clone(),
+            });
+            if mode == "bar" {
+                if broadcast_shown < 4 {
+                    let text = if kv.key.is_empty() {
+                        kv.value.clone()
+                    } else {
+                        format!("{}: {}", kv.key, kv.value)
+                    };
+                    rendered.right.push(pi_desktop::status_bar::StatusChip {
+                        key,
+                        text,
+                        tone: kv.tone.clone(),
+                    });
+                    broadcast_shown += 1;
+                } else {
+                    broadcast_more += 1;
+                }
+            }
+        }
+        if broadcast_more > 0 {
+            rendered.right.push(pi_desktop::status_bar::StatusChip {
+                key: "broadcastMore".to_string(),
+                text: format!("+{broadcast_more}"),
+                tone: "muted".to_string(),
+            });
+        }
+        let left_entries: Vec<StatusEntrySnap> = status_entries
+            .iter()
+            .filter(|e| matches!(e.key.as_str(), "project" | "branch" | "tools" | "workers"))
+            .cloned()
+            .collect();
+        let right_entries: Vec<StatusEntrySnap> = status_entries
+            .iter()
+            .filter(|e| {
+                e.key.starts_with("broadcast:")
+                    || matches!(
+                        e.key.as_str(),
+                        "tps" | "cacheHit" | "tokens" | "cost" | "costToday"
+                    )
+            })
+            .cloned()
+            .collect();
+        let visible_entries: Vec<StatusEntrySnap> = right_entries
+            .iter()
+            .filter(|e| e.mode != "hidden")
+            .cloned()
+            .collect();
+        let context_mode = st
+            .status_bar_config
+            .mode(
+                "context",
+                native_status_fallback(&st.status_bar_config, "context"),
+            )
+            .to_string();
 
         let has_ctx = context_window > 0;
         let used = context_tokens.unwrap_or(0).min(context_window);
@@ -9195,7 +9677,35 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 .unwrap_or_default(),
             speed_tools_sub,
         };
-        (rendered, status_kvs, pop)
+        let active_provider = sv
+            .and_then(|s| {
+                s.state
+                    .model
+                    .as_ref()
+                    .map(|m| m.provider.as_str())
+                    .or_else(|| s.telemetry.provider.as_deref())
+            })
+            .unwrap_or("");
+        let active_quotas: Vec<pi_desktop::protocol::QuotaWindow> = sv
+            .map(|v| {
+                v.telemetry
+                    .quotas
+                    .iter()
+                    .filter(|q| active_provider.is_empty() || q.provider == active_provider)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            rendered,
+            status_kvs,
+            pop,
+            active_quotas,
+            left_entries,
+            right_entries,
+            visible_entries,
+            context_mode,
+        )
     };
 
     let _ = slint::invoke_from_event_loop({
@@ -9211,7 +9721,6 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                         tone: SharedString::from(c.tone),
                     })
                     .collect();
-                // Omit duplicate "context" chip in composer tray bar; context has its own ring + popover
                 let right: Vec<StatusChipItem> = rendered
                     .right
                     .into_iter()
@@ -9230,6 +9739,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                         tone: SharedString::from(s.tone),
                         has_percent: s.has_percent,
                         percent: s.percent,
+                        hidden: false,
                     })
                     .collect();
                 if let Some(model) = update_vec_model_in_place(&u.get_status_left_chips(), left) {
@@ -9241,8 +9751,80 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 u.set_status_context_percent(rendered.context_percent);
                 u.set_status_has_context(rendered.has_context);
                 u.set_status_context_tone(SharedString::from(rendered.context_tone));
+                u.set_status_context_mode(SharedString::from(context_mode));
                 if let Some(model) = update_vec_model_in_place(&u.get_live_statuses(), kvs) {
                     u.set_live_statuses(model);
+                }
+                let convert_entries = |snaps: Vec<StatusEntrySnap>| -> Vec<StatusEntryItem> {
+                    snaps
+                        .into_iter()
+                        .map(|e| StatusEntryItem {
+                            key: SharedString::from(e.key),
+                            label: SharedString::from(e.label),
+                            value: SharedString::from(e.value),
+                            tone: SharedString::from(e.tone),
+                            mode: SharedString::from(e.mode),
+                        })
+                        .collect()
+                };
+                let left_entries = convert_entries(left_entries);
+                let right_entries = convert_entries(right_entries);
+                let visible_entries = convert_entries(visible_entries);
+                if let Some(model) =
+                    update_vec_model_in_place(&u.get_status_left_entries(), left_entries)
+                {
+                    u.set_status_left_entries(model);
+                }
+                if let Some(model) =
+                    update_vec_model_in_place(&u.get_status_right_entries(), right_entries)
+                {
+                    u.set_status_right_entries(model);
+                }
+                if let Some(model) =
+                    update_vec_model_in_place(&u.get_status_visible_entries(), visible_entries)
+                {
+                    u.set_status_visible_entries(model);
+                }
+                let quota_items = quotas
+                    .into_iter()
+                    .map(|q| {
+                        let source = if q.source == "Account" {
+                            tr("Account", "账户")
+                        } else {
+                            q.source.as_str()
+                        };
+                        let reset = if q.reset_at > 0 {
+                            chrono::DateTime::from_timestamp_millis(q.reset_at)
+                                .map(|v| {
+                                    format!(
+                                        " · {} {}",
+                                        tr("resets", "重置于"),
+                                        v.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+                                    )
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        StatusKvItem {
+                            key: format!("{} · {} · {}", q.provider, q.window, source).into(),
+                            value: format!("{:.0}%{}", 100.0 * q.remaining, reset).into(),
+                            percent: q.remaining,
+                            has_percent: true,
+                            hidden: false,
+                            tone: if q.remaining < 0.1 {
+                                "error"
+                            } else if q.remaining < 0.25 {
+                                "warning"
+                            } else {
+                                "success"
+                            }
+                            .into(),
+                        }
+                    })
+                    .collect();
+                if let Some(model) = update_vec_model_in_place(&u.get_quotas(), quota_items) {
+                    u.set_quotas(model);
                 }
                 let popover_data = ContextPopoverData {
                     has_context: popover.has_context,
@@ -9448,8 +10030,19 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     });
 }
 
+pub(crate) fn preview_harness(project: bool) -> crate::HarnessSettings {
+    harness::settings(
+        &pi_desktop::protocol::BridgeConfigData {
+            harness: json!({"config":{"models":{"mode":"roles"},"customize":{"enabled":true}},"local":{}}),
+            ..Default::default()
+        },
+        project,
+    )
+}
+
 async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     let st = state.lock().await;
+    let harness_config = st.config.clone();
     let src = &st.config.global_settings;
 
     let get_str = |obj: &Value, k: &str, def: &str| -> String {
@@ -9641,7 +10234,6 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 "showCostToday" => ("今日费用", "今天所有会话的累计费用"),
                 "showTools" => ("工具数量", "启用的工具和累计调用次数"),
                 "showWorkers" => ("常驻会话", "存活的后台 RPC 进程数"),
-                "showExtensionStatuses" => ("扩展状态", "Pi 扩展发布的状态信息"),
                 _ => (*label, *desc),
             };
             (
@@ -9671,6 +10263,7 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     provider_options,
                 ))));
                 u.set_settings_model_options(ModelRc::from(Rc::new(VecModel::from(model_options))));
+                u.set_harness(harness::settings(&harness_config, false));
                 u.set_settings_default_provider(SharedString::from(default_provider));
                 u.set_settings_default_model(SharedString::from(default_model));
                 u.set_settings_default_model_display(SharedString::from(default_model_display));
@@ -9720,6 +10313,7 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 
 async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     let st = state.lock().await;
+    let harness_config = st.project_config.clone();
     let cwd = st.project_settings_cwd.clone();
     let proj_name = folder_display_name(&cwd);
     let src = &st.project_config.project_settings;
@@ -9811,18 +10405,6 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
                 .collect()
         })
         .unwrap_or_default();
-    let builtin_exts: Vec<SettingToggleItem> = BUILTIN_EXTENSIONS
-        .iter()
-        .map(|(id, desc)| {
-            let disabled = ext_arr.iter().any(|e| e == &format!("-{id}"));
-            SettingToggleItem {
-                key: SharedString::from(*id),
-                label: SharedString::from(*id),
-                description: SharedString::from(*desc),
-                enabled: !disabled,
-            }
-        })
-        .collect();
     let packages: Vec<StringEntryItem> = src
         .get("packages")
         .and_then(|v| v.as_array())
@@ -9873,6 +10455,7 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
         let ui = ui.clone();
         move || {
             if let Some(u) = ui.upgrade() {
+                u.set_project_harness(harness::settings(&harness_config, true));
                 u.set_project_settings_cwd(SharedString::from(cwd));
                 u.set_project_settings_name(SharedString::from(proj_name));
                 u.set_project_settings_root(SharedString::from(project_root));
@@ -9901,9 +10484,6 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
                 u.set_project_settings_retry_enabled(retry_enabled);
                 u.set_project_settings_retry_max(SharedString::from(retry_max));
                 u.set_project_settings_transport(SharedString::from(transport_mode));
-                u.set_project_settings_builtin_exts(ModelRc::from(Rc::new(VecModel::from(
-                    builtin_exts,
-                ))));
                 u.set_project_settings_packages(ModelRc::from(Rc::new(VecModel::from(packages))));
                 u.set_project_settings_ext_paths(ModelRc::from(Rc::new(VecModel::from(ext_paths))));
                 u.set_project_settings_mcp_json(SharedString::from(mcp_json));
@@ -9936,6 +10516,13 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     .into_iter()
                     .map(SharedString::from)
                     .collect();
+                let displayed = u.get_ext_dialog();
+                if displayed.visible
+                    && displayed.session_key.as_str() == sk
+                    && displayed.id.as_str() == req.id
+                {
+                    return;
+                }
                 u.set_ext_dialog_input(SharedString::from(prefill.clone()));
                 u.set_ext_dialog(ExtensionDialogState {
                     visible: true,

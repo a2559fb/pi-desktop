@@ -1,4 +1,4 @@
-import { EditorChange } from "../types.slint";
+import { EditorChange, StatusKvItem } from "../types.slint";
 import { Theme, TooltipHub, Interaction } from "../theme.slint";
 import {
     AttachmentChipItem,
@@ -20,6 +20,9 @@ export component Composer inherits Rectangle {
         }
     }
     in property <bool> has-session: false;
+    in property <bool> show-context: true;
+    in property <bool> minimal: false;
+    in property <string> placeholder: "";
     in property <bool> is-streaming: false;
     in property <string> model-label: @tr("No model");
     in property <string> thinking-display: "";
@@ -36,6 +39,8 @@ export component Composer inherits Rectangle {
     in property <[string]> steering-queue;
     in property <[string]> follow-up-queue;
     in property <[WidgetCardItem]> widgets-above;
+    in property <[StatusKvItem]> broadcasts;
+    in property <bool> status-popover-open: false;
     in property <[WidgetCardItem]> widgets-below;
     in property <[CommandSuggestionItem]> command-suggestions;
     in property <bool> show-commands: false;
@@ -52,6 +57,7 @@ export component Composer inherits Rectangle {
     callback clear-queue;
     callback toggle-model-popover;
     callback toggle-context-popover;
+    callback toggle-status-popover;
     callback attach-image;
     callback remove-attachment(string);
     callback dismiss-command-output;
@@ -345,7 +351,7 @@ export component Composer inherits Rectangle {
                 spacing: 0px;
 
                 // Compact Info Strip Integrated Directly Above Input Card
-                if root.top-left-chips.length > 0 || root.top-right-chips.length > 0 : Rectangle {
+                if !root.minimal && (root.top-left-chips.length > 0 || root.top-right-chips.length > 0) : Rectangle {
                     height: 34px;
                     vertical-stretch: 0;
                     background: transparent;
@@ -434,27 +440,31 @@ export component Composer inherits Rectangle {
                             }
                         }
 
-                        // Right concise live telemetry: tok/s, cache hit, tokens, cost, ext statuses
+                        // Right concise live telemetry, including extension broadcasts
                         VerticalLayout {
                             alignment: center;
-                            HorizontalLayout {
-                                height: 24px;
-                                spacing: 10px;
-                                alignment: end;
+                            status-right-ta := TouchArea {
+                                changed pressed => { Interaction.pointer-down = self.pressed; }
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-status-popover(); }
+                                HorizontalLayout {
+                                    height: 24px;
+                                    spacing: 9px;
+                                    alignment: end;
 
-                                for chip[idx] in root.top-right-chips : HorizontalLayout {
-                                    spacing: 10px;
-                                    if idx > 0 : Text {
-                                        text: "·";
-                                        font-size: 12.5px;
-                                        color: Theme.text-muted;
-                                        vertical-alignment: center;
+                                    for chip[idx] in root.top-right-chips : HorizontalLayout {
+                                        spacing: 9px;
+                                        if idx > 0 : Text { text: "·"; font-size: 12.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                        Text {
+                                            text: chip.text;
+                                            font-size: 12.5px;
+                                            color: chip.tone == "error" ? Theme.error : (chip.tone == "warning" ? Theme.warning : Theme.text-muted);
+                                            vertical-alignment: center;
+                                        }
                                     }
-                                    Text {
-                                        text: chip.text;
-                                        font-size: 12.5px;
-                                        color: chip.tone == "error" ? Theme.error : (chip.tone == "warning" ? Theme.warning : Theme.text-muted);
-                                        vertical-alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image { width: 11px; height: 11px; source: root.status-popover-open ? @image-url("../../assets/icons/chevron-up.svg") : @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; image-fit: contain; }
                                     }
                                 }
                             }
@@ -523,9 +533,11 @@ export component Composer inherits Rectangle {
                                 x: 2px;
                                 y: 2px;
                                 width: parent.width - 4px;
-                                text: is-streaming
-                                    ? @tr("Send a steering instruction (Enter) or follow-up (Alt+Enter)…")
-                                    : @tr("Ask anything, / for commands, ! for shell…");
+                                text: root.placeholder != ""
+                                    ? root.placeholder
+                                    : (is-streaming
+                                        ? @tr("Send a steering instruction (Enter) or follow-up (Alt+Enter)…")
+                                        : @tr("Ask anything, / for commands, ! for shell…"));
                                 font-size: Theme.text-base;
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
@@ -614,7 +626,7 @@ export component Composer inherits Rectangle {
                             spacing: 7px;
 
                             // Left: "+" attach button + Unified "Model · Effort ⌄" trigger
-                            HorizontalLayout {
+                            if !root.minimal : HorizontalLayout {
                                 spacing: 5px;
                                 alignment: start;
 
@@ -686,12 +698,13 @@ export component Composer inherits Rectangle {
                                 }
                             }
 
+                            if root.minimal : Rectangle { horizontal-stretch: 1; }
                             // Right: Context Ring Button + Merged Stop/Send Circular Button
                             HorizontalLayout {
                                 spacing: 7px;
                                 alignment: end;
 
-                                if root.has-session : VerticalLayout {
+                                if root.has-session && root.show-context && !root.minimal : VerticalLayout {
                                     alignment: center;
                                     ctx-btn := Rectangle {
                                         property <bool> ctx-highlighted: root.context-popover-open || ctx-ta.has-hover;

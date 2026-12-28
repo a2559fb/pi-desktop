@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { harnessLayers, patchHarness, patchProject } from "./harness/config.ts";
 import { CONFIG_DIR_NAME, getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { mergePreservingUnknown, readJsonFile, writeJsonAtomic } from "./config-core.ts";
 
@@ -18,7 +19,6 @@ export interface StatusBarConfig {
   showCostToday: boolean;
   showTools: boolean;
   showWorkers: boolean;
-  showExtensionStatuses: boolean;
 }
 
 export function defaultStatusBarConfig(): StatusBarConfig {
@@ -36,7 +36,6 @@ export function defaultStatusBarConfig(): StatusBarConfig {
     showCostToday: true,
     showTools: true,
     showWorkers: false,
-    showExtensionStatuses: true,
   };
 }
 
@@ -61,6 +60,8 @@ export interface BridgeConfigPayload {
   projectMcp: Record<string, unknown>;
   desktop: Record<string, unknown>;
   trustDecision?: string;
+  harness?: ReturnType<typeof harnessLayers>;
+  harnessError?: boolean;
 }
 
 export function getAllConfigs(cwd?: string): BridgeConfigPayload {
@@ -91,7 +92,10 @@ export function getAllConfigs(cwd?: string): BridgeConfigPayload {
     }
   }
 
+  let harness;
+  try { harness = harnessLayers(cwd); } catch { /* Leave other settings accessible. */ }
   return {
+    harness, harnessError: !harness,
     agentDir,
     cwd,
     globalSettings,
@@ -110,6 +114,7 @@ export type ConfigTarget =
   | "models"
   | "globalMcp"
   | "projectMcp"
+  | "harness" | "projectHarness"
   | "desktop";
 
 export function setConfig(payload: {
@@ -126,6 +131,13 @@ export function setConfig(payload: {
 
   let filePath: string;
   switch (target) {
+    case "harness":
+      patchHarness(patch);
+      return getAllConfigs(cwd);
+    case "projectHarness":
+      if (!cwd) throw new Error("Project required");
+      patchProject(cwd, patch);
+      return getAllConfigs(cwd);
     case "globalSettings":
       filePath = join(agentDir, "settings.json");
       break;

@@ -32,7 +32,8 @@
 | `desktop:analytics` | 按时间范围与可选工作区聚合本地会话用量 |
 | `desktop:config-get` | 读取全局、项目、模型、MCP、桌面配置与项目信任状态 |
 | `desktop:config-set` | 原子合并写入目标配置并保留未知字段 |
-| `desktop:reload` | 重载当前会话运行时并返回新遥测 |
+| `desktop:reload` | 重载当前会话运行时，遥测由新运行时另行推送 |
+| `desktop:workbench` | 会话进程执行[工作台操作](workbench.md)与文件检查点回退，不传输终端输入输出 |
 | `desktop:set-tools` | 更新当前会话活跃工具集合 |
 | `desktop:set-trust` | 更新指定目录的项目信任决策 |
 | `desktop:models-catalog` | 汇总注册表模型、自定义配置、启用状态与脱敏凭据状态 |
@@ -65,6 +66,7 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 | `models` | `~/.pi/agent/models.json` | 自定义 Provider/Model 与内置模型覆盖（`modelOverrides`） |
 | `globalMcp` | `~/.pi/agent/mcp.json` | 全局 MCP 服务器定义 |
 | `desktop` | `~/.pi/agent/pi-desktop.json` | 主题、字号缩放、空闲进程上限、固定项目、自定义 `pi` 路径与 `statusBar` |
+| `harness` / `projectHarness` | `~/.pi/agent/pi-harness.json` | 全局扩展能力、审批与模型分工；项目仅覆盖角色、思考强度、提示词与技能 |
 | `projectSettings` | `<cwd>/.pi/settings.json` | 项目级模型、交互、压缩、重试、传输与扩展覆盖 |
 | `projectMcp` | `<cwd>/.pi/mcp.json` | 项目级 MCP 服务器定义 |
 
@@ -97,7 +99,7 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 ## 7. 遥测、统计缓存与状态条
 
 - [TelemetryTracker](../extensions/pi-desktop-bridge/src/telemetry.ts) 追踪流式吞吐（tok/s）、缓存命中率、工具总数、Git 分支、系统提示词估算与上下文占用，按节流周期推送至前端。
-- 用量统计页在后台按 `(range, cwd)` 缓存聚合结果（`Today` / `7D` / `30D` / `All`），切换范围时立即展示加载态或命中缓存，避免阻塞 UI。
+- 用量统计页在后台按 `(range, cwd)` 缓存聚合结果（`Today` / `7D` / `30D` / `All`），切换范围时立即展示加载态或命中缓存，避免阻塞 UI。输入栏右端状态由 `statusBar.itemModes` 统一管理内置状态与扩展广播的三态可见性（`bar` / `expanded` / `hidden`），配置入口位于设置页。
 - [status_bar.rs](../src/status_bar.rs) 根据 `StatusBarConfig` 将遥测与 RPC 统计组织为输入框顶部信息条左右芯片组与上下文弹出面板数据；各开关与样式变更即时持久化至 `pi-desktop.json`。
 
 ## 8. 环境变量
@@ -107,6 +109,7 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 | `PI_BIN` | 覆盖默认 `pi` 可执行文件路径 |
 | `PI_DESKTOP_LANGUAGE` | 指定界面语言，`zh_CN` 为简体中文，`en` 为英文；未指定时依次使用 `LC_ALL`、`LC_MESSAGES`、`LANG`，中文环境使用简体中文，其余使用英文 |
 | `PI_DESKTOP_BRIDGE` | 设为 `1` 时激活 `pi-desktop-bridge` 扩展 |
+| `PI_DESKTOP_CONTROL` | 桌面控制进程设为 `1`，跳过工作台和可选模块注册 |
 | `PI_DESKTOP_BRIDGE_PATH` | 显式指定桥接扩展入口文件 `index.ts` 路径 |
 | `PI_CODING_AGENT_DIR` | Pi 配置目录（测试隔离必设） |
 | `PI_CODING_AGENT_SESSION_DIR` | 覆盖默认会话目录扫描路径 |

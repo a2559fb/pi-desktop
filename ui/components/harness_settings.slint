@@ -1,0 +1,174 @@
+import { Theme, Interaction } from "../theme.slint";
+import { SettingToggleItem, WorkbenchRow } from "../types.slint";
+import { SectionCard, ToggleSwitch, FlatSelect, FlatInput, FlatTextArea, ActionButton } from "common.slint";
+
+export struct HarnessSettings {
+    switches: [SettingToggleItem], roles: [WorkbenchRow], rules: [WorkbenchRow],
+    mode: string, limit: string, policy: string, compaction: string,
+    custom: bool, prompt: string, skills: string, templates: string, disabled: string,
+    invalid: bool, quota: bool, history: bool, terminal: bool, tabs: [WorkbenchRow],
+    files-enabled: bool, git-enabled: bool, side-enabled: bool, memory-enabled: bool,
+    recall-enabled: bool, history-enabled: bool, ask-enabled: bool, todo-enabled: bool,
+    permissions-enabled: bool, customize-enabled: bool, title-enabled: bool,
+}
+
+export component RoleModelButton inherits Rectangle {
+    in property <WorkbenchRow> role;
+    callback pick(string, length, length, length);
+    in property <length> parent-width: 600px;
+    width: Math.min(380px, root.parent-width * 0.60);
+    height: 38px; border-radius: 8px; border-width: 1px; border-color: Theme.border-subtle; background: ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
+    ta := TouchArea { mouse-cursor: pointer; changed pressed => { Interaction.pointer-down = self.pressed; } clicked => { root.pick(root.role.action, root.absolute-position.x, root.absolute-position.y + root.height, root.absolute-position.y); } }
+    HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 6px; Text { text: root.role.value; min-width: 0px; overflow: elide; horizontal-stretch: 1; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; } Text { text: root.role.detail; color: Theme.text-secondary; font-size: Theme.text-sm; vertical-alignment: center; } Image { width: 14px; source: @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; } }
+}
+
+export component CapabilityToggle inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled;
+    callback toggled(bool);
+    height: 38px; spacing: 12px;
+    VerticalLayout { alignment: center; spacing: 1px; Text { text: root.label; color: Theme.text-primary; font-size: Theme.text-sm; } if root.description != "" : Text { text: root.description; color: Theme.text-muted; font-size: 11px; overflow: elide; } }
+    Rectangle { horizontal-stretch: 1; }
+    VerticalLayout { alignment: center; ToggleSwitch { checked: root.enabled; toggled(v) => { root.toggled(v); } } }
+}
+
+export component HarnessWorkspaceCards inherits VerticalLayout {
+    in property <HarnessSettings> data;
+    callback save(string, string);
+    spacing: 16px;
+    SectionCard {
+        title: @tr("Workspace tools"); subtitle: @tr("Optional panels share the current trusted workspace. Project folders use the same file-tree layout.");
+        CapabilityToggle { label: @tr("File manager"); description: @tr("Single click selects; double click opens with the system default"); enabled: root.data.files-enabled; toggled(v) => { root.save("workspace.files", v ? "true" : "false"); } }
+        CapabilityToggle { label: "Git"; description: @tr("Changes, staging, discard and commits across project repositories"); enabled: root.data.git-enabled; toggled(v) => { root.save("workspace.git", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Interactive terminals"); description: @tr("Persistent per-conversation PTYs with multiple instances"); enabled: root.data.terminal; toggled(v) => { root.save("workspace.terminal", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("File checkpoints"); description: @tr("Current-branch checkpoints in the native session tree"); enabled: root.data.history-enabled; toggled(v) => { root.save("history", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Subscription quota"); description: @tr("Provider-reported windows in Analytics, never guessed from local cost"); enabled: root.data.quota; toggled(v) => { root.save("quota", v ? "true" : "false"); } }
+    }
+}
+
+export component HarnessConversationCards inherits VerticalLayout {
+    in property <HarnessSettings> data;
+    callback save(string, string);
+    callback pick(string, length, length, length);
+    spacing: 16px;
+    SectionCard {
+        title: @tr("Conversation assistance"); subtitle: @tr("No additional model calls unless the relevant option is enabled.");
+        CapabilityToggle { label: @tr("Side question"); description: @tr("Read-only conversation context, separate from the main transcript"); enabled: root.data.side-enabled; toggled(v) => { root.save("models.side", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Branch memory"); description: @tr("Save, search, revise and forget notes on the native branch"); enabled: root.data.memory-enabled; toggled(v) => { root.save("memory.enabled", v ? "true" : "false"); } }
+        if root.data.memory-enabled : CapabilityToggle { label: @tr("Recall saved notes"); description: @tr("Inject up to three relevant saved notes temporarily, never write them back"); enabled: root.data.recall-enabled; toggled(v) => { root.save("memory.autoRecall", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Automatic conversation title"); description: @tr("Name the conversation after the first reply"); enabled: root.data.title-enabled; toggled(v) => { root.save("models.title", v ? "true" : "false"); } }
+        HorizontalLayout {
+            Text { text: @tr("Delegation mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "roles", "adaptive"]; current-value: root.data.mode; selected(v) => { root.save("models.mode", v); } }
+        }
+        if root.data.mode == "adaptive" : HorizontalLayout {
+            Text { text: @tr("Consultations per run"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 100px; text: root.data.limit; committed(v) => { if v != root.data.limit { root.save("models.maxCalls", v); } } }
+        }
+        for role in root.data.roles : HorizontalLayout {
+            height: 38px; spacing: 10px;
+            Text { text: role.label; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            RoleModelButton { role: role; parent-width: root.width; pick(a,x,y,z) => { root.pick(a,x,y,z); } }
+        }
+    }
+
+}
+
+export component HarnessToolCards inherits VerticalLayout {
+    in property <HarnessSettings> data;
+    callback save(string, string);
+    spacing: 16px;
+    SectionCard {
+        title: @tr("Agent tools and approvals"); subtitle: @tr("Pi tool boundaries, not an operating-system sandbox.");
+        CapabilityToggle { label: @tr("Clarification · ask"); description: @tr("Always allow a custom text answer in the composer-area popover"); enabled: root.data.ask-enabled; toggled(v) => { root.save("tools.ask", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Task list · todo"); description: @tr("Show a collapsible progress list at the bottom of the conversation"); enabled: root.data.todo-enabled; toggled(v) => { root.save("tools.todo", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Tool approvals"); enabled: root.data.permissions-enabled; toggled(v) => { root.save("permissions.enabled", v ? "true" : "false"); } }
+        if root.data.permissions-enabled : VerticalLayout {
+            for rule in root.data.rules : HorizontalLayout {
+            Text { text: rule.label; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
+            }
+        }
+    }
+    SectionCard {
+        title: @tr("Prompts and skills"); subtitle: @tr("Use one absolute path or skill name per line.");
+        CapabilityToggle { label: @tr("Enable customization"); enabled: root.data.customize-enabled; toggled(v) => { root.save("customize.enabled", v ? "true" : "false"); } }
+        if root.data.customize-enabled : HorizontalLayout {
+            Text { text: @tr("Automatic compaction"); color: Theme.text-primary; font-size: Theme.text-sm; horizontal-stretch: 1; vertical-alignment: center; }
+            FlatSelect { width: 180px; options: ["native", "manual", "confirm"]; current-value: root.data.compaction; selected(v) => { root.save("customize.compaction", v); } }
+        }
+        if root.data.customize-enabled : VerticalLayout {
+            for field in [
+            {id:"customize.prompt", label:@tr("Additional instructions"), value:root.data.prompt},
+            {id:"customize.skillPaths", label:@tr("Skill paths"), value:root.data.skills},
+            {id:"customize.promptPaths", label:@tr("Prompt template paths"), value:root.data.templates},
+            {id:"customize.disabledSkills", label:@tr("Excluded skill names"), value:root.data.disabled}
+        ] : VerticalLayout {
+            spacing: 6px;
+            Text { text: field.label; color: Theme.text-secondary; font-size: Theme.text-sm; }
+            FlatTextArea { height: field.id == "customize.prompt" ? 112px : 72px; text: field.value; monospace: field.id != "customize.prompt"; committed(v) => { if v != field.value { root.save(field.id, v); } } }
+            }
+        }
+    }
+}
+
+export component HarnessCards inherits VerticalLayout {
+    in property <HarnessSettings> data;
+    in property <bool> project;
+    callback save(string, string);
+    callback pick(string, length, length, length);
+    spacing: 16px;
+    if root.data.invalid : Text { text: @tr("Repair pi-harness.json before changing extension settings."); color: Theme.error; wrap: word-wrap; }
+    if !root.project && root.data.switches.length > 0 : SectionCard {
+        title: @tr("Desktop features");
+        subtitle: @tr("Applies to all projects. Busy sessions reload when idle.");
+        for item in root.data.switches : HorizontalLayout {
+            height: 38px; spacing: 12px;
+            Text { text: item.label; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; ToggleSwitch { checked: item.enabled; toggled(v) => { root.save(item.key, v ? "true" : "false"); } } }
+        }
+    }
+    if root.data.roles.length > 0 || (!root.project && !root.data.invalid) : SectionCard {
+        title: root.project ? @tr("Project role overrides") : @tr("Model delegation");
+        subtitle: root.project ? @tr("Choose a model and effort, or restore the global role.") : @tr("Roles use fixed models. Adaptive lets the main model choose for each consultation.");
+        if !root.project : HorizontalLayout {
+            Text { text: @tr("Delegation mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "roles", "adaptive"]; current-value: root.data.mode; selected(v) => { root.save("models.mode", v); } }
+        }
+        if !root.project && root.data.mode != "off" : HorizontalLayout {
+            Text { text: @tr("Consultations per run"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 100px; text: root.data.limit; committed(v) => { if v != root.data.limit { root.save("models.maxCalls", v); } } }
+        }
+        for role in root.data.roles : HorizontalLayout {
+            height: 38px; spacing: 10px;
+            Text { text: role.label; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            RoleModelButton { role: role; parent-width: root.width; pick(a,x,y,z) => { root.pick(a,x,y,z); } }
+        }
+    }
+    if !root.project && root.data.rules.length > 0 : SectionCard {
+        title: @tr("Tool approvals"); subtitle: @tr("Applies to Pi tool calls, not a shell sandbox.");
+        for rule in root.data.rules : HorizontalLayout {
+            Text { text: rule.label; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
+        }
+    }
+    if root.data.custom : SectionCard {
+        title: @tr("Prompts and skills");
+        subtitle: root.project ? @tr("Clear a field to inherit the global value.") : @tr("Use one absolute path or skill name per line.");
+        if !root.project : HorizontalLayout {
+            Text { text: @tr("Automatic compaction"); color: Theme.text-primary; font-size: Theme.text-sm; horizontal-stretch: 1; vertical-alignment: center; }
+            FlatSelect { width: 180px; options: ["native", "manual", "confirm"]; current-value: root.data.compaction; selected(v) => { root.save("customize.compaction", v); } }
+        }
+        for field in [
+            {id:"customize.prompt", label:@tr("Additional instructions"), value:root.data.prompt},
+            {id:"customize.skillPaths", label:@tr("Skill paths"), value:root.data.skills},
+            {id:"customize.promptPaths", label:@tr("Prompt template paths"), value:root.data.templates},
+            {id:"customize.disabledSkills", label:@tr("Excluded skill names"), value:root.data.disabled}
+        ] : VerticalLayout {
+            spacing: 6px;
+            Text { text: field.label; color: Theme.text-secondary; font-size: Theme.text-sm; }
+            FlatTextArea { height: field.id == "customize.prompt" ? 112px : 72px; text: field.value; monospace: field.id != "customize.prompt"; committed(v) => { if v != field.value { root.save(field.id, v); } } }
+        }
+    }
+}

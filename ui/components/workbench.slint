@@ -1,0 +1,270 @@
+import { ChatTurnItem, WorkbenchRow } from "../types.slint";
+import { Theme, Interaction, TooltipHub } from "../theme.slint";
+import { IconButton, ActionButton, FlatInput, FlatTextArea, ScrollView } from "common.slint";
+import { Terminal, TerminalRun } from "terminal.slint";
+import { MessageList } from "message_list.slint";
+import { Composer } from "composer.slint";
+
+export component Workbench inherits Rectangle {
+    in property <[WorkbenchRow]> tabs;
+    in property <[WorkbenchRow]> rows;
+    in property <[WorkbenchRow]> actions;
+    in property <[TerminalRun]> runs;
+    in property <[ChatTurnItem]> side-turns;
+    in property <[string]> terminals;
+    in property <string> terminal-active;
+    in property <bool> can-create;
+    in property <bool> git-diff;
+    in property <string> output;
+    in property <string> root-name;
+    in property <bool> busy;
+    in property <bool> failed;
+    in property <string> tab;
+    callback request(string, string);
+    callback terminal-event(string, string, int, int);
+    callback tree;
+    callback copy(string);
+    callback link-clicked(string);
+    callback close;
+    private property <string> question;
+    private property <string> pending;
+    private property <string> query;
+    private property <bool> editing;
+    private property <string> note-id;
+    private property <bool> capture;
+    private property <bool> saving;
+    private property <string> note;
+    private property <string> path;
+    private property <string> selected;
+    private property <string> commit;
+    private property <bool> committing;
+    private property <bool> collapse-index;
+    private property <bool> collapse-changes;
+    changed tab => { root.path = ""; root.editing = false; root.query = ""; root.committing = false; root.selected = ""; }
+    changed busy => {
+        if !self.busy && self.saving { self.saving = false; if !self.failed { self.editing = false; } }
+        if !self.busy && self.pending != "" { if self.failed && self.question == "" { self.question = self.pending; } self.pending = ""; }
+        if !self.busy && self.committing && !self.failed { self.commit = ""; self.committing = false; }
+    }
+    function open(action: string, value: string) {
+        if root.busy { return; }
+        if root.tab == "memory" && (action == "memory:search" || action == "memory") { root.editing = false; }
+        if action == "git:diff" || action == "git:index" || action == "git:back-diff" { root.path = value; }
+        if action == "git:back" || action == "git:back-diff" { root.committing = false; }
+        if action == "files:select" || action == "files:expand" { root.selected = value; }
+        if action == "memory" || action == "memory:save" || action == "memory:revise" || action == "memory:capture" { root.query = ""; }
+        root.request(action, value);
+    }
+    function send() { if !root.busy && root.question != "" { root.pending = root.question; root.question = ""; root.request("side", root.pending); } }
+    function activate-file(item: WorkbenchRow) {
+        if root.busy { return; }
+        if item.action == "files:expand" { root.open(item.action, item.value); }
+        else { root.open("files:select", item.value); }
+    }
+    background: Theme.bg-sidebar; clip: true;
+    Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: Theme.border-subtle; }
+    VerticalLayout {
+        spacing: 0px;
+        // Header band aligned with the settings page sub-header language.
+        Rectangle {
+            height: 46px; vertical-stretch: 0; background: Theme.bg-sidebar;
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 8px; spacing: 4px;
+                for item in root.tabs : IconButton {
+                    icon: item.action == "files" ? @image-url("../../assets/icons/folder.svg") : item.action == "git" ? @image-url("../../assets/icons/git-branch.svg") : item.action == "terminal" ? @image-url("../../assets/icons/terminal.svg") : item.action == "side" ? @image-url("../../assets/icons/message-square.svg") : @image-url("../../assets/icons/sparkles.svg");
+                    tooltip: item.label; active: item.action == root.tab;
+                    clicked => { if item.action != root.tab { root.request(item.action, ""); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton { icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close"); clicked => { root.close(); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.border-subtle; }
+        }
+        VerticalLayout {
+            padding: 12px; spacing: 10px; vertical-stretch: 1;
+            HorizontalLayout {
+                height: 30px; spacing: 4px;
+                if root.tab == "terminal" : HorizontalLayout {
+                    spacing: 4px; horizontal-stretch: 1;
+                    for name in root.terminals : Rectangle {
+                        property <bool> is-active: name == ("Terminal " + root.terminal-active);
+                        height: 28px; vertical-stretch: 0; border-radius: 7px;
+                        background: is-active ? Theme.bg-surface-active : Theme.bg-surface;
+                        border-width: 1px; border-color: is-active ? Theme.border-strong : Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 3px; spacing: 3px;
+                            Text { text: name; font-size: 11px; font-weight: is-active ? 600 : 400; color: is-active ? Theme.text-primary : Theme.text-muted; vertical-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton { size: 18px; icon-size: 10px; icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close terminal"); clicked => { root.terminal-event("close", name, 0, 0); } }
+                            }
+                        }
+                    }
+                    IconButton { icon: @image-url("../../assets/icons/plus.svg"); tooltip: @tr("New terminal"); clicked => { root.terminal-event("new", "", 0, 0); } }
+                }
+                if root.tab != "terminal" : HorizontalLayout {
+                    spacing: 4px; horizontal-stretch: 1;
+                    if root.tab == "git" && root.root-name != "" : IconButton { icon: @image-url("../../assets/icons/arrow-left.svg"); tooltip: @tr("Back to repositories"); clicked => { root.open("git:back", ""); } }
+                    if root.tab == "git" && root.git-diff : IconButton { icon: @image-url("../../assets/icons/arrow-left.svg"); tooltip: @tr("Back to changes"); clicked => { root.open("git:back-diff", ""); } }
+                    Text { text: root.tab == "files" ? @tr("Files") : root.tab == "git" ? "Git" : root.tab == "side" ? @tr("Side question") : @tr("Branch memory"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                    if root.tab == "memory" : IconButton { icon: @image-url("../../assets/icons/plus.svg"); tooltip: @tr("Save note"); clicked => { root.capture = false; root.note-id = ""; root.note = ""; root.editing = true; } }
+                    if root.tab == "memory" : IconButton { icon: @image-url("../../assets/icons/git-fork.svg"); tooltip: @tr("Session Tree & Fork"); clicked => { root.tree(); } }
+                    if root.tab == "files" && root.selected != "" : IconButton { icon: @image-url("../../assets/icons/external-link.svg"); tooltip: @tr("Open with system default"); clicked => { root.request("files:open", root.selected); } }
+                    if root.tab == "files" && root.can-create : IconButton { icon: @image-url("../../assets/icons/file-plus.svg"); tooltip: @tr("New file"); clicked => { root.request("files:new", root.selected); } }
+                    if root.tab == "files" && root.can-create : IconButton { icon: @image-url("../../assets/icons/folder-plus.svg"); tooltip: @tr("New folder"); clicked => { root.request("files:mkdir", root.selected); } }
+                    if root.tab == "files" || root.tab == "git" || root.tab == "memory" : VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: @image-url("../../assets/icons/refresh.svg"); tooltip: @tr("Refresh"); clicked => { root.request(root.tab, ""); } }
+                    }
+                }
+            }
+            if root.tab == "git" && !root.committing && !root.git-diff : HorizontalLayout {
+                height: 30px; spacing: 6px;
+                Text { text: root.output; color: Theme.text-secondary; font-size: Theme.text-sm; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                ActionButton { label: @tr("Commit"); primary: true; btn-height: 28px; clicked => { root.committing = true; } }
+            }
+            if root.tab == "git" && root.committing : VerticalLayout {
+                spacing: 7px;
+                FlatTextArea { height: 86px; text <=> root.commit; monospace: false; }
+                HorizontalLayout { alignment: end; spacing: 6px; ActionButton { label: @tr("Cancel"); clicked => { root.committing = false; } } ActionButton { label: @tr("Commit staged changes"); primary: true; disabled: root.commit == "" || root.busy; clicked => { root.open("git:commit", root.commit); } } }
+            }
+            if root.tab == "memory" && !root.editing : FlatInput { text <=> root.query; placeholder: @tr("Search notes and conversation"); accepted(v) => { root.open(v == "" ? "memory" : "memory:search", v); } }
+            if root.tab == "memory" && root.editing : VerticalLayout {
+                spacing: 8px;
+                FlatTextArea { height: 150px; text <=> root.note; monospace: false; }
+                HorizontalLayout { spacing: 6px; alignment: end; ActionButton { label: @tr("Cancel"); clicked => { root.editing = false; } } ActionButton { label: @tr("Save note"); primary: true; disabled: root.busy || root.note == ""; clicked => { root.saving = true; root.open(root.note-id == "" ? "memory:save" : root.capture ? "memory:capture" : "memory:revise", root.note-id == "" ? root.note : root.note-id + " " + root.note); } } }
+            }
+            if root.tab == "terminal" && !root.failed && !root.busy : Terminal { runs: root.runs; vertical-stretch: 1; min-width: 0px; send(op, data, a, b) => { root.terminal-event(op, data, a, b); } }
+            if (root.tab != "terminal" && root.tab != "side") || (root.tab == "terminal" && (root.failed || root.busy)) : scroll := ScrollView {
+                min-width: 0px; vertical-stretch: 1; content-width: self.visible-width; content-height: body.preferred-height;
+                changed content-height => { if root.tab == "side" { self.content-y = Math.min(0px, self.visible-height - self.content-height); } }
+                body := VerticalLayout {
+                    width: scroll.visible-width; alignment: start; spacing: root.tab == "git" ? 0px : 5px; padding-right: 6px;
+                    if root.tab == "git" && root.git-diff : HorizontalLayout {
+                        height: 30px; spacing: 4px;
+                        for action in root.actions : ActionButton { label: action.label; btn-height: 28px; font-size: 12px; danger: action.action == "git:discard"; clicked => { root.open(action.action, action.value); } }
+                    }
+                    if root.tab == "git" && !root.git-diff && root.actions.length > 0 : HorizontalLayout {
+                        height: 30px; spacing: 4px;
+                        for action in root.actions : ActionButton { visible: action.action != "git:commit"; label: action.label; btn-height: 28px; font-size: 11px; danger: action.action == "git:discard-all"; clicked => { root.open(action.action, action.value); } }
+                    }
+                    if (root.tab == "files" || root.tab == "git" || root.tab == "memory") && root.output != "" && !(root.tab == "git" && root.path == "") : Rectangle {
+                        visible: root.tab != "files" || root.selected != "";
+                        border-radius: Theme.radius-sm; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+                        HorizontalLayout { padding: 9px; Text { min-width: 0px; wrap: word-wrap; color: root.failed ? Theme.error : Theme.text-secondary; font-family: root.tab == "files" || root.tab == "git" ? Theme.font-mono : ""; font-size: 12px; text: root.output; horizontal-stretch: 1; } }
+                        ContextMenuArea { Menu { MenuItem { title: @tr("Copy"); activated => { root.copy(root.output); } } } }
+                    }
+                    for item in (root.tab == "memory" ? root.rows : []) : Rectangle {
+                        min-width: 0px; clip: true; border-radius: Theme.radius-sm; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle; height: card.preferred-height;
+                        card := VerticalLayout {
+                            padding: 10px; alignment: start; spacing: 6px;
+                            HorizontalLayout {
+                                height: 24px;
+                                Text { text: item.detail; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                                IconButton { size: 24px; icon: item.action == "note" ? @image-url("../../assets/icons/edit.svg") : @image-url("../../assets/icons/plus.svg"); tooltip: item.action == "note" ? @tr("Revise") : @tr("Save note"); clicked => { root.capture = item.action == "source"; root.note-id = item.value; root.note = item.label; root.editing = true; } }
+                                if item.action == "note" : IconButton { size: 24px; icon: @image-url("../../assets/icons/trash.svg"); tooltip: @tr("Forget note"); clicked => { root.open("memory:forget", item.value); } }
+                                IconButton { size: 24px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy"); clicked => { root.copy(item.label); } }
+                            }
+                            Text { text: item.label; min-width: 0px; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.text-sm; }
+                        }
+                    }
+                    for item in (root.tab == "git" || root.tab == "files" ? root.rows : []) : row := Rectangle {
+                        property <bool> collapsed: item.action == "group" ? (item.value == "index" ? root.collapse-index : root.collapse-changes) : (item.action == "git:index" && root.collapse-index) || (item.action == "git:diff" && root.collapse-changes);
+                        property <bool> line: item.action == "line";
+                        property <bool> is-selected: item.detail == "selected" || item.detail == "open selected" || item.value == root.selected;
+                        height: self.line ? diff.preferred-height : self.collapsed && item.action != "group" ? 0px : 32px;
+                        min-width: 0px; clip: true; border-radius: Theme.radius-sm;
+                        background: self.is-selected ? Theme.bg-surface-active : touch.has-hover && !self.line ? Theme.bg-surface-hover : transparent;
+                        diff := Text { visible: parent.line; width: parent.width; text: item.label == "" ? " " : item.label; wrap: word-wrap; font-family: Theme.font-mono; font-size: 12px; color: item.label.starts-with("+") ? Theme.success : item.label.starts-with("-") ? Theme.error : Theme.text-secondary; }
+                        touch := TouchArea {
+                            enabled: !root.busy && !parent.line; mouse-cursor: pointer;
+                            changed pressed => { Interaction.pointer-down = self.pressed; }
+                            changed has-hover => { if self.has-hover { TooltipHub.enter(item.label, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } else { TooltipHub.leave(item.label); } }
+                            clicked => { TooltipHub.hide(); if item.action == "group" { if item.value == "index" { root.collapse-index = !root.collapse-index; } else { root.collapse-changes = !root.collapse-changes; } } else if root.tab == "files" { root.activate-file(item); } else { root.open(item.action, item.value); } }
+                            double-clicked => { if root.tab == "files" && item.action != "files:expand" { root.request("files:open", item.value); } }
+                        }
+                        HorizontalLayout {
+                            visible: !parent.line; padding-left: 6px + item.depth * 12px; padding-right: 6px; spacing: 6px;
+                            if item.action == "files:expand" || item.action == "group" : Image { width: 12px; source: (item.action == "group" ? !row.collapsed : item.detail == "open" || item.detail == "open selected") ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; }
+                            if root.tab == "files" : Image { width: 14px; source: item.action == "files:expand" ? @image-url("../../assets/icons/folder.svg") : @image-url("../../assets/icons/file.svg"); colorize: Theme.text-secondary; }
+                            Text { text: item.label; min-width: 0px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: item.action == "group" ? 600 : 400; }
+                            if item.action == "git:index" || item.action == "git:diff" : IconButton { size: 24px; icon-size: 13px; icon: item.action == "git:index" ? @image-url("../../assets/icons/minimize-2.svg") : @image-url("../../assets/icons/plus.svg"); tooltip: item.action == "git:index" ? @tr("Unstage") : @tr("Stage"); clicked => { root.open(item.action == "git:index" ? "git:unstage" : "git:stage", item.value); } }
+                            if item.action == "git:diff" : IconButton { size: 24px; icon-size: 13px; icon: @image-url("../../assets/icons/undo.svg"); tooltip: @tr("Discard changes"); clicked => { root.open("git:discard", item.value); } }
+                            if root.tab == "git" : Text { text: item.detail; vertical-alignment: center; color: item.detail == "D" ? Theme.error : item.detail == "?" || item.detail == "A" ? Theme.success : Theme.text-muted; font-size: 12px; }
+                        }
+                        if root.tab == "files" : ContextMenuArea {
+                            Menu {
+                                MenuItem { title: @tr("Open with system default"); activated => { root.request("files:open", item.value); } }
+                                MenuItem { title: @tr("New file"); enabled: item.action == "files:expand"; activated => { root.request("files:new", item.value); } }
+                                MenuItem { title: @tr("New folder"); enabled: item.action == "files:expand"; activated => { root.request("files:mkdir", item.value); } }
+                                MenuSeparator {}
+                                MenuItem { title: @tr("Rename"); activated => { root.request("files:rename", item.value); } }
+                                MenuItem { title: @tr("Copy"); activated => { root.request("files:copy", item.value); } }
+                                MenuItem { title: @tr("Cut"); activated => { root.request("files:cut", item.value); } }
+                                MenuItem { title: @tr("Paste"); enabled: item.action == "files:expand"; activated => { root.request("files:paste", item.value); } }
+                                MenuSeparator {}
+                                MenuItem { title: @tr("Delete"); activated => { root.request("files:delete", item.value); } }
+                            }
+                        }
+                    }
+                    if root.busy && root.tab != "side" && root.rows.length == 0 : Text { text: @tr("Loading…"); color: Theme.text-muted; font-size: Theme.text-sm; }
+                }
+            }
+            if root.tab == "side" : VerticalLayout {
+                vertical-stretch: 1; min-width: 0px; spacing: 0px;
+                if root.failed && root.output != "" : Rectangle {
+                    border-radius: Theme.radius-sm; background: Theme.error-soft; border-width: 1px; border-color: Theme.error;
+                    HorizontalLayout { padding: 8px; Text { text: root.output; color: Theme.error; font-size: 12px; wrap: word-wrap; min-width: 0px; } }
+                }
+                MessageList {
+                    vertical-stretch: 1; min-width: 0px; side-mode: true;
+                    turns: root.side-turns;
+                    project-name: @tr("Ask about the visible conversation…");
+                    has-session: true;
+                    loading: false;
+                    copy-text(t) => { root.copy(t); }
+                    link-clicked(u) => { root.link-clicked(u); }
+                    edit-question(t) => { root.question = t; }
+                    toggle-thinking(id) => {}
+                    toggle-work-segment(id, open) => {}
+                    toggle-step-tools(id, open) => {}
+                    toggle-tool(mid, tid) => {}
+                    open-tree-modal => {}
+                    quick-prompt(p) => {}
+                    load-older-turns => {}
+                    chat-ready(seq) => {}
+                }
+                if root.busy : HorizontalLayout { padding-left: 8px; padding-bottom: 4px; Text { text: @tr("Answering from the visible conversation…"); color: Theme.text-muted; font-size: Theme.text-sm; } }
+                Composer {
+                    minimal: true;
+                    placeholder: @tr("Ask about the visible conversation…");
+                    text: root.question;
+                    has-session: true;
+                    show-context: false;
+                    is-streaming: root.busy;
+                    model-label: "";
+                    thinking-display: ""; model-supports-reasoning: false;
+                    model-popover-open: false; context-popover-open: false;
+                    can-switch-project: false; project-popover-open: false;
+                    context-percent: 0.0; context-tone: "muted";
+                    status-popover-open: false;
+                    text-changed(t) => { root.question = t; }
+                    send-prompt(p) => { root.send(); }
+                    abort-run => {}
+                    clear-queue => {}
+                    toggle-model-popover => {}
+                    toggle-context-popover => {}
+                    toggle-status-popover => {}
+                    toggle-project-popover => {}
+                    attach-image => {}
+                    remove-attachment(id) => {}
+                    dismiss-command-output => {}
+                    copy-command-output(t) => {}
+                    continue-list(text, pos) => { return { text: text, cursor: -1 }; }
+                    editor-resized(growth) => {}
+                    open-tools-settings => {}
+                }
+            }
+        }
+    }
+}

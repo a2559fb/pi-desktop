@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusBarConfig {
@@ -31,8 +30,11 @@ pub struct StatusBarConfig {
     pub show_tools: bool,
     #[serde(default, rename = "showWorkers")]
     pub show_workers: bool,
-    #[serde(default = "default_true", rename = "showExtensionStatuses")]
-    pub show_extension_statuses: bool,
+    /// Unified visibility for native status items and extension broadcasts.
+    /// Values are "bar", "expanded" or "hidden". Keys use native names or
+    /// "broadcast:<key>". Legacy boolean fields remain as fallbacks.
+    #[serde(default, rename = "itemModes")]
+    pub item_modes: HashMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -67,12 +69,44 @@ impl Default for StatusBarConfig {
             show_cost_today: true,
             show_tools: true,
             show_workers: false,
-            show_extension_statuses: true,
+            item_modes: HashMap::new(),
         }
     }
 }
 
 impl StatusBarConfig {
+    pub fn mode(&self, key: &str, fallback: bool) -> &str {
+        match self.item_modes.get(key).map(String::as_str) {
+            Some(m @ ("bar" | "expanded" | "hidden")) => m,
+            _ => {
+                if fallback {
+                    "bar"
+                } else {
+                    "hidden"
+                }
+            }
+        }
+    }
+    pub fn set_mode(&mut self, key: &str, mode: &str) {
+        if !matches!(mode, "bar" | "expanded" | "hidden") {
+            return;
+        }
+        self.item_modes.insert(key.to_string(), mode.to_string());
+        let bar = mode == "bar";
+        match key {
+            "project" => self.show_project = bar,
+            "branch" => self.show_branch = bar,
+            "tools" => self.show_tools = bar,
+            "workers" => self.show_workers = bar,
+            "tps" => self.show_tps = bar,
+            "cacheHit" => self.show_cache_hit = bar,
+            "context" => self.show_context = bar,
+            "tokens" => self.show_tokens = bar,
+            "cost" => self.show_cost = bar,
+            "costToday" => self.show_cost_today = bar,
+            _ => {}
+        }
+    }
     pub fn from_json_value(v: &Value) -> Self {
         if v.is_null() || v.as_object().is_some_and(|o| o.is_empty()) {
             return Self::default();
@@ -93,6 +127,8 @@ pub struct StatusChip {
 pub struct StatusBarRendered {
     pub left: Vec<StatusChip>,
     pub right: Vec<StatusChip>,
+    /// Every observable native item regardless of its bar visibility.
+    pub all: Vec<StatusChip>,
     pub context_percent: f32,
     pub has_context: bool,
     pub context_tone: String,
@@ -121,12 +157,10 @@ pub struct StatusBarInput<'a> {
     pub active_tools_count: usize,
     pub cost_today: Option<f64>,
     pub sessions_active: usize,
-    pub statuses: &'a HashMap<String, String>,
 }
 
 impl<'a> Default for StatusBarInput<'a> {
     fn default() -> Self {
-        static EMPTY: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
         Self {
             cwd: "",
             git_branch: None,
@@ -149,7 +183,6 @@ impl<'a> Default for StatusBarInput<'a> {
             active_tools_count: 0,
             cost_today: None,
             sessions_active: 0,
-            statuses: EMPTY.get_or_init(HashMap::new),
         }
     }
 }
@@ -201,11 +234,6 @@ pub const STATUS_BAR_MODULES: &[(&str, &str, &str)] = &[
         "Warm sessions",
         "Number of live background RPC workers",
     ),
-    (
-        "showExtensionStatuses",
-        "Extension statuses",
-        "Generic status text published by Pi extensions",
-    ),
 ];
 
 pub fn format_compact_tokens(n: u64) -> String {
@@ -235,26 +263,6 @@ fn folder_name(path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(path)
         .to_string()
-}
-
-/// Extract a normalized 0.0..=1.0 percentage value from generic status text like "64% left" or "84%/5h".
-pub fn extract_percent_from_text(text: &str) -> Option<f32> {
-    let bytes = text.as_bytes();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'%' && idx > 0 {
-            let mut start = idx;
-            while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
-                start -= 1;
-            }
-            if start < idx
-                && let Ok(val) = text[start..idx].parse::<f32>()
-                && (0.0..=100.0).contains(&val)
-            {
-                return Some((val / 100.0).clamp(0.0, 1.0));
-            }
-        }
-    }
-    None
 }
 
 /// Strip ANSI CSI/OSC escape sequences and infer a semantic tone from SGR codes.
@@ -368,26 +376,42 @@ fn tone_from_rgb(r: u32, g: u32, b: u32) -> &'static str {
 pub fn render_status_bar(cfg: &StatusBarConfig, input: &StatusBarInput<'_>) -> StatusBarRendered {
     let mut left: Vec<StatusChip> = Vec::new();
     let mut right: Vec<StatusChip> = Vec::new();
+    let mut all: Vec<StatusChip> = Vec::new();
+    let mut emit = |key: &str, text: String, tone: &str, fallback: bool, is_left: bool| {
+        let chip = StatusChip {
+            key: key.to_string(),
+            text,
+            tone: tone.to_string(),
+        };
+        all.push(chip.clone());
+        if cfg.mode(key, fallback) == "bar" {
+            if is_left {
+                left.push(chip);
+            } else {
+                right.push(chip);
+            }
+        }
+    };
 
-    if cfg.show_project && !input.cwd.is_empty() {
-        left.push(StatusChip {
-            key: "project".to_string(),
-            text: folder_name(input.cwd),
-            tone: "default".to_string(),
-        });
+    if !input.cwd.is_empty() {
+        emit(
+            "project",
+            folder_name(input.cwd),
+            "default",
+            cfg.show_project,
+            true,
+        );
     }
-
-    if cfg.show_branch
-        && let Some(branch) = input.git_branch.filter(|b| !b.is_empty())
-    {
-        left.push(StatusChip {
-            key: "branch".to_string(),
-            text: branch.to_string(),
-            tone: "accent".to_string(),
-        });
+    if let Some(branch) = input.git_branch.filter(|b| !b.is_empty()) {
+        emit(
+            "branch",
+            branch.to_string(),
+            "accent",
+            cfg.show_branch,
+            true,
+        );
     }
-
-    if cfg.show_tools && input.active_tools_count > 0 {
+    if input.active_tools_count > 0 {
         let txt = if input.total_tool_calls > 0 {
             format!(
                 "{} tools ({} calls)",
@@ -396,26 +420,17 @@ pub fn render_status_bar(cfg: &StatusBarConfig, input: &StatusBarInput<'_>) -> S
         } else {
             format!("{} tools", input.active_tools_count)
         };
-        left.push(StatusChip {
-            key: "tools".to_string(),
-            text: txt,
-            tone: "muted".to_string(),
-        });
+        emit("tools", txt, "muted", cfg.show_tools, true);
+    }
+    if input.sessions_active > 0 {
+        let txt = if input.sessions_active == 1 {
+            "1 live".to_string()
+        } else {
+            format!("{} live", input.sessions_active)
+        };
+        emit("workers", txt, "success", cfg.show_workers, true);
     }
 
-    if cfg.show_workers && input.sessions_active > 0 {
-        left.push(StatusChip {
-            key: "workers".to_string(),
-            text: if input.sessions_active == 1 {
-                "1 live".to_string()
-            } else {
-                format!("{} live", input.sessions_active)
-            },
-            tone: "success".to_string(),
-        });
-    }
-
-    // Right side: bridge-computed telemetry + optional generic extension statuses
     let has_context = input.context_window > 0;
     let context_percent = input
         .context_percent
@@ -431,30 +446,27 @@ pub fn render_status_bar(cfg: &StatusBarConfig, input: &StatusBarInput<'_>) -> S
         }
     } else {
         "muted"
-    }
-    .to_string();
+    };
 
-    if cfg.show_tps
-        && let Some(tps) = input.tps.filter(|v| *v > 0.0)
-    {
-        right.push(StatusChip {
-            key: "tps".to_string(),
-            text: format!("{tps:.1} tok/s"),
-            tone: "muted".to_string(),
-        });
+    if let Some(tps) = input.tps.filter(|v| *v > 0.0) {
+        emit(
+            "tps",
+            format!("{tps:.1} tok/s"),
+            "muted",
+            cfg.show_tps,
+            false,
+        );
     }
-
-    if cfg.show_cache_hit
-        && let Some(ch) = input.cache_hit_percent
-    {
-        right.push(StatusChip {
-            key: "cacheHit".to_string(),
-            text: format!("CH {ch:.0}%"),
-            tone: if ch >= 70.0 { "success" } else { "muted" }.to_string(),
-        });
+    if let Some(ch) = input.cache_hit_percent {
+        emit(
+            "cacheHit",
+            format!("CH {ch:.0}%"),
+            if ch >= 70.0 { "success" } else { "muted" },
+            cfg.show_cache_hit,
+            false,
+        );
     }
-
-    if cfg.show_context && has_context {
+    if has_context {
         let win = format_compact_tokens(input.context_window);
         let text = match cfg.context_style.as_str() {
             "tokens" => match input.context_tokens {
@@ -473,66 +485,46 @@ pub fn render_status_bar(cfg: &StatusBarConfig, input: &StatusBarInput<'_>) -> S
                 None => format!("? / {win}"),
             },
         };
-        right.push(StatusChip {
-            key: "context".to_string(),
-            text,
-            tone: context_tone.clone(),
-        });
+        emit("context", text, &context_tone, cfg.show_context, false);
     }
-
-    if cfg.show_tokens && (input.input_tokens > 0 || input.output_tokens > 0) {
-        right.push(StatusChip {
-            key: "tokens".to_string(),
-            text: format!(
+    if input.input_tokens > 0 || input.output_tokens > 0 {
+        emit(
+            "tokens",
+            format!(
                 "↑{} ↓{}",
                 format_compact_tokens(input.input_tokens),
                 format_compact_tokens(input.output_tokens)
             ),
-            tone: "muted".to_string(),
-        });
+            "muted",
+            cfg.show_tokens,
+            false,
+        );
     }
-
-    if cfg.show_cost && input.session_cost > 0.0 {
-        right.push(StatusChip {
-            key: "cost".to_string(),
-            text: format!("${:.3}", input.session_cost),
-            tone: "muted".to_string(),
-        });
+    if input.session_cost > 0.0 {
+        emit(
+            "cost",
+            format!("${:.3}", input.session_cost),
+            "muted",
+            cfg.show_cost,
+            false,
+        );
     }
-
-    if cfg.show_cost_today
-        && let Some(today) = input.cost_today.filter(|c| *c > 0.0)
-    {
-        right.push(StatusChip {
-            key: "costToday".to_string(),
-            text: format!("Today ${today:.2}"),
-            tone: "default".to_string(),
-        });
-    }
-
-    // Generic, extension-agnostic forwarding for any third-party setStatus() entry
-    if cfg.show_extension_statuses && !input.statuses.is_empty() {
-        let mut keys: Vec<&String> = input.statuses.keys().collect();
-        keys.sort();
-        for k in keys {
-            if let Some(raw) = input.statuses.get(k) {
-                let (clean, tone) = parse_ansi_text(raw);
-                if !clean.is_empty() {
-                    right.push(StatusChip {
-                        key: format!("ext:{k}"),
-                        text: clean,
-                        tone,
-                    });
-                }
-            }
-        }
+    if let Some(today) = input.cost_today.filter(|c| *c > 0.0) {
+        emit(
+            "costToday",
+            format!("Today ${today:.2}"),
+            "default",
+            cfg.show_cost_today,
+            false,
+        );
     }
 
     StatusBarRendered {
         left,
         right,
+        all,
         context_percent,
         has_context,
-        context_tone,
+        context_tone: context_tone.to_string(),
     }
 }

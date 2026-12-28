@@ -31,6 +31,7 @@
 - [AGENTS.md](../AGENTS.md) 保留项目基础描述、模块分工、运行时架构、跨模块硬规范与验证清单，作为唯一总入口。
 - `docs/*.md` 按稳定主题分类记录需要展开的技术细则与设计约定：
   - [architecture.md](architecture.md)：进程拓扑、桥接协议、配置作用域、动态模型同步、独立对话与环境变量。
+  - [workbench.md](workbench.md)：工作台需求、可选 Pi 扩展、分支一致性、权限与模型调用边界。
   - [frontend.md](frontend.md)：渲染后端、字体补丁协作、窗口路由、对话排版、渐进加载与浮层规范。
   - [errors.md](errors.md)：错误分层与传播、非阻塞提示、异步失效保护、日志与安全边界。
   - `documentation.md`：本文件，仓库文档分类与维护规范。

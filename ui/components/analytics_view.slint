@@ -62,7 +62,8 @@ export component AnalyticsView inherits Rectangle {
     in property <[BreakdownRowItem]> by-model;
     in property <[BreakdownRowItem]> by-project;
     in property <[BreakdownRowItem]> top-tools;
-    in property <[StatusKvItem]> live-statuses;
+    in property <[StatusKvItem]> quotas;
+    in property <bool> quota-enabled;
 
     callback range-changed(string);
     callback refresh;
@@ -265,11 +266,10 @@ export component AnalyticsView inherits Rectangle {
                 }
             }
 
-            // Live Extension Statuses
-            if live-statuses.length > 0 : SectionCard {
-                title: @tr("Extension Statuses");
-                subtitle: @tr("Active status lines published by installed Pi extensions");
-                for kv in live-statuses : HorizontalLayout {
+            if root.quota-enabled && root.quotas.length > 0 : SectionCard {
+                title: @tr("Subscription quota");
+                subtitle: root.quotas.length == 0 ? @tr("No quota reported by the current provider") : @tr("Remaining by window · independent of the selected date range");
+                for kv in root.quotas : HorizontalLayout {
                     height: 28px;
                     alignment: space-between;
                     Text {
@@ -278,6 +278,13 @@ export component AnalyticsView inherits Rectangle {
                         font-size: 13px;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 6px; width: 160px; border-radius: 3px; background: Theme.ring-track-idle;
+                            Rectangle { x: 0px; width: parent.width * kv.percent; border-radius: 3px; background: kv.tone == "error" ? Theme.error : kv.tone == "warning" ? Theme.warning : Theme.success; }
+                        }
                     }
                     VerticalLayout {
                         alignment: center;

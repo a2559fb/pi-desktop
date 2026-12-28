@@ -126,6 +126,7 @@ export component Sidebar inherits Rectangle {
     callback new-chat-global;
     callback new-chat-in-project(string);
     in property <bool> show-archived;
+    private property <bool> conversations-collapsed: false;
     callback project-action(string, string);
     callback select-session(string);
     callback rename-session(string, string);
@@ -250,6 +251,8 @@ export component Sidebar inherits Rectangle {
                         height: 26px;
                         padding-left: 7px;
                         padding-right: 2px;
+                        spacing: 4px;
+                        IconButton { size: 22px; icon-size: 12px; icon: root.conversations-collapsed ? @image-url("../../assets/icons/chevron-right.svg") : @image-url("../../assets/icons/chevron-down.svg"); tooltip: root.conversations-collapsed ? @tr("Expand conversations") : @tr("Collapse conversations"); clicked => { root.conversations-collapsed = !root.conversations-collapsed; } }
                         Text {
                             text: @tr("Conversations");
                             font-size: 12.5px;
@@ -259,11 +262,14 @@ export component Sidebar inherits Rectangle {
                         }
                     }
 
-                    for sess in standalone-conversations : SessionRow {
-                        sess: sess;
-                        select-session(k) => { root.select-session(k); }
-                        rename-session(k, t) => { root.rename-session(k, t); }
-                        delete-session(p) => { root.delete-session(p); }
+                    if !root.conversations-collapsed : VerticalLayout {
+                        spacing: 1px;
+                        for sess in standalone-conversations : SessionRow {
+                            sess: sess;
+                            select-session(k) => { root.select-session(k); }
+                            rename-session(k, t) => { root.rename-session(k, t); }
+                            delete-session(p) => { root.delete-session(p); }
+                        }
                     }
                 }
 

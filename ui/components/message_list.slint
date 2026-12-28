@@ -248,7 +248,7 @@ component ToolCallRow inherits Rectangle {
     }
 }
 
-component MarkdownBlockView inherits VerticalLayout {
+export component MarkdownBlockView inherits VerticalLayout {
     in property <MarkdownBlockItem> blk;
     in property <bool> compact: false;
     callback copy-code(string);
@@ -476,9 +476,13 @@ component MarkdownBlockView inherits VerticalLayout {
     }
 }
 
-component WorkSegmentView inherits VerticalLayout {
+export component WorkSegmentView inherits VerticalLayout {
     in property <TurnSegmentItem> seg;
     in property <[LiveActivityItem]> live-items;
+    in property <bool> side-mode: false;
+    private property <bool> local-expanded: false;
+    private property <bool> local-thinking: false;
+    property <bool> expanded: root.side-mode ? root.local-expanded : seg.work-expanded;
     callback toggle-work-segment(string, bool);
     callback toggle-thinking(string);
     callback toggle-step-tools(string, bool);
@@ -500,7 +504,7 @@ component WorkSegmentView inherits VerticalLayout {
         work-ta := TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
             mouse-cursor: pointer;
-            clicked => { root.toggle-work-segment(seg.id, !seg.work-expanded); }
+            clicked => { if root.side-mode { root.local-expanded = !root.local-expanded; } else { root.toggle-work-segment(seg.id, !root.expanded); } }
         }
 
         HorizontalLayout {
@@ -527,7 +531,7 @@ component WorkSegmentView inherits VerticalLayout {
                 Image {
                     width: 12px;
                     height: 12px;
-                    source: seg.work-expanded
+                    source: root.expanded
                         ? @image-url("../../assets/icons/chevron-down.svg")
                         : @image-url("../../assets/icons/chevron-right.svg");
                     colorize: Theme.text-muted;
@@ -538,7 +542,7 @@ component WorkSegmentView inherits VerticalLayout {
     }
 
     // Collapsed live process block: transparent bounded viewport showing latest activities
-    if seg.work-is-live && !seg.work-expanded && root.live-items.length > 0 : Rectangle {
+    if seg.work-is-live && !root.expanded && root.live-items.length > 0 : Rectangle {
         height: 96px;
         vertical-stretch: 0;
         background: transparent;
@@ -616,7 +620,7 @@ component WorkSegmentView inherits VerticalLayout {
     }
 
     // Indent 1 (16px relative to main body): independent thinking row + per-tool rows
-    if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
+    if root.expanded && seg.work-entries.length > 0 : VerticalLayout {
         padding-left: 16px;
         spacing: 5px;
         vertical-stretch: 0;
@@ -643,7 +647,7 @@ component WorkSegmentView inherits VerticalLayout {
                         changed pressed => { Interaction.pointer-down = self.pressed; }
                         enabled: entry.thinking-can-expand;
                         mouse-cursor: entry.thinking-can-expand ? pointer : default;
-                        clicked => { root.toggle-thinking(entry.id); }
+                        clicked => { if root.side-mode { root.local-thinking = !root.local-thinking; } else { root.toggle-thinking(entry.id); } }
                     }
 
                     HorizontalLayout {
@@ -673,7 +677,7 @@ component WorkSegmentView inherits VerticalLayout {
                             Image {
                                 width: 12px;
                                 height: 12px;
-                                source: entry.thinking-expanded
+                                source: (root.side-mode ? root.local-thinking : entry.thinking-expanded)
                                     ? @image-url("../../assets/icons/chevron-down.svg")
                                     : @image-url("../../assets/icons/chevron-right.svg");
                                 colorize: Theme.text-muted;
@@ -683,7 +687,7 @@ component WorkSegmentView inherits VerticalLayout {
                     }
                 }
 
-                if entry.thinking-expanded && entry.thinking-blocks.length > 0 : Rectangle {
+                if (root.side-mode ? root.local-thinking : entry.thinking-expanded) && entry.thinking-blocks.length > 0 : Rectangle {
                     min-width: 0px;
                     clip: true;
                     border-radius: Theme.radius-sm;
@@ -717,7 +721,7 @@ component WorkSegmentView inherits VerticalLayout {
 
     // Expanded live process block (synthetic streaming-text block has no detailed entries):
     // show the complete activity list without a height cap or background.
-    if seg.work-expanded && seg.work-entries.length == 0 && root.live-items.length > 0 : VerticalLayout {
+    if root.expanded && seg.work-entries.length == 0 && root.live-items.length > 0 : VerticalLayout {
         padding-left: 16px;
         padding-right: 8px;
         spacing: 3px;
@@ -786,8 +790,10 @@ export component MessageList inherits Rectangle {
     in property <bool> has-older-turns: false;
     in property <int> older-turns-count: 0;
     in property <bool> loading-older-turns: false;
+    in property <bool> side-mode: false;
 
     callback copy-text(string);
+    callback edit-question(string);
     callback link-clicked(string);
     callback toggle-thinking(string);
     callback toggle-work-segment(string, bool);
@@ -943,13 +949,20 @@ export component MessageList inherits Rectangle {
                 x: Math.max(32px, (parent.width - 840px) / 2);
                 y: 0px;
                 width: Math.min(840px, Math.max(0px, parent.width - 64px));
-                padding-top: 28px;
-                padding-bottom: 32px;
-                spacing: 30px;
+                padding-top: root.side-mode ? 12px : 28px;
+                padding-bottom: root.side-mode ? 16px : 32px;
+                spacing: root.side-mode ? 18px : 30px;
                 alignment: start;
 
             // Empty State Welcome Hero
-            if turns.length == 0 : VerticalLayout {
+            if root.side-mode && turns.length == 0 : VerticalLayout {
+                padding-top: 64px;
+                spacing: 10px;
+                alignment: center;
+                Text { text: @tr("Side question"); font-size: Theme.text-md; font-weight: 600; color: Theme.text-primary; horizontal-alignment: center; }
+                Text { text: project-name != "" ? project-name : @tr("Ask about the visible conversation…"); font-size: Theme.text-sm; color: Theme.text-muted; horizontal-alignment: center; wrap: word-wrap; }
+            }
+            if !root.side-mode && turns.length == 0 : VerticalLayout {
                 padding-top: 96px;
                 spacing: 20px;
                 alignment: center;
@@ -987,7 +1000,7 @@ export component MessageList inherits Rectangle {
             }
 
             // Progressive history load pill at top of conversation
-            if turns.length > 0 && root.has-older-turns : HorizontalLayout {
+            if turns.length > 0 && root.has-older-turns && !root.side-mode : HorizontalLayout {
                 alignment: center;
                 ActionButton {
                     label: root.loading-older-turns
@@ -1098,7 +1111,7 @@ export component MessageList inherits Rectangle {
                                 }
                             }
 
-                            ContextMenuArea {
+                            if !root.side-mode : ContextMenuArea {
                                 Menu {
                                     MenuItem {
                                         title: @tr("Copy message");
@@ -1125,6 +1138,7 @@ export component MessageList inherits Rectangle {
 
                             if seg.kind == "work" : WorkSegmentView {
                                 seg: seg;
+                                side-mode: root.side-mode;
                                 live-items: turn.live-items;
                                 toggle-work-segment(wid, open) => {
                                     root.toggle-work-segment(wid, open);
@@ -1160,7 +1174,7 @@ export component MessageList inherits Rectangle {
                                     }
                                 }
 
-                                ContextMenuArea {
+                                if !root.side-mode : ContextMenuArea {
                                     Menu {
                                         MenuItem {
                                             title: @tr("Copy response");
@@ -1211,7 +1225,7 @@ export component MessageList inherits Rectangle {
                                 clicked => { root.copy-text(turn.turn-copy-text); }
                             }
                         }
-                        VerticalLayout {
+                        if !root.side-mode : VerticalLayout {
                             alignment: center;
                             IconButton {
                                 size: 24px;
@@ -1219,6 +1233,15 @@ export component MessageList inherits Rectangle {
                                 icon: @image-url("../../assets/icons/git-fork.svg");
                                 tooltip: @tr("Fork or navigate tree");
                                 clicked => { root.open-tree-modal(); }
+                            }
+                        }
+                        if root.side-mode && turn.kind == "turn" : VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 24px; icon-size: 14px;
+                                icon: @image-url("../../assets/icons/edit.svg");
+                                tooltip: @tr("Edit and resend");
+                                clicked => { root.edit-question(turn.user-text); }
                             }
                         }
                         if turn.turn-meta != "" : Text {

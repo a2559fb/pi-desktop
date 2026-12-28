@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { sendTelemetry } from "./protocol.ts";
-import { detectGitBranch } from "./sessions.ts";
+import { detectGitBranch } from "./git.ts";
 
 export interface TelemetrySnapshot {
   cwd: string;
@@ -9,7 +9,7 @@ export interface TelemetrySnapshot {
   lastTurnDurationMs?: number;
   cacheHit?: number;
   route?: string;
-  isSubscription: boolean;
+  quotas: import("./harness/quota.ts").QuotaWindow[];
   activeTools: string[];
   allTools: Array<{ name: string; description: string }>;
   contextUsage?: {
@@ -46,32 +46,8 @@ function computeModelsSignature(ctx: ExtensionContext): string {
   }
 }
 
-const SUBSCRIPTION_PROVIDER_HINTS = [
-  "claude-code",
-  "claude-bridge",
-  "openai-codex",
-  "ustc",
-  "copilot",
-  "github-copilot",
-  "agy",
-  "antigravity",
-  "google-ai-ultra",
-  "radius",
-  "opencode-go",
-  "zai",
-  "kimi",
-  "minimax",
-  "xiaomi-token-plan",
-  "grok",
-];
-
-function inferIsSubscription(provider: string | undefined): boolean {
-  if (!provider) return false;
-  const lower = provider.toLowerCase();
-  return SUBSCRIPTION_PROVIDER_HINTS.some((h) => lower === h || lower.startsWith(`${h}-`));
-}
-
 export class TelemetryTracker {
+  quotas: TelemetrySnapshot["quotas"] = [];
   private turnStartMs = 0;
   private streamStartMs = 0;
   private streamOutputTokens = 0;
@@ -84,6 +60,17 @@ export class TelemetryTracker {
   private cachedCwd = "";
   private cachedBranch: string | undefined;
   private cachedBranchTime = 0;
+
+  mergeQuotas(rows: TelemetrySnapshot["quotas"], mode: "merge" | "http" | "remote" | "provider" = "merge"): void {
+    const fresh = new Set(rows.map(q => `${q.provider}\0${q.source}\0${q.window}`));
+    const providers = new Set(rows.map(q => q.provider));
+    const replaced = (q: TelemetrySnapshot["quotas"][number]) =>
+      mode === "provider" ? providers.has(q.provider) || rows.length === 0
+        : mode === "http" ? providers.has(q.provider) && q.source === "HTTP"
+        : mode === "remote" ? providers.has(q.provider) && (q.source === "Key" || q.source === "Account")
+        : fresh.has(`${q.provider}\0${q.source}\0${q.window}`);
+    this.quotas = this.quotas.filter(q => !replaced(q)).concat(rows);
+  }
 
   private getBranch(cwd: string): string | undefined {
     const now = Date.now();
@@ -151,6 +138,7 @@ export class TelemetryTracker {
   onMessageStart(role: string | undefined): void {
     if (role === "assistant") {
       this.streamStartMs = Date.now();
+      this.tps = undefined;
       this.streamOutputTokens = 0;
     }
   }
@@ -179,7 +167,7 @@ export class TelemetryTracker {
     const usage = msg.usage as Record<string, unknown> | undefined;
     if (usage) {
       const input = typeof usage.input === "number" ? usage.input : 0;
-      const output = typeof usage.output === "number" ? usage.output : 0;
+      const output = typeof usage.output === "number" ? usage.output : this.streamOutputTokens;
       const cacheRead = typeof usage.cacheRead === "number" ? usage.cacheRead : 0;
       const cacheWrite = typeof usage.cacheWrite === "number" ? usage.cacheWrite : 0;
       const denom = input + cacheRead + cacheWrite;
@@ -245,7 +233,7 @@ export class TelemetryTracker {
       lastTurnDurationMs: this.lastTurnDurationMs,
       cacheHit: typeof this.cacheHit === "number" && Number.isFinite(this.cacheHit) ? Number(this.cacheHit.toFixed(1)) : undefined,
       route: this.route,
-      isSubscription: inferIsSubscription(ctx.model?.provider),
+      quotas: this.quotas.filter(q => q.provider === ctx.model?.provider),
       activeTools,
       allTools,
       contextUsage: rawCtxUsage

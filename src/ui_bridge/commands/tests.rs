@@ -268,6 +268,25 @@ fn deep_session_keeps_branch_order_and_leaf() {
     assert_eq!(nodes[250].depth, 1);
 }
 
+#[test]
+fn checkpoints_can_only_be_reverted_on_the_current_branch() {
+    let entries = vec![
+        json!({"id":"root","type":"custom","customType":"harness.checkpoint"}),
+        json!({"id":"other","type":"custom","customType":"harness.checkpoint","parentId":"root"}),
+        json!({"id":"active","type":"custom","customType":"harness.checkpoint","parentId":"root"}),
+        json!({"id":"leaf","type":"custom","customType":"harness.memory","parentId":"active"}),
+    ];
+    let rows = ordered_entries(entries, "leaf");
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.checkpoint)
+            .map(|r| r.entry_id.as_str())
+            .collect::<Vec<_>>(),
+        ["root", "active"]
+    );
+}
+
 #[tokio::test]
 async fn live_commands_and_branch_identity() {
     let root = std::env::temp_dir().join(format!("pi-commands-{}", Uuid::new_v4()));

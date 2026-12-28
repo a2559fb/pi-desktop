@@ -1,6 +1,84 @@
 import { Theme, Interaction } from "../theme.slint";
-import { CommandDialogItem, EffortMapRow, ExtensionDialogState, ToastItem, TreeNodeItem } from "../types.slint";
+import { CommandDialogItem, EffortMapRow, ExtensionDialogState, TodoDisplayItem, ToastItem, TreeNodeItem } from "../types.slint";
 import { ActionButton, FlatInput, FlatSelect, FlatTextArea, IconButton, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
+
+export component AskPopover inherits Rectangle {
+    in-out property <ExtensionDialogState> dialog;
+    in-out property <string> input-text;
+    callback respond-value(string);
+    callback respond-cancel;
+    background: transparent;
+    height: body.preferred-height;
+    TouchArea { changed pressed => { Interaction.pointer-down = self.pressed; } }
+    Rectangle {
+        width: parent.width; height: parent.height; border-radius: Theme.radius-md; background: Theme.bg-surface-elevated; border-width: 1px; border-color: Theme.border-subtle;
+        drop-shadow-blur: 20px; drop-shadow-offset-y: 4px; drop-shadow-color: Theme.is-dark ? #00000055 : #00000016;
+        body := VerticalLayout {
+            padding: 14px; spacing: 10px;
+            Text { text: root.dialog.title != "" ? root.dialog.title : @tr("Question"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; wrap: word-wrap; min-width: 0px; }
+            if root.dialog.message != "" : Text { text: root.dialog.message; color: Theme.text-secondary; font-size: Theme.text-sm; wrap: word-wrap; min-width: 0px; }
+            if root.dialog.options.length > 0 : VerticalLayout {
+                spacing: 4px;
+                for opt in root.dialog.options : Rectangle {
+                    height: 34px; border-radius: 8px; background: opt-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
+                    opt-ta := TouchArea { changed pressed => { Interaction.pointer-down = self.pressed; } mouse-cursor: pointer; clicked => { root.respond-value(opt); } }
+                    HorizontalLayout { padding-left: 11px; padding-right: 11px; Text { text: opt; min-width: 0px; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; overflow: elide; } }
+                }
+            }
+            FlatTextArea { horizontal-stretch: 1; height: 68px; text <=> root.input-text; placeholder: root.dialog.placeholder != "" ? root.dialog.placeholder : @tr("Type your own answer…"); monospace: false; }
+            HorizontalLayout { alignment: end; spacing: 6px; ActionButton { label: @tr("Cancel"); clicked => { root.respond-cancel(); } } ActionButton { label: @tr("Submit answer"); primary: true; disabled: root.input-text == ""; clicked => { root.respond-value(root.input-text); } } }
+        }
+    }
+}
+
+export component TodoProgress inherits Rectangle {
+    in property <[TodoDisplayItem]> items;
+    private property <bool> collapsed: false;
+    background: transparent;
+    height: inner.preferred-height;
+    inner := VerticalLayout {
+        Rectangle {
+            border-radius: Theme.radius-md; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+            height: body.preferred-height;
+            body := VerticalLayout {
+                spacing: 0px;
+                Rectangle {
+                    height: 32px; border-radius: Theme.radius-md;
+                    background: header-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                    header-ta := TouchArea {
+                        changed pressed => { Interaction.pointer-down = self.pressed; }
+                        mouse-cursor: pointer;
+                        clicked => { root.collapsed = !root.collapsed; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 7px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image { width: 12px; height: 12px; source: root.collapsed ? @image-url("../../assets/icons/chevron-right.svg") : @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; }
+                        }
+                        Text { text: "Todo (" + root.items.length + ")"; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                }
+                if !root.collapsed : VerticalLayout {
+                    padding-left: 12px; padding-right: 12px; padding-bottom: 10px; spacing: 6px;
+                    for item in root.items : HorizontalLayout {
+                        spacing: 7px; alignment: start;
+                        VerticalLayout {
+                            alignment: start; padding-top: 2px;
+                            Rectangle {
+                                width: 13px; height: 13px; border-radius: 3px;
+                                background: item.done ? Theme.accent-solid : transparent;
+                                border-width: item.done ? 0px : 1px; border-color: Theme.border-strong;
+                                if item.done : Image { x: 2px; y: 2px; width: 9px; height: 9px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.accent-fg; image-fit: contain; }
+                            }
+                        }
+                        Text { text: item.text; color: item.done ? Theme.text-muted : Theme.text-secondary; font-size: 12.5px; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+}
 
 export component ExtensionDialogModal inherits Rectangle {
     in-out property <ExtensionDialogState> dialog;
@@ -10,7 +88,7 @@ export component ExtensionDialogModal inherits Rectangle {
     callback respond-confirm(bool);
     callback respond-cancel;
 
-    visible: dialog.visible;
+    visible: dialog.visible && !(dialog.method == "select" && dialog.title.starts-with("Question · "));
     background: Theme.bg-modal-backdrop;
 
     TouchArea {
@@ -34,24 +112,40 @@ export component ExtensionDialogModal inherits Rectangle {
             spacing: 16px;
             alignment: start;
 
-            Text {
-                text: dialog.title != "" ? dialog.title : @tr("Extension Prompt");
-                font-size: Theme.text-md;
-                font-weight: 600;
-                color: Theme.text-primary;
-                wrap: word-wrap;
+            details := ScrollView {
+                height: Math.min(dialog.method == "select" ? 150px : 230px, prompt.preferred-height);
+                content-width: self.visible-width;
+                content-height: prompt.preferred-height;
+                prompt := VerticalLayout {
+                    width: details.visible-width;
+                    alignment: start;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Text {
+                        min-width: 0px;
+                        text: dialog.title != "" ? dialog.title : @tr("Extension Prompt");
+                        font-size: Theme.text-md;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                    if dialog.message != "" : Text {
+                        min-width: 0px;
+                        text: dialog.message;
+                        font-size: Theme.text-sm;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
             }
 
-            if dialog.message != "" : Text {
-                text: dialog.message;
-                font-size: Theme.text-sm;
-                color: Theme.text-secondary;
-                wrap: word-wrap;
-            }
-
-            if dialog.method == "select" : ScrollView {
-                height: Math.min(280px, dialog.options.length * 44px);
-                VerticalLayout {
+            if dialog.method == "select" : choices := ScrollView {
+                height: Math.min(240px, dialog.options.length * 44px);
+                content-width: self.visible-width;
+                content-height: options-body.preferred-height;
+                options-body := VerticalLayout {
+                    width: choices.visible-width;
+                    alignment: start;
                     spacing: 4px;
                     for opt in dialog.options : Rectangle {
                         height: 40px;
@@ -65,7 +159,7 @@ export component ExtensionDialogModal inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
-                            Text { text: opt; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; overflow: elide; }
+                            Text { min-width: 0px; text: opt; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; overflow: elide; }
                         }
                     }
                 }
@@ -105,9 +199,13 @@ export component SessionTreeModal inherits Rectangle {
     in property <bool> fork-only;
 
     callback navigate-to(string);
+    callback revert(string);
+    in property <bool> history-enabled;
     callback fork-from(string);
     callback clone-session;
     callback close;
+    private property <bool> opened: false;
+    changed open => { if root.open { root.opened = false; } }
 
     visible: open;
     background: Theme.bg-modal-backdrop;
@@ -150,32 +248,48 @@ export component SessionTreeModal inherits Rectangle {
 
             ScrollView {
                 vertical-stretch: 1;
-                VerticalLayout {
-                    spacing: 3px;
-                    for n in root.nodes : Rectangle {
-                        height: 38px;
-                        vertical-stretch: 0;
+                content-width: self.visible-width;
+                content-height: tree-body.preferred-height;
+                changed content-height => {
+                    if root.open && !root.opened { self.content-y = Math.min(0px, self.visible-height - self.content-height); }
+                }
+                Timer {
+                    interval: 50ms; running: root.open && !root.opened;
+                    triggered => { parent.content-y = Math.min(0px, parent.visible-height - parent.content-height); root.opened = true; }
+                }
+                tree-body := VerticalLayout {
+                    width: parent.visible-width; padding-right: 8px;
+                    spacing: 4px; alignment: start;
+                    for n in root.nodes : row := Rectangle {
+                        private property <bool> details-open: false;
+                        height: content.preferred-height;
+                        vertical-stretch: 0; min-width: 0px; clip: true;
                         border-radius: Theme.radius-sm;
-                        background: n.is-leaf ? Theme.bg-surface-active : (nta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+                        background: n.is-leaf ? Theme.bg-surface-active : (nta.has-hover ? Theme.bg-surface-hover : transparent);
                         nta := TouchArea {
                             changed pressed => { Interaction.pointer-down = self.pressed; }
+                            mouse-cursor: n.kind == "process" ? pointer : default;
+                            clicked => { if n.kind == "process" { row.details-open = !row.details-open; } }
                         }
-                        HorizontalLayout {
-                            padding-left: 10px + (Math.min(n.depth, 6) * 14px);
-                            padding-right: 8px;
-                            spacing: 8px;
-                            VerticalLayout { alignment: center; TagBadge { label: n.role; tone: n.is-leaf ? "accent" : "muted"; } }
-                            Text {
-                                text: n.label;
-                                min-width: 0px;
-                                font-size: 13px;
-                                color: Theme.text-primary;
-                                overflow: elide;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
+                        content := VerticalLayout {
+                            padding-left: 8px + Math.min(n.depth, 6) * 12px; padding-right: 6px;
+                            padding-top: 6px; padding-bottom: 6px; spacing: 5px;
+                            HorizontalLayout {
+                                height: 24px; spacing: 7px;
+                                if n.kind == "process" : Image { width: 12px; source: row.details-open ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-right.svg"); colorize: Theme.text-muted; }
+                                VerticalLayout { alignment: center; TagBadge { label: n.role; tone: n.is-leaf ? "accent" : "muted"; } }
+                                Text { text: n.label; min-width: 0px; font-size: 13px; color: n.kind == "process" ? Theme.text-muted : Theme.text-primary; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                if n.checkpoint && root.history-enabled : VerticalLayout { alignment: center; ActionButton { label: @tr("Revert files"); btn-height: 26px; pad-h: 8px; font-size: 12px; clicked => { root.revert(n.entry-id); } } }
+                                if !root.fork-only : VerticalLayout { alignment: center; ActionButton { label: @tr("Jump"); btn-height: 26px; pad-h: 8px; font-size: 12px; clicked => { root.navigate-to(n.entry-id); } } }
+                                if n.role == "user" : VerticalLayout { alignment: center; ActionButton { label: @tr("Fork"); btn-height: 26px; pad-h: 8px; font-size: 12px; clicked => { root.fork-from(n.entry-id); } } }
                             }
-                            if !root.fork-only : VerticalLayout { alignment: center; ActionButton { label: @tr("Jump"); btn-height: 26px; pad-h: 8px; font-size: 12px; clicked => { root.navigate-to(n.entry-id); } } }
-                            if n.role == "user" : VerticalLayout { alignment: center; ActionButton { label: @tr("Fork"); btn-height: 26px; pad-h: 8px; font-size: 12px; clicked => { root.fork-from(n.entry-id); } } }
+                            if row.details-open && n.detail != "" : Rectangle {
+                                border-radius: Theme.radius-sm; background: Theme.bg-thinking; border-width: 1px; border-color: Theme.border-subtle;
+                                HorizontalLayout {
+                                    Rectangle { width: 2px; background: Theme.border-strong; }
+                                    HorizontalLayout { padding: 10px; Text { text: n.detail; min-width: 0px; wrap: word-wrap; font-family: Theme.font-mono; font-size: 12px; color: Theme.text-secondary; horizontal-stretch: 1; } }
+                                }
+                            }
                         }
                     }
                 }

@@ -9,6 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [architecture.md](docs/architecture.md) | 进程拓扑、桥接协议、配置作用域、动态模型同步、独立对话与环境变量 |
+| [workbench.md](docs/workbench.md) | 工作台与可选扩展、文件历史、记忆、审批与模型调用边界 |
 | [frontend.md](docs/frontend.md) | Skia 渲染后端、字体补丁、无边框窗口、对话排版、渐进加载与浮层规范 |
 | [errors.md](docs/errors.md) | 错误分层与传播、非阻塞提示、异步失效保护、日志与敏感信息安全边界 |
 | [documentation.md](docs/documentation.md) | 仓库文档分类、边界、格式约定与维护检查清单 |
@@ -27,7 +28,7 @@
 | [ui/](ui/) | Slint 页面、公共控件、浮层、弹窗、主题令牌与共享数据结构 | [app.slint](ui/app.slint)、[theme.slint](ui/theme.slint)、[types.slint](ui/types.slint)、`components/` |
 | [extensions/pi-desktop-bridge/](extensions/pi-desktop-bridge/) | 伴生 Pi 扩展包，提供 `/desktop:*` 桥接命令、配置原子读写、统计与遥测 | `src/index.ts` 及对应模块 |
 | [patches/i-slint-core/](patches/i-slint-core/) | 修复行内代码胶囊拆分与通用字体族映射的本地补丁 | 见 [patches/README.md](patches/README.md) |
-| [tests/](tests/) 与 `extensions/pi-desktop-bridge/test/` | Rust 集成测试与桥接扩展单元/真实 RPC 契约测试 | `core_tests.rs`、`bridge.test.mjs` |
+| [tests/](tests/) 与 `extensions/pi-desktop-bridge/test/` | Rust 集成测试与桥接扩展单元/真实 RPC 契约测试 | `core_tests.rs`、`bridge.test.mjs`、`harness.test.mjs` |
 
 ## 运行时与消息
 
@@ -81,7 +82,7 @@
 | 改动范围 | 验证命令 |
 | --- | --- |
 | 文档 | 检查 `README.md` 行数 ≤ 80、`CHANGELOG.md` 无 `###` 及更深标题、相对链接全部有效、无本机绝对路径、无尾随空白 |
-| 桥接扩展 | `node --test extensions/pi-desktop-bridge/test/bridge.test.mjs` |
+| 桥接扩展 | `node --test extensions/pi-desktop-bridge/test/*.test.mjs` |
 | Rust 核心与 RPC | `cargo fmt --all -- --check`、`cargo test --offline` |
 | Slint 界面与渲染 | `cargo check --offline`、`cargo test --offline`，并用 `--render-preview /tmp/pi-desktop-preview` 导出关键页面截图人工核对 |
 | Release 构建 | `cargo build --release --offline`（离线未下载 Skia 缓存包时设置 `SKIA_BINARIES_URL="file://<缓存包绝对路径>"`） |

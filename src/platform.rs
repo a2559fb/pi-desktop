@@ -84,17 +84,23 @@ pub fn copy_to_clipboard(text: &str) -> anyhow::Result<()> {
 }
 
 pub fn open_external_url(url: &str) {
-    let url = url.trim().to_string();
-    if url.is_empty() {
+    open_system_target(url);
+}
+
+pub fn open_system_target(target: &str) {
+    let target = target.trim().to_string();
+    if target.is_empty() {
         return;
     }
     tokio::spawn(async move {
         #[cfg(target_os = "linux")]
-        let _ = Command::new("xdg-open").arg(&url).spawn();
+        let _ = Command::new("xdg-open").arg(&target).spawn();
         #[cfg(target_os = "macos")]
-        let _ = Command::new("open").arg(&url).spawn();
+        let _ = Command::new("open").arg(&target).spawn();
         #[cfg(target_os = "windows")]
-        let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", &target])
+            .spawn();
     });
 }
 

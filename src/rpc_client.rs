@@ -66,6 +66,10 @@ impl RpcWorker {
             cmd.current_dir(&opts.cwd);
         }
         cmd.env("PI_DESKTOP_BRIDGE", "1");
+        cmd.env(
+            "PI_DESKTOP_CONTROL",
+            if opts.no_session { "1" } else { "0" },
+        );
         for (k, v) in opts.extra_env {
             cmd.env(k, v);
         }

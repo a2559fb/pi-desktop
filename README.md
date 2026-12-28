@@ -32,7 +32,7 @@ cargo build --release
 
 ```sh
 # 伴生桥接扩展单元测试与真实 pi RPC 集成测试
-node --test extensions/pi-desktop-bridge/test/bridge.test.mjs
+node --test extensions/pi-desktop-bridge/test/*.test.mjs
 
 # Rust 单元测试、Slint 编译与会话池集成测试
 cargo test --offline
@@ -43,6 +43,7 @@ cargo test --offline
 - [开发指南（AGENTS.md）](AGENTS.md)
 - [更新日志（CHANGELOG.md）](CHANGELOG.md)
 - [架构、桥接协议与数据约定](docs/architecture.md)
+- [工作台与可选 Pi 扩展](docs/workbench.md)
 - [界面架构、渲染后端与 Slint 约定](docs/frontend.md)
 - [错误处理、日志与安全边界](docs/errors.md)
 - [仓库文档规范](docs/documentation.md)

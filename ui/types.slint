@@ -160,6 +160,14 @@ export struct ThinkingLevelOptionItem {
     is-active: bool,
 }
 
+export struct StatusEntryItem {
+    key: string,
+    label: string,
+    value: string,
+    tone: string,
+    mode: string,
+}
+
 export struct ContextPopoverData {
     has-context: bool,
     percent-label: string,
@@ -218,6 +226,7 @@ export struct StatusKvItem {
     tone: string,
     has-percent: bool,
     percent: float,
+    hidden: bool,
 }
 
 export struct SettingToggleItem {
@@ -277,12 +286,29 @@ export struct ExtensionDialogState {
     selected-idx: int,
 }
 
+export struct WorkbenchRow {
+    depth: int,
+    label: string,
+    detail: string,
+    action: string,
+    value: string,
+}
+
 export struct TreeNodeItem {
+    checkpoint: bool,
     entry-id: string,
     label: string,
+    detail: string,
     role: string,
+    kind: string,
     depth: int,
     is-leaf: bool,
+    expanded: bool,
+}
+
+export struct TodoDisplayItem {
+    text: string,
+    done: bool,
 }
 
 export struct ToastItem {

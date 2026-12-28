@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -24,8 +27,9 @@ test("session activity separates prompts and responses across UTF-8 chunks", asy
   ]);
 });
 
-function createRpcClient(agentDir, cwd) {
-  const proc = spawn("pi", ["--mode", "rpc", "--no-session", "-e", BRIDGE_ENTRY], {
+function createRpcClient(agentDir, cwd, session, confirm, select) {
+  const sessionArgs = session ? ["--session", session] : ["--no-session"];
+  const proc = spawn("pi", ["--mode", "rpc", ...sessionArgs, "-e", BRIDGE_ENTRY], {
     cwd,
     env: {
       ...process.env,
@@ -61,6 +65,10 @@ function createRpcClient(agentDir, cwd) {
         const resolveFn = responses.get(record.id);
         responses.delete(record.id);
         resolveFn(record);
+      } else if (record.type === "extension_ui_request" && record.method === "select" && select) {
+        proc.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: record.id, value: select(record) })}\n`);
+      } else if (record.type === "extension_ui_request" && record.method === "confirm" && confirm) {
+        proc.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: record.id, confirmed: confirm(record) })}\n`);
       } else if (
         record.type === "extension_ui_request" &&
         record.method === "setStatus"
@@ -341,6 +349,135 @@ test("git HEAD parsing handles branches, tags, and detached HEAD", async () => {
   assert.equal(parseGitHeadContent("abcdef1234567890abcdef1234567890abcdef12\n"), "abcdef1");
 });
 
+test("live Pi uses the configured helper for title and side questions without adding chat messages", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-model-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, "project"), agent = join(dir, "agent");
+  mkdirSync(cwd); mkdirSync(agent);
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const content = [null, "Review advice", "First answer", "Generated title", "Side result"][requests.length - 1];
+    res.writeHead(200, { "Content-Type": "text/event-stream", "X-Codex-Primary-Used-Percent": "25", "X-Codex-Primary-Window-Minutes": "300", "X-Codex-Primary-Reset-At": "1700000000" });
+    const chunk = (delta, finish_reason) => res.write(`data: ${JSON.stringify({
+      id: "fixture", object: "chat.completion.chunk", model: request.model,
+      choices: [{ index: 0, delta, finish_reason }],
+      usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+    })}\n\n`);
+    if (requests.length === 1) {
+      const calls = [
+        ["ask", { question: "Continue?", choices: ["Yes", "No"] }],
+        ["write", { path: "created.txt", content: "file contents" }],
+        ["subagent", { action: "consult", role: "review", prompt: "Check design" }],
+      ];
+      chunk({ role: "assistant", tool_calls: calls.map(([name, args], index) => ({
+        index, id: `fixture_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) },
+      })) }, null);
+      chunk({}, "tool_calls");
+    } else {
+      chunk({ role: "assistant", content }, null);
+      chunk({}, "stop");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const models = ["main", "small"].map(id => ({id, name: id, contextWindow: 64000, maxTokens: 4096}));
+  writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { fixture: {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "fixture-only", models,
+  } } }));
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "main", enabledModels: ["fixture/main", "fixture/small"] }));
+  writeFileSync(join(agent, "pi-harness.json"), JSON.stringify({
+    quota: true, history: true, tools: { ask: true }, permissions: { enabled: true },
+    models: { mode: "roles", title: true, side: true, roles: {
+      review: "fixture/small", title: "fixture/small", side: "fixture/small",
+    } },
+  }));
+  const prompts = [];
+  const client = createRpcClient(agent, cwd, undefined, r => r.message.includes("created.txt"), r => {
+    prompts.push(r.title);
+    return r.title.includes("Continue?") ? "Yes" : "Allow once";
+  });
+  try {
+    const state = async () => (await client.callRpc({type: "get_state"})).data;
+    assert.equal((await state()).model?.provider, "fixture");
+    assert.equal((await client.callRpc({type: "prompt", message: "hello"})).success, true);
+    for (let i = 0; i < 100 && !(await state()).sessionName; i++) await delay(30);
+    assert.equal((await state()).sessionName, "Generated title");
+    const quota = (await client.callBridge("ping")).data.telemetry.quotas;
+    assert.deepEqual(quota.map(q => [q.provider, q.window, q.remaining, q.source, q.resetAt]), [["fixture", "5h", .75, "HTTP", 1700000000000]]);
+    const panel = async (action, input = "") => (await client.callBridge("workbench", {action, input})).data;
+    const side = await panel("side", "clarify");
+    assert.match(side.side[0].answer, /Side result/);
+    assert.deepEqual((await panel("side")).side, side.side);
+    assert.deepEqual((await panel("side:clear")).side, []);
+    assert.deepEqual(requests.map(r => r.model), ["main", "small", "main", "small", "small"]);
+    assert.equal(prompts.length, 3);
+    for (const pattern of [/Continue\?/, /write.*\ncreated.txt/, /subagent/]) assert.ok(prompts.some(p => pattern.test(p)));
+    assert.match(JSON.stringify(requests[2].messages), /Review advice/);
+    assert.match(JSON.stringify(requests[4].messages), /First answer/);
+    assert.doesNotMatch(JSON.stringify(requests[4].messages), /file contents|Review advice/);
+    for (const req of requests.filter(r => r.model === "small")) assert.equal(req.tools?.length ?? 0, 0);
+    const chat = (await client.callRpc({ type: "get_messages" })).data.messages;
+    assert.doesNotMatch(JSON.stringify(chat), /Side result|Generated title/);
+    const entries = (await client.callRpc({type:"get_entries"})).data.entries;
+    assert.equal(entries.reduce((n,e) => n + (e.usage?.totalTokens ?? e.message?.usage?.totalTokens ?? 0), 0), 65);
+    assert.equal(readFileSync(join(cwd, "created.txt"), "utf8"), "file contents");
+    const checkpoint = entries.find(e => e.customType === "harness.checkpoint");
+    assert.match((await panel("history:revert", checkpoint.id)).text, /Reverted/);
+    assert.throws(() => readFileSync(join(cwd, "created.txt")), { code: "ENOENT" });
+  } finally { await client.close(); }
+});
+
+test("live Pi fork synchronizes file checkpoints only after user confirmation", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-fork-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, "project");
+  const agent = join(dir, "agent");
+  const file = join(cwd, "demo.txt");
+  const session = join(cwd, "source.jsonl");
+  const key = "df799067-ef8f-48d8-93c7-c09e3ad4ffb7";
+  const image = text => ({ bytes: Buffer.from(text).toString("base64"), mode: process.platform === "win32" ? 0o666 : 0o600 });
+  mkdirSync(cwd); mkdirSync(join(agent, "pi-harness-history"), { recursive: true });
+  writeFileSync(file, "after", { mode: 0o600 });
+  writeFileSync(join(agent, "pi-harness.json"), JSON.stringify({ history: true, memory: { enabled:true } }));
+  writeFileSync(join(agent, "pi-harness-history", key), JSON.stringify({cwd, changes:[{file,before:image("before"),after:image("after")}]}));
+  const timestamp = new Date().toISOString();
+  const rows = [
+    { type:"session", version:3, id:"source", cwd },
+    { type:"message", id:"00000001", parentId:null, message:{role:"user", content:"first",timestamp:1} },
+    { type:"message", id:"00000002", parentId:"00000001", message:{role:"assistant", content:[{type:"text",text:"ok"}],stopReason:"stop",timestamp:2} },
+    { type:"message", id:"00000003", parentId:"00000002", message:{role:"user", content:"second",timestamp:3} },
+    { type:"custom", id:"00000004", parentId:"00000003", customType:"harness.checkpoint", data:{key,count:1} },
+    { type:"custom", id:"00000005", parentId:"00000004", customType:"harness.memory", data:{text:"second note"} },
+  ];
+  writeFileSync(session, rows.map(r => JSON.stringify({...r,timestamp})).join("\n") + "\n");
+  const approvals = [];
+  const client = createRpcClient(agent, cwd, session, r => { approvals.push(r.message); return r.message.includes("demo.txt"); });
+  try {
+    const notes = async () => (await client.callBridge("workbench", {action:"memory:list", input:""})).data.rows.map(r=>r.label);
+    assert.deepEqual(await notes(), ["second note"]);
+    const jump = targetId => client.callBridge("navigate-tree", {targetId});
+    const previous = await jump("00000002");
+    assert.equal(previous.ok, true, JSON.stringify(previous));
+    assert.equal(readFileSync(file, "utf8"), "before");
+    assert.deepEqual(await notes(), []);
+    assert.equal((await jump("00000005")).ok, true);
+    assert.equal(readFileSync(file, "utf8"), "after");
+    assert.deepEqual(await notes(), ["second note"]);
+    const result = await client.callRpc({type:"fork", entryId:"00000003"});
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(result.data.cancelled, false);
+    assert.deepEqual(await notes(), []);
+    assert.equal(approvals.length, 3);
+    assert.equal(readFileSync(file, "utf8"), "before");
+  } finally { await client.close(); }
+});
+
 test("live pi RPC integration with pi-desktop-bridge", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-desktop-rpc-test-"));
   const projDir = join(agentDir, "project");
@@ -398,6 +535,24 @@ test("live pi RPC integration with pi-desktop-bridge", async () => {
     assert.equal(ping.data.pong, true);
     assert.equal(ping.data.telemetry.gitBranch, "feature/demo");
 
+    const panel = (action, input = "") => client.callBridge("workbench", { action, input });
+    assert.equal((await panel("files")).ok, false);
+    assert.equal((await panel("settings")).ok, false);
+    assert.equal((await panel("toggle", "tools.ask")).ok, false);
+    const save = async patch => {
+      const res = await client.callBridge("config-set", {target:"harness", patch, cwd:projDir});
+      assert.equal(res.ok,true);
+      assert.equal((await client.callBridge("reload")).ok,true);
+    };
+    await save({tools:{ask:true}});
+    assert.ok((await client.callBridge("ping")).data.telemetry.allTools.some(t => t.name === "ask"));
+    await save({tools:{ask:false}, memory:{enabled:true},workspace:{files:true}});
+    assert.ok(!(await client.callBridge("ping")).data.telemetry.allTools.some(t => t.name === "ask"));
+    assert.equal((await panel("memory:save", "建议先验证离线分支")).ok, true);
+    assert.match((await panel("memory:search", "验证")).data.rows[0].label, /建议先验证/);
+    assert.ok((await panel("files")).data.rows.every(r => r.label !== ".git/"));
+    assert.equal((await panel("files", "../settings.json")).ok, false);
+
     const sessions = await client.callBridge("sessions");
     assert.equal(sessions.ok, true, JSON.stringify(sessions));
     assert.ok(sessions.data.sessions.length >= 1, "expected seeded session");
@@ -414,6 +569,7 @@ test("live pi RPC integration with pi-desktop-bridge", async () => {
     assert.equal(cfg.ok, true, JSON.stringify(cfg));
     assert.equal(cfg.data.globalSettings.deviceId, "keep-me-123");
     assert.equal(cfg.data.desktop.statusBar.showContext, true);
+    assert.equal(cfg.data.desktop.statusBar.showExtensionStatuses, undefined);
     assert.equal(cfg.data.desktop.statusBar.contextStyle, "percent");
     assert.equal("footerJson" in cfg.data, false);
 

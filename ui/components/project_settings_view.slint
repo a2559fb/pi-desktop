@@ -1,8 +1,13 @@
 import { Theme, Interaction } from "../theme.slint";
-import { ProjectFolderItem, SettingToggleItem, StringEntryItem } from "../types.slint";
+import { ProjectFolderItem, StringEntryItem } from "../types.slint";
 import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
+import { HarnessCards, HarnessSettings } from "harness_settings.slint";
+
 export component ProjectSettingsView inherits Rectangle {
+    in property <HarnessSettings> harness;
+    callback harness-save(string, string);
+    callback harness-pick(string, length, length, length);
     in property <string> project-name: "";
     in property <string> project-cwd: "";
     in property <string> project-root: "";
@@ -26,7 +31,6 @@ export component ProjectSettingsView inherits Rectangle {
     in-out property <string> retry-max: "3";
     in-out property <string> transport-mode: "inherit";
 
-    in property <[SettingToggleItem]> builtin-ext-toggles;
     in property <[StringEntryItem]> packages-list;
     in-out property <string> new-package-input: "";
     in property <[StringEntryItem]> extension-paths-list;
@@ -38,7 +42,6 @@ export component ProjectSettingsView inherits Rectangle {
     callback open-default-model-picker(length, length, length);
     callback save-general;
     callback save-context;
-    callback toggle-builtin-ext(string, bool);
     callback add-package(string);
     callback remove-package(string);
     callback add-ext-path(string);
@@ -226,6 +229,12 @@ export component ProjectSettingsView inherits Rectangle {
                 }
             }
 
+            if root.harness.custom || root.harness.roles.length > 0 : HarnessCards {
+                project: true; data: root.harness;
+                save(k, v) => { root.harness-save(k, v); }
+                pick(role, x, top, bottom) => { root.harness-pick(role, x, top, bottom); }
+            }
+
             // Model & Behavior Overrides
             SectionCard {
                 title: @tr("Model & Interaction Overrides");
@@ -357,23 +366,6 @@ export component ProjectSettingsView inherits Rectangle {
                 title: @tr("Project Extensions & Packages");
                 subtitle: @tr("Stored in .pi/settings.json for this project only");
 
-                for ext in root.builtin-ext-toggles : HorizontalLayout {
-                    height: 38px;
-                    alignment: space-between;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        Text { text: ext.label; font-family: Theme.font-mono; font-size: 13.5px; color: Theme.text-primary; }
-                        Text { text: ext.description; font-size: 12px; color: Theme.text-muted; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        ToggleSwitch { checked: ext.enabled; toggled(val) => { root.toggle-builtin-ext(ext.key, val); } }
-                    }
-                }
-
-                Rectangle { height: 1px; background: Theme.border-subtle; }
-
                 Text { text: @tr("Packages"); font-size: 13px; font-weight: 600; color: Theme.text-secondary; }
                 for pkg in root.packages-list : HorizontalLayout {
                     height: 32px;
@@ -434,7 +426,7 @@ export component ProjectSettingsView inherits Rectangle {
                 HorizontalLayout {
                     height: 36px;
                     spacing: 8px;
-                    FlatInput { horizontal-stretch: 1; placeholder: "./ext.ts or -builtin:mcp"; text <=> root.new-ext-path-input; }
+                    FlatInput { horizontal-stretch: 1; placeholder: "./ext.ts"; text <=> root.new-ext-path-input; }
                     ActionButton {
                         label: @tr("Add");
                         btn-height: 38px;

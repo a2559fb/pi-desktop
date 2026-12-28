@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,9 +7,7 @@ use pi_desktop::protocol::{
 };
 use pi_desktop::rpc_client::{RpcSpawnOptions, RpcWorker};
 use pi_desktop::session_pool::SessionPool;
-use pi_desktop::status_bar::{
-    StatusBarConfig, StatusBarInput, extract_percent_from_text, parse_ansi_text, render_status_bar,
-};
+use pi_desktop::status_bar::{StatusBarConfig, StatusBarInput, parse_ansi_text, render_status_bar};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -303,8 +300,6 @@ fn ansi_parser_and_status_bar_render_from_bridge_telemetry() {
         context_crit_at: 90.0,
         ..Default::default()
     };
-    let mut statuses = HashMap::new();
-    statuses.insert("custom-ext".into(), "\x1b[32mReady\x1b[0m".into());
 
     let input = StatusBarInput {
         cwd: "/tmp/demo-project",
@@ -320,10 +315,11 @@ fn ansi_parser_and_status_bar_render_from_bridge_telemetry() {
         total_tool_calls: 8,
         active_tools_count: 7,
         cost_today: Some(0.425),
-        statuses: &statuses,
         ..Default::default()
     };
 
+    let default_bar = render_status_bar(&StatusBarConfig::default(), &input);
+    assert!(!default_bar.right.iter().any(|c| c.key.starts_with("ext:")));
     let rendered = render_status_bar(&cfg, &input);
     assert!(rendered.has_context);
     assert_eq!(rendered.context_tone, "warning");
@@ -355,22 +351,31 @@ fn ansi_parser_and_status_bar_render_from_bridge_telemetry() {
         .expect("tps chip missing");
     assert_eq!(tps_chip.text, "61.5 tok/s");
 
-    let ext_chip = rendered
-        .right
-        .iter()
-        .find(|c| c.key == "ext:custom-ext")
-        .expect("generic extension status missing");
-    assert_eq!(ext_chip.text, "Ready");
-    assert_eq!(ext_chip.tone, "success");
-}
+    let legacy = StatusBarConfig::from_json_value(&json!({"showExtensionStatuses":true}));
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("showExtensionStatuses")
+            .is_none()
+    );
 
-#[test]
-fn extract_percent_parses_generic_quota_text() {
-    assert!((extract_percent_from_text("64% left").unwrap() - 0.64).abs() < 1e-4);
-    assert!((extract_percent_from_text("84%/5h · 2h").unwrap() - 0.84).abs() < 1e-4);
-    assert!((extract_percent_from_text("12.5%").unwrap() - 0.125).abs() < 1e-4);
-    assert_eq!(extract_percent_from_text("Ready"), None);
-    assert_eq!(extract_percent_from_text("200% invalid"), None);
+    let mut unified = StatusBarConfig::default();
+    unified.set_mode("tps", "expanded");
+    unified.set_mode("branch", "hidden");
+    unified.set_mode("broadcast:build", "expanded");
+    let mapped = render_status_bar(&unified, &input);
+    assert!(!mapped.right.iter().any(|c| c.key == "tps"));
+    assert!(!mapped.left.iter().any(|c| c.key == "branch"));
+    assert!(mapped.all.iter().any(|c| c.key == "tps"));
+    assert!(mapped.all.iter().any(|c| c.key == "branch"));
+    assert_eq!(unified.mode("tps", true), "expanded");
+    assert_eq!(unified.mode("branch", true), "hidden");
+    assert_eq!(unified.mode("broadcast:build", true), "expanded");
+    assert_eq!(unified.mode("broadcast:missing", true), "bar");
+    unified.set_mode("tps", "bar");
+    assert_eq!(unified.mode("tps", false), "bar");
+    unified.set_mode("tps", "hidden");
+    assert_eq!(unified.mode("tps", true), "hidden");
 }
 
 #[test]
@@ -480,6 +485,16 @@ async fn live_rpc_worker_and_session_pool_with_bridge() {
     assert_ne!(created, also_created);
     assert!(std::sync::Arc::ptr_eq(&first, &second));
     assert_eq!(pool.active_count().await, 1);
+    let panel: Value = first
+        .call_bridge(
+            "config-get",
+            Some(json!({"cwd": proj})),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("session workbench");
+    assert_eq!(panel["harness"]["config"]["history"], false);
+    assert_eq!(panel["harness"]["config"]["workspace"]["terminal"], false);
     pool.remove_worker("same").await;
     assert_eq!(pool.active_count().await, 0);
 
@@ -508,6 +523,19 @@ async fn live_rpc_worker_and_session_pool_with_bridge() {
         .expect("ping failed");
     assert_eq!(pong["pong"], true);
     assert_eq!(pong["telemetry"]["gitBranch"], "dev");
+    let commands = worker
+        .call(json!({"type":"get_commands"}))
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(
+        !commands["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "desktop:workbench" || c["name"] == "harness")
+    );
 
     // Also test standalone conversations folder detection
     let mut app_state = pi_desktop::state::AppState::default();

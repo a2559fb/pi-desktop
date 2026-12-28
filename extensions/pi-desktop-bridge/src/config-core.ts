@@ -17,7 +17,7 @@ export function writeJsonAtomic(path: string, value: Record<string, unknown>): v
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true });
   const tmpPath = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   renameSync(tmpPath, path);
 }
 
@@ -31,7 +31,7 @@ export function mergePreservingUnknown(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...existing };
   for (const [key, val] of Object.entries(patch)) {
-    if (val === undefined) continue;
+    if (key === "__proto__" || key === "constructor" || key === "prototype" || val === undefined) continue;
     if (val === null) {
       delete out[key];
       continue;

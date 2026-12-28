@@ -24,10 +24,12 @@
 - 主窗口启用 `no-frame: true` 与 `resize-border-width: 6px`，使用中性单色 Antigravity 风格 `Theme` 令牌（`system` / `light` / `dark`），并同步 `Palette.color-scheme` 以保证内置控件在深色模式下配色一致。Linux 下跟随系统模式由 Rust 侧读取 XDG Desktop Portal、GNOME `gsettings` 或 KDE 配置并轮询变化，写入 `system-dark` 属性。
 - 窗口最大化状态直接读取 Slint 窗口根元素的 `maximized` 属性并据此切换边框内缩与标题栏还原图标；最大化按钮通过 `Window::set_maximized` 切换真实窗口状态，使窗口管理器边缘吸附、快捷键等外部方式触发的最大化与还原同样同步到自绘标题栏。
 - [app.slint](../ui/app.slint) 额外导出 `AppTray`（`SystemTrayIcon`），提供显示窗口、新建对话与退出菜单项；关闭主窗口仅隐藏窗口并保持后台与托盘运行，退出经托盘菜单执行。`main.rs` 使用不因窗口隐藏而退出的 `run_event_loop_until_quit` 并在退出后等待后台会话池清理完成。
-- [titlebar.slint](../ui/components/titlebar.slint) 左侧与侧边栏无缝衔接，展示单色 Pi 图标、侧栏折叠按钮与搜索切换按钮；中部展示项目切换胶囊/面包屑与标题；右侧仅保留最小化、最大化/还原、关闭三个窗口管理按钮。
+- [titlebar.slint](../ui/components/titlebar.slint) 左侧与侧边栏无缝衔接，展示单色 Pi 图标、侧栏折叠按钮与搜索切换按钮；中部展示项目切换胶囊/面包屑与标题；右侧统一放置会话树、工作台与最小化、最大化/还原、关闭按钮。
 - `active-page` 四页路由：`0` 对话页（默认）、`1` 统计页（`AnalyticsView`）、`2` 全局设置页（`SettingsView`）、`3` 独立项目设置页（`ProjectSettingsView`，由侧栏项目项齿轮按钮进入）。
 - 标题栏面包屑仅显示首行，项目名和会话名分别限制字符数和像素宽度，截断不影响实际名称或工作目录。
 - 标题栏与输入框顶部信息条内的定高芯片与文本均通过 `VerticalLayout { alignment: center; }` 垂直居中对齐。
+
+[右侧工作台](../ui/components/workbench.slint)仅在对话页显示，宽度为 `360px`，展开/收起通过宽度与透明度动画过渡，并在 `--render-preview` 中使用减少动效直接渲染终态以便离屏核验。左边线显式定位在 `x: 0px`。顶栏图标切换已启用的页面，不在面板内编辑开关；刷新不闪空列表，切换页面或会话才重置面板，返回结果须匹配当前会话键与请求序号。文件管理使用稳定的单选/展开树、双击系统打开与右键操作；Git 使用同一面板内的仓库/差异返回导航和提交、暂存、放弃操作；终端提供常驻背景的多实例标签，支持标签内关闭、新建按钮同排及当前/其他区分，不再提供刷新。[扩展设置](../ui/components/harness_settings.slint)融入工作台、对话辅助、工具与上下文分类，复用 `ToggleSwitch`、`FlatSelect` 和模型/思考强度选择器。文件检查点属于会话树；扩展广播并入输入框上方状态栏右端；状态栏右端点击只展开查看可见状态，展开/收起按钮图标随状态切换；设置页把左侧状态栏、右侧状态项与上下文窗口分成三处独立配置，右侧状态项与广播用下拉框配置直接显示/展开显示/完全隐藏。旁路提问复用 `MessageList`/`Composer` 并适当隐藏无关工具，支持思考折叠、Markdown、编辑重发，不提供清空按钮。工作台标题栏使用独立的稳定属性驱动功能按钮，内容刷新时不重建刷新等按钮。上下文窗口弹层展示当前 provider 可确定的额度窗口（如 5 小时/每周），不展示按时间窗的费用或 Token 汇总。ask 工具使用输入框上方浮窗并始终提供自由文本输入，todo 使用对话底部输入框上方的可折叠列表，以复选框和 `Todo (N)` 标题展示，仅支持用户折叠/展开；权限审批仍为居中弹窗。会话树默认滚动到底部并按层级缩进展示，默认只列出用户消息、模型输出和用户操作，思考与工具调用合并在对应消息的折叠详情中，不独立成默认行。压缩记录只显示标记与 Token，不展示完整摘要。打开工作台时从消息列及输入框浮层的可用宽度中扣除工作台，窗口宽度不足 `1260px` 时临时收起左栏，不改写用户偏好。扩展弹窗将长正文和选项分区滚动，回复以会话键及请求 ID 定位队首，避免跨会话误确认。操作协议与模块边界见[工作台与可选扩展](workbench.md)。
 
 ## 4. 对话流排版与渐进加载
 
@@ -49,13 +51,14 @@
 ## 5. 控件、浮层与弹窗规范
 
 - **防闪烁悬停行**：[sidebar.slint](../ui/components/sidebar.slint) 中包含操作按钮的项目行与会话行统一由单个父 `TouchArea` 包裹整行及子 `IconButton`，避免鼠标移入右侧按钮时触发行悬停状态反复切换。
-- **上下文菜单**：侧栏项目行、会话行以及对话中的用户消息/助手消息块使用 Slint 内置 `ContextMenuArea` 提供右键菜单（项目新建对话、设置、置顶、归档、删除；会话打开、重命名、删除；消息复制与分叉/会话树），由平台原生菜单或内置菜单回退渲染。
+- **上下文菜单**：侧栏项目行、会话行、工作台文件树以及对话中的用户消息/助手消息块使用 Slint 内置 `ContextMenuArea` 提供右键菜单（项目新建对话、设置、置顶、归档、删除；会话打开、重命名、删除；文件打开/新建/重命名/复制/剪切/粘贴/删除；消息复制与分叉/会话树），由平台原生菜单或内置菜单回退渲染。
 - **项目文件夹管理**：侧栏项目行不再提供单独的“添加文件夹”按钮，也不再把附加文件夹展示成带独立设置/新建入口的子项目；文件夹的添加、移除与删除项目统一收敛到项目设置页的 `Project Folders` 卡片。多文件夹项目对模型呈现为聚合工作目录，新增会话使用该工作区作为 cwd。
 - **全局悬浮提示**：[theme.slint](../ui/theme.slint) 中的 `TooltipHub`（由 [app.slint](../ui/app.slint) 重新导出）配合延迟 `Timer` 驱动顶层 [TooltipOverlay](../ui/components/common.slint)。提示框本身不挂载 `TouchArea`，确保不遮挡点击、不被 `ScrollView` 裁剪。
 - **动态锚定浮层**（[popovers.slint](../ui/components/popovers.slint)）：
-  - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；底部仅保留 `Manage Models`。
+  - `ModelEffortPopover`：底部锚定，初始打开不预选/不高亮/不自动展开子面板，悬停支持推理的模型行时在右侧动态对齐展开 `Thinking effort` 面板并保留透明桥接区；Orchestrator 虚拟模型常驻模型选择器顶部，不建立独立 provider 分类，也不提供会话内规划模型临时选择；底部仅保留 `Manage Models`。
   - `SettingsModelPopover`：复用对话模型选择器的搜索、刷新、`Provider -> Model` 折叠手风琴与行对齐 `Thinking effort` 级联面板，用于全局与项目设置统一配置默认模型与思考强度；模型列表遵循 `enabledModels` 开关过滤，强度列表遵循 `thinkingLevelMap` 隐藏不可用项。
-  - `ContextUsagePopover`：锚定上下文环形进度按钮，展示窗口占用分段条、缓存命中、当前会话/今日费用与扩展状态。
+  - `ContextUsagePopover`：锚定上下文环形进度按钮，展示窗口占用分段条、缓存命中与当前 provider 的额度窗口（例如 5 小时/每周额度的剩余比例与重置时间）；provider 无额度时不显示额度行。
+  - `StatusBarPopover`：点击输入栏右端状态展开，只读显示当前可见的内置原生状态与广播状态；配置入口位于设置页输入栏分类。
   - `ProjectPickerPopover` / `WorkspaceSortPopover`：分别用于未发送草稿的项目切换与侧栏工作区排序。
 - **模态弹窗与设置自动保存**：
   - [modals.slint](../ui/components/modals.slint) 中的 `ExtensionDialogModal` 与 `TextInputModal` 使用 `height: body.preferred-height` 与 `alignment: start` 防止出现空白拉伸。
