@@ -49,7 +49,13 @@
 
 ## 模型选择与记账
 
-角色值是 `provider/id`，留空继承当前模型或全局/项目默认模型。候选项来自实时 `modelRegistry`，叠加 Pi 的 `scopedModels` 和桌面显式启用列表；调用时重新校验，失效时不静默改用另一模型。`roles` 模式不再向主模型暴露 consult 工具，而是注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，按 plan → executor → review 的阶段路由并将会话阶段保存在原生分支状态中；模型选择器顶部常驻 Orchestrator 选项（不单独建立 provider 分类），不提供会话内临时模型覆盖；plan、executor、review 全部使用设置中配置的角色模型，executor 未配置时使用全局/项目默认模型，review 未配置时回退到 plan。默认单模型，只有选择 Orchestrator 才启用固定流程。实验性 `adaptive` 模式模型选择器没有特殊选项，所有可用模型都拥有 `harness_resources`、`harness_consult` 与 `subagent`；一次运行的 consult 次数仍由 `maxCalls` 限制，失败也计次。`subagent` 在全部模式与状态独立提供，不消耗该计数，不设置默认 Token 或时间限制，角色配置只影响候选优先级；内置旁路与标题辅助请求并发最多两个，旁路超时 120 秒，标题超时 20 秒；subagent 不受该并发与时限约束。
+角色值是 `provider/id`，留空继承当前模型或全局/项目默认模型。候选项来自实时 `modelRegistry`，叠加 Pi 的 `scopedModels` 和桌面显式启用列表；调用时重新校验，失效时不静默改用另一模型。`roles` 模式不再向主模型暴露 consult 工具，而是注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，由[角色路由](../extensions/pi-desktop-bridge/src/harness/model-routing.ts)将会话阶段保存在原生分支状态中；模型选择器顶部常驻 Orchestrator 选项（不单独建立 provider 分类），不提供会话内临时模型覆盖；plan、executor、review 全部使用设置中配置的角色模型，executor 未配置时使用全局/项目默认模型，review 未配置时回退到 plan。默认单模型，只有选择 Orchestrator 才启用固定流程。
+
+空闲时预览下一次用户输入的规划模型，运行时通过遥测 `orchestration` 与逐请求系统提示同步实际角色和模型。推理强度按角色、模型、默认设置、中等依次回退，再按物理模型支持范围调整。不支持推理时不显示强度。
+
+仅调度对话启用 `harness_handoff`。规划可直接回答问题、将纯审查任务交给审查，或在写入前交给执行。规划提前成功编辑时也会切到执行。执行完成检查后提交证据与下一步，普通命令成功不触发审查。审查可退回一次修复再复查，纯审查不能退回。交接遵守工具审批，不改变文件权限；阶段提示不是沙箱。重试沿用失败请求，压缩等直接请求不改变阶段。
+
+实验性 `adaptive` 模式模型选择器没有特殊选项，所有可用模型都拥有 `harness_resources`、`harness_consult` 与 `subagent`；一次运行的 consult 次数仍由 `maxCalls` 限制，失败也计次。`subagent` 在全部模式与状态独立提供，不消耗该计数，不设置默认 Token 或时间限制，角色配置只影响候选优先级；内置旁路与标题辅助请求并发最多两个，旁路超时 120 秒，标题超时 20 秒；subagent 不受该并发与时限约束。
 
 任务清单区域位于对话底部输入框上方，使用复选框和任务文本展示，标题为 `Todo (N)`，仅支持用户折叠/展开；清除与重建由模型调用 `todo` 工具完成。
 

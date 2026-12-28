@@ -349,6 +349,53 @@ test("git HEAD parsing handles branches, tags, and detached HEAD", async () => {
   assert.equal(parseGitHeadContent("abcdef1234567890abcdef1234567890abcdef12\n"), "abcdef1");
 });
 
+test("live Orchestrator projects each physical identity into provider requests", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-role-rpc-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const agent = join(dir,"agent");
+  mkdirSync(agent);
+  const requests = [];
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const to = ["executor","review"][requests.length - 1];
+    const delta = to ? {tool_calls:[{index:0,id:"call_"+to,type:"function",function:{
+      name:"harness_handoff",arguments:JSON.stringify({to,evidence:"observed",next:"check"})
+    }}]} : {content:"done"};
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    for (const [data, finish_reason] of [[{role:"assistant",...delta},null],[{},to?"tool_calls":"stop"]]) {
+      res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model:request.model,choices:[{index:0,delta:data,finish_reason}]})+"\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const models = ["a","b","c"].map(id => ({id,name:id,reasoning:true,contextWindow:64000,maxTokens:4096}));
+  writeFileSync(join(agent,"models.json"),JSON.stringify({providers:{fixture:{
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",api:"openai-completions",apiKey:"fixture-only",models
+  }}}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({defaultProvider:"fixture",defaultModel:"b"}));
+  writeFileSync(join(agent,"pi-harness.json"),JSON.stringify({models:{mode:"roles",roles:{plan:"fixture/a",review:"fixture/c"},efforts:{plan:"high"}}}));
+  const client = createRpcClient(agent,dir);
+  try {
+    assert.equal((await client.callRpc({type:"set_model",provider:"pi-harness",modelId:"orchestrator"})).success,true);
+    const preview = (await client.callBridge("ping")).data.telemetry.orchestration;
+    assert.equal(preview.thinkingLevel,"high");
+    assert.equal(preview.model,"fixture/a");
+    await client.callRpc({type:"prompt",message:"test team"});
+    for (let i=0;i<100 && (await client.callRpc({type:"get_state"})).data.isStreaming;i++) await delay(30);
+    assert.deepEqual(requests.map(r=>r.model),["a","b","c"]);
+    for (const [i,r] of requests.entries()) {
+      const system = JSON.stringify(r.messages.filter(m=>["system","developer"].includes(m.role)));
+      assert.ok(system.includes("fixture/"+r.model+". Current role: "+["plan","executor","review"][i]),system);
+      assert.ok(r.tools.some(t=>t.function.name==="harness_handoff"));
+    }
+  } finally { await client.close(); }
+});
+
 test("live Pi uses the configured helper for title and side questions without adding chat messages", async t => {
   const dir = mkdtempSync(join(tmpdir(), "pi-model-rpc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

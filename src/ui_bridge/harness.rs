@@ -102,8 +102,15 @@ pub(super) fn settings(cfg: &BridgeConfigData, project: bool) -> HarnessSettings
         let value = src["models"]["roles"][role]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or(tr("Current model", "当前模型"));
-        let effort = src["models"]["efforts"][role].as_str().unwrap_or("");
+            .unwrap_or(match role {
+                "plan" | "executor" => tr("Default model", "默认模型"),
+                "review" => tr("Planning model", "规划模型"),
+                _ => tr("Current model", "当前模型"),
+            });
+        let effort = layer["models"]["efforts"][role]
+            .as_str()
+            .or_else(|| global["models"]["efforts"][role].as_str())
+            .unwrap_or("");
         roles.push(WorkbenchRow {
             label: label.into(),
             action: role.into(),

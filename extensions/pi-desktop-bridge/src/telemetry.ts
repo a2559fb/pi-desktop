@@ -9,6 +9,7 @@ export interface TelemetrySnapshot {
   lastTurnDurationMs?: number;
   cacheHit?: number;
   route?: string;
+  orchestration?: import("./harness/model-routing.ts").Dispatch;
   quotas: import("./harness/quota.ts").QuotaWindow[];
   activeTools: string[];
   allTools: Array<{ name: string; description: string }>;
@@ -47,6 +48,7 @@ function computeModelsSignature(ctx: ExtensionContext): string {
 }
 
 export class TelemetryTracker {
+  orchestration?: (ctx: ExtensionContext) => TelemetrySnapshot["orchestration"];
   quotas: TelemetrySnapshot["quotas"] = [];
   private turnStartMs = 0;
   private streamStartMs = 0;
@@ -233,6 +235,7 @@ export class TelemetryTracker {
       lastTurnDurationMs: this.lastTurnDurationMs,
       cacheHit: typeof this.cacheHit === "number" && Number.isFinite(this.cacheHit) ? Number(this.cacheHit.toFixed(1)) : undefined,
       route: this.route,
+      orchestration: this.orchestration?.(ctx),
       quotas: this.quotas.filter(q => q.provider === ctx.model?.provider),
       activeTools,
       allTools,

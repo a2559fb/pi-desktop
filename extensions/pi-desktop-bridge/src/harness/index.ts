@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
 import type { TelemetryTracker } from "../telemetry.ts";
 import { readHarness, type HarnessOptions } from "./config.ts";
 import { installTools } from "./tools.ts";
@@ -22,7 +23,7 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
   installCustomize(pi, config.customize);
   const memory = config.memory.enabled ? installMemory(pi, config.memory.autoRecall) : undefined;
   const history = config.history ? installHistory(pi) : undefined;
-  const models = installModels(pi, config.models);
+  const models = installModels(pi, config.models, { tracker, clampThinkingLevel });
   if (config.quota && tracker) installQuota(pi, (ctx, rows, mode) => {
     tracker.mergeQuotas(rows, mode);
     tracker.emit(pi, ctx, true);

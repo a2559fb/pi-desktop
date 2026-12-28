@@ -1,8 +1,8 @@
-import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
-import { join } from "node:path";
-import { readJsonFile } from "../config-core.ts";
-import { agentDir, readHarness } from "./config.ts";
+import { readHarness } from "./config.ts";
+import { available, installOrchestrator, key, physical, type RoutingRuntime } from "./model-routing.ts";
+export { available } from "./model-routing.ts";
 
 export interface ModelOptions {
   mode: "off" | "roles" | "adaptive";
@@ -12,18 +12,6 @@ export interface ModelOptions {
   title: boolean;
   maxCalls: number;
 }
-const key = (m: {provider: string; id: string}) => `${m.provider}/${m.id}`;
-const physical = (m: {provider: string; id: string; api?: string}) => m.api !== "pi-virtual" && m.provider !== "pi-harness";
-
-export function available(ctx: ExtensionContext) {
-  const scoped = new Set(ctx.scopedModels.map(s => key(s.model)));
-  // Pi resolves wildcards and thinking suffixes. Also observe desktop's exact
-  // enable list between reloads, so a disabled resource stops receiving work.
-  const enabled = readJsonFile(join(agentDir(), "settings.json")).enabledModels;
-  const exact = Array.isArray(enabled) && enabled.length && enabled.every(k => typeof k === "string" && k.includes("/") && !/[?*\[:]/.test(k)) ? new Set(enabled) : undefined;
-  return ctx.modelRegistry.getAvailable().filter(m => physical(m) && (!scoped.size || scoped.has(key(m))) && (!exact || exact.has(key(m))));
-}
-
 const instructions: Record<string, string> = {
   plan: "Work as a planning and architecture specialist. Clarify constraints, identify dependencies and risks, and produce a practical implementation plan. You cannot use tools or inspect a workspace.",
   executor: "Work as an implementation specialist. Produce a concrete patch or implementation approach with relevant checks. You cannot edit files yourself.",
@@ -61,31 +49,7 @@ function fullConversation(ctx: ExtensionContext) {
   return lines;
 }
 
-function settingsDefaultModel(): string | undefined {
-  const settings = readJsonFile(join(agentDir(), "settings.json")) as {defaultProvider?: unknown; defaultModel?: unknown};
-  return typeof settings.defaultProvider === "string" && typeof settings.defaultModel === "string" && settings.defaultProvider && settings.defaultModel
-    ? `${settings.defaultProvider}/${settings.defaultModel}` : undefined;
-}
-
-function editedThisTurn(messages: readonly {role?: string; toolName?: string; isError?: boolean}[]): boolean {
-  const lastUser = messages.findLastIndex(m => m.role === "user");
-  return messages.slice(lastUser + 1).some(m => m.role === "toolResult" && (m.toolName === "edit" || m.toolName === "write") && !m.isError);
-}
-
-function verifiedThisTurn(messages: readonly {role?: string; toolName?: string; isError?: boolean}[]): boolean {
-  const lastUser = messages.findLastIndex(m => m.role === "user");
-  let edited = false;
-  for (const m of messages.slice(lastUser + 1)) {
-    if (m.role !== "toolResult" || m.isError) continue;
-    if (m.toolName === "edit" || m.toolName === "write") edited = true;
-    if (edited && (m.toolName === "bash" || m.toolName === "powershell")) return true;
-  }
-  return false;
-}
-
-interface OrchestratorState { phase: "plan" | "executor" | "review"; plan: string; executor: string; review: string }
-
-export function installModels(pi: ExtensionAPI, options: ModelOptions) {
+export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?: RoutingRuntime) {
   let used = 0;
   let running = 0;
   let lifetime = new AbortController();
@@ -110,8 +74,7 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions) {
   };
 
   async function call(ctx: ExtensionContext, task: Task, prompt: string, explicit?: string, signal?: AbortSignal, history?: AgentMessage[]) {
-    const id = explicit || options.roles[task] || (ctx.model && key(ctx.model));
-    const model = findModel(ctx, id || "");
+    const model = resolveRoleModel(ctx, task, explicit);
     if (running >= 2) throw new Error("Two auxiliary requests already running");
     const scope = lifetime.signal;
     const abort = AbortSignal.any([scope, AbortSignal.timeout(task === "title" ? 20000 : 120000), ...(signal ? [signal] : [])]);
@@ -184,6 +147,8 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions) {
     const all = available(ctx);
     const current = ctx.model && physical(ctx.model) ? ctx.model : undefined;
     if (current) return findModel(ctx, key(current));
+    const routed = runtime?.tracker?.orchestration?.(ctx);
+    if (routed) return findModel(ctx, routed.model);
     if (!all.length) throw new Error("No available model");
     return all[0];
   }
@@ -193,7 +158,7 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions) {
   const roleList = ["plan", "executor", "review", "explorer"].filter(role => options.roles[role]);
   pi.registerTool({
     name: "subagent", label: "Subagent", exposure: "model-only",
-    description: `Create or consult isolated helper agents without workspace tools. Use action=consult for a one-shot answer, or create/send/list/close for an agent that keeps its own conversation. Choose role when a configured role fits${roleList.length ? ` (prioritized roles: ${roleList.join(", ")})` : ""}, or specify model explicitly only when you intentionally need that provider/model. No token or time limits are imposed; the caller's cancellation stops the request.`,
+    description: `Create or consult isolated helper agents without workspace tools. This never transfers control of the main conversation. Use action=consult for a one-shot answer, or create/send/list/close for an agent that keeps its own conversation. Choose role when a configured role fits${roleList.length ? ` (prioritized roles: ${roleList.join(", ")})` : ""}, or specify model explicitly only when you intentionally need that provider/model. No token or time limits are imposed; the caller's cancellation stops the request.`,
     parameters: {
       type: "object",
       properties: {
@@ -238,56 +203,8 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions) {
     },
   });
 
-  // Fixed roles use a virtual model for a plan -> executor -> review flow. Pi
-  // stores the phase on the native session branch, so forks isolate routing.
-  if (options.mode === "roles" && typeof (pi as {registerVirtualModel?: unknown}).registerVirtualModel === "function") {
-    pi.registerVirtualModel<OrchestratorState>({
-      provider: "pi-harness",
-      id: "orchestrator",
-      name: "Orchestrator",
-      thinkingLevels: ["off"],
-      input: ["text", "image"],
-      route(request: ModelRouteRequest<OrchestratorState>, ctx: ExtensionContext): ModelRoute<OrchestratorState> {
-        const all = available(ctx);
-        const prev = request.previous?.model && physical(request.previous.model) ? key(request.previous.model) : undefined;
-        const defaultId = settingsDefaultModel();
-        const pick = (candidate?: string) => {
-          const id = candidate || defaultId || prev || (all[0] && key(all[0]));
-          return findModel(ctx, id || "");
-        };
-        const effort = (role: string, model: {reasoning?: boolean}) => {
-          const configured = options.efforts[role];
-          return (configured && model.reasoning ? configured : "off") as ModelRoute["thinkingLevel"];
-        };
-        if (request.reason === "direct") {
-          const model = pick(options.roles.executor || defaultId || prev);
-          return {model, thinkingLevel: effort("executor", model)};
-        }
-        if (request.reason === "retry" && request.failed?.model && physical(request.failed.model)) {
-          const model = findModel(ctx, key(request.failed.model));
-          return {model, thinkingLevel: request.failed.thinkingLevel || "off"};
-        }
-        let state = request.state;
-        if (!state || request.reason === "user") {
-          const planId = options.roles.plan || defaultId || prev || (all[0] && key(all[0])) || "";
-          const executorId = options.roles.executor || defaultId || prev || (all.find(m => key(m) !== planId) && key(all.find(m => key(m) !== planId)!)) || planId;
-          const reviewId = options.roles.review || planId;
-          state = {phase: "plan", plan: planId, executor: executorId, review: reviewId};
-        } else if (state.phase === "plan" && editedThisTurn(request.messages as never)) {
-          state = {...state, phase: "executor"};
-        } else if (state.phase === "executor" && verifiedThisTurn(request.messages as never)) {
-          state = {...state, phase: "review"};
-        }
-        const id = state.phase === "plan" ? state.plan : state.phase === "executor" ? state.executor : state.review;
-        const model = findModel(ctx, id);
-        return {model, thinkingLevel: effort(state.phase, model), state};
-      },
-    });
-    pi.on("before_agent_start", (event, ctx) => {
-      if (ctx.model?.provider !== "pi-harness" || ctx.model.id !== "orchestrator") return;
-      const opts = event.systemPromptOptions;
-      (opts.promptGuidelines ??= []).push("Work through the task in a natural plan, implementation and review progression. Clarify the approach before substantial edits, implement the intended change, then verify important behavior and report any remaining risk or unverified item. Use your existing tools normally and do not claim checks that were not run.");
-    });
+  if (options.mode === "roles" && typeof pi.registerVirtualModel === "function") {
+    installOrchestrator(pi, options, runtime);
   }
 
   if (options.mode === "adaptive") {

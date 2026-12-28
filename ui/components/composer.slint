@@ -671,6 +671,9 @@ export component Composer inherits Rectangle {
 
                                             Text {
                                                 text: root.model-label;
+                                                min-width: 0px;
+                                                max-width: 245px;
+                                                overflow: elide;
                                                 font-size: 13.5px;
                                                 font-weight: 500;
                                                 color: Theme.text-primary;

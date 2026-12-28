@@ -334,26 +334,77 @@ test("adaptive delegation, side context, title and unlimited subagent", async t 
   assert.deepEqual(JSON.parse(await run(ctx,"transcript","")),[]);
 });
 
-test("fixed roles use orchestrator routing without exposing consult", async t => {
-  const {ctx, pi, events, tools, virtual, agent} = harness(t);
-  const models = ["main", "plan", "exec", "review"].map(id => ({id, provider:"fixture",api:"openai",contextWindow:8192,cost:{input:1,output:1}}));
-  ctx.model = models[0]; ctx.scopedModels = [];
+test("fixed roles expose explicit handoffs, concrete model prompts, and bounded review", async t => {
+  const {ctx, pi, events, tools, virtual} = harness(t);
+  const models = ["plan", "exec", "review"].map((id, i) => ({
+    id, name: id, provider:"fixture", api:"openai", contextWindow:8192,
+    reasoning: i < 2, thinkingLevelMap: i === 1 ? {minimal:null, xhigh:null} : undefined,
+    cost:{input:1,output:1},
+  }));
+  ctx.scopedModels = [];
   ctx.modelRegistry = {getAvailable: () => models, find: (p,id) => models.find(m => m.provider===p && m.id===id)};
-  const run = installModels(pi, parseHarness({models:{mode:"roles", roles:{plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review"}}}).models);
+  const tracker = new TelemetryTracker();
+  installModels(pi, parseHarness({models:{mode:"roles", efforts:{plan:"medium", executor:"xhigh"}, roles:{plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review"}}}).models, {tracker, clampThinkingLevel: (_, level) => level === "xhigh" ? "high" : level});
   assert.equal(tools.harness_consult, undefined);
-  assert.ok(tools.subagent);
+  assert.equal(tools.harness_handoff.defaultActive, false);
   const orchestrator = virtual.find(m => m.provider === "pi-harness" && m.id === "orchestrator");
-  assert.ok(orchestrator);
-  const route = (reason, state, messages=[], previous) => orchestrator.route({reason, state, messages, thinkingLevel:"off", previous}, ctx);
+  ctx.model = {...orchestrator, api:"pi-virtual"};
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.model, "fixture/plan");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.thinkingLevel, "medium");
+  const route = (reason, state, messages=[], extra={}) => orchestrator.route({reason, state, messages, thinkingLevel:"off", ...extra}, ctx);
   let out = route("user", undefined, [{role:"user",content:"do it"}]);
   assert.equal(out.model.id, "plan"); assert.equal(out.state.phase, "plan");
-  out = route("continuation", out.state, [{role:"user"},{role:"toolResult",toolName:"edit",isError:false}]);
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.role, "plan");
+  const prompt = {systemPromptOptions:{selectedTools:["read","edit"], sections:{model:"legacy orchestrator"}}};
+  events.before_agent_start(prompt, ctx);
+  assert.ok(prompt.systemPromptOptions.selectedTools.includes("harness_handoff"));
+  assert.match(prompt.systemPromptOptions.sections.model, /fixture\/plan.*role: plan/);
+  // The routed prompt replaces the stale section on every continuation without
+  // editing historical messages or changing a physical model's tools.
+  const system = {role:"system", content:"base", sections:{model:"old"}};
+  events.context_with_system({messages:[system,{role:"user",content:"do it"}]}, ctx);
+  assert.match(system.sections.model, /fixture\/plan/);
+  assert.equal(system.content, "base");
+
+  const transfer = async to => tools.harness_handoff.execute("h", {to, evidence:"observed", next:"implement"}, undefined, undefined, ctx);
+  await transfer("executor");
+  const handed = msg => [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",isError:false,details:{from:"plan",to:"executor"}}, ...msg];
+  out = route("continuation", out.state, handed([{role:"toolResult",toolName:"write",isError:false}]));
   assert.equal(out.model.id, "exec"); assert.equal(out.state.phase, "executor");
-  out = route("continuation", out.state, [{role:"user"},{role:"toolResult",toolName:"edit",isError:false},{role:"toolResult",toolName:"bash",isError:false}]);
-  assert.equal(out.model.id, "review"); assert.equal(out.state.phase, "review");
-  out = route("user", undefined, [{role:"user",content:"again"}]);
-  assert.equal(out.model.id, "plan");
-  assert.equal(out.state.executor, "fixture/exec");
+  assert.equal(out.thinkingLevel, "high"); // xhigh is unsupported and clamped down
+  assert.equal(tracker.snapshot(pi, ctx).orchestration.thinkingLevel, "high");
+  events.context_with_system({messages:[{role:"system", content:"base", sections:{model:"old"}}]}, ctx);
+  assert.match(tracker.snapshot(pi, ctx).orchestration.model, /fixture\/exec/);
+  // A successful shell or edit result is not a completion signal. Retries keep
+  // the failed model, allocation and effort; direct requests use the executor.
+  out = route("continuation", out.state, handed([{role:"toolResult",toolName:"edit",isError:false},{role:"toolResult",toolName:"bash",isError:false}]));
+  assert.equal(out.state.phase, "executor");
+  const retry = route("retry", out.state, [], {failed:{model:models[2], thinkingLevel:"off", message:{role:"assistant",stopReason:"error"}}});
+  assert.equal(retry.model.id, "review"); assert.equal(retry.thinkingLevel, "off");
+  assert.equal(route("direct", undefined).model.id, "exec");
+  await assert.rejects(transfer("executor"), /Invalid transfer from executor/);
+  await transfer("review");
+  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"executor",to:"review"}}]);
+  assert.equal(out.model.id, "review"); assert.equal(out.state.phase, "review"); assert.equal(out.thinkingLevel, "off");
+  await transfer("executor"); // one repair cycle
+  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"review",to:"executor"}}]);
+  assert.equal(out.state.phase, "executor"); assert.equal(out.state.revision, true);
+  out = route("continuation", out.state, [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"executor",to:"review"}}]);
+  assert.equal(out.state.phase, "review");
+  await assert.rejects(transfer("executor"), /Invalid transfer/);
+  // Review-only requests end in review and never schedule an edit.
+  const directReview = route("continuation", {phase:"plan", plan:"fixture/plan", executor:"fixture/exec", review:"fixture/review", reviewOnly:false},
+    [{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",details:{from:"plan",to:"review"}}]);
+  assert.equal(directReview.state.phase, "review"); assert.equal(directReview.state.reviewOnly, true);
+  // A configured model disabled at runtime fails loudly rather than silently switching.
+  models.shift();
+  assert.throws(() => route("user", undefined, []), /unavailable or disabled: fixture\/plan/);
+  ctx.model = models[0];
+  const physicalPrompt = {systemPromptOptions:{selectedTools:["read","harness_handoff"], sections:{model:"unchanged"}}};
+  events.before_agent_start(physicalPrompt, ctx);
+  assert.deepEqual(physicalPrompt.systemPromptOptions.selectedTools, ["read"]);
+  assert.equal(physicalPrompt.systemPromptOptions.sections.model, "unchanged");
+  assert.equal(tracker.snapshot(pi, ctx).orchestration, undefined);
 });
 
 test("project settings cannot grant capabilities and reset to global model and effort", t => {

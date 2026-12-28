@@ -988,6 +988,8 @@ export component MessageList inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
+                        min-width: 0px;
+                        overflow: elide;
                         text: active-model-label != ""
                             ? active-model-label + (active-thinking-label != "" ? " · " + @tr("Thinking effort") + " " + active-thinking-label : "")
                             : @tr("Open a workspace or send a message below");

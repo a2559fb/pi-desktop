@@ -337,6 +337,18 @@ pub struct QuotaWindow {
     pub reset_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchestrationDispatch {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, rename = "thinkingLevel")]
+    pub thinking_level: Option<String>,
+    #[serde(default)]
+    pub unavailable: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BridgeTelemetry {
     #[serde(default)]
@@ -351,6 +363,8 @@ pub struct BridgeTelemetry {
     pub cache_hit: Option<f64>,
     #[serde(default)]
     pub route: Option<String>,
+    #[serde(default)]
+    pub orchestration: Option<OrchestrationDispatch>,
     #[serde(default)]
     pub quotas: Vec<QuotaWindow>,
     #[serde(default, rename = "activeTools")]

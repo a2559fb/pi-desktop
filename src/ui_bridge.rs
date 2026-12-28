@@ -34,7 +34,7 @@ use pi_desktop::platform::{
     resolve_bridge_extension, resolve_pi_binary, send_system_notification,
 };
 use pi_desktop::protocol::{
-    BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo,
+    BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo, OrchestrationDispatch,
 };
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
@@ -1057,6 +1057,9 @@ async fn run_event_loop(
                                 if !new_sig.is_empty() && sv.last_models_signature != new_sig {
                                     sig_changed = !sv.last_models_signature.is_empty();
                                     sv.last_models_signature = new_sig;
+                                }
+                                if is_active && sv.telemetry.orchestration != telemetry.orchestration {
+                                    dirty_chat = true;
                                 }
                                 sv.telemetry = telemetry;
                                 if is_active {
@@ -6911,6 +6914,43 @@ async fn refresh_worker_models_in_bg(
     });
 }
 
+pub(super) fn orchestration(sv: &SessionViewState) -> Option<&OrchestrationDispatch> {
+    sv.state
+        .model
+        .as_ref()
+        .is_some_and(|m| m.provider == "pi-harness" && m.id == "orchestrator")
+        .then_some(sv.telemetry.orchestration.as_ref())
+        .flatten()
+        .filter(|o| !o.model.is_empty())
+}
+
+fn orchestration_display(sv: &SessionViewState) -> Option<(String, Option<String>)> {
+    orchestration(sv).map(|o| {
+        (
+            format!(
+                "{} · {}{}",
+                role_label(&o.role),
+                o.model,
+                if o.unavailable {
+                    tr(" (unavailable)", "（不可用）")
+                } else {
+                    ""
+                }
+            ),
+            o.thinking_level.clone(),
+        )
+    })
+}
+
+pub(super) fn role_label(role: &str) -> &'static str {
+    match role {
+        "plan" => tr("Planning", "规划"),
+        "executor" => tr("Executor", "执行"),
+        "review" => tr("Review", "审查"),
+        _ => tr("Unknown role", "未知角色"),
+    }
+}
+
 fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32) {
     let q = query.trim().to_lowercase();
     let Some(sv) = st.active_session() else {
@@ -6997,9 +7037,22 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
             provider_expanded: true,
             provider_model_count: 0,
             id: SharedString::from("orchestrator"),
-            name: SharedString::from(tr("Orchestrator", "多角色调度")),
+            name: SharedString::from(match orchestration(sv) {
+                Some(o) => format!(
+                    "{} · {}",
+                    tr("Orchestrator", "多角色调度"),
+                    role_label(&o.role)
+                ),
+                None => tr("Orchestrator", "多角色调度").to_string(),
+            }),
             effort_label: SharedString::from(""),
-            context_label: SharedString::from("plan → executor → review"),
+            context_label: SharedString::from(match orchestration(sv) {
+                Some(o) => match o.thinking_level.as_deref() {
+                    Some(level) => format!("{} · {}", o.model, thinking_level_display(level)),
+                    None => o.model.clone(),
+                },
+                None => "plan → executor → review".to_string(),
+            }),
             supports_reasoning: false,
             supports_images: true,
             is_selected: sel_provider == "pi-harness" && sel_id == "orchestrator",
@@ -8207,15 +8260,31 @@ async fn prepare_chat_update(
                 .or_else(|| st.branches.get(root_cwd).cloned())
                 .or_else(|| pi_desktop::workspace::detect_git_branch(root_cwd))
                 .unwrap_or_default();
-            let model_label = sv
+            let orchestration = orchestration_display(sv);
+            let model_label = match &orchestration {
+                Some((label, _)) => label.clone(),
+                None => sv
+                    .state
+                    .model
+                    .as_ref()
+                    .map(|m| m.display_name().to_string())
+                    .or_else(|| sv.telemetry.model.clone())
+                    .unwrap_or_else(|| tr("No model", "未选择模型").to_string()),
+            };
+            let supports_reasoning = match &orchestration {
+                Some((_, level)) => level.is_some(),
+                None => sv.state.model.as_ref().is_some_and(|m| m.reasoning),
+            };
+            let thinking_label = if let Some((_, level)) = &orchestration {
+                level.clone().unwrap_or_default()
+            } else if sv
                 .state
                 .model
                 .as_ref()
-                .map(|m| m.display_name().to_string())
-                .or_else(|| sv.telemetry.model.clone())
-                .unwrap_or_else(|| tr("No model", "未选择模型").to_string());
-            let supports_reasoning = sv.state.model.as_ref().is_some_and(|m| m.reasoning);
-            let thinking_label = if sv.state.thinking_level.is_empty() {
+                .is_some_and(|m| m.provider == "pi-harness")
+            {
+                String::new()
+            } else if sv.state.thinking_level.is_empty() {
                 sv.telemetry
                     .thinking_level
                     .clone()
@@ -9677,13 +9746,17 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 .unwrap_or_default(),
             speed_tools_sub,
         };
-        let active_provider = sv
-            .and_then(|s| {
-                s.state
-                    .model
-                    .as_ref()
-                    .map(|m| m.provider.as_str())
-                    .or_else(|| s.telemetry.provider.as_deref())
+        let dispatch = sv.and_then(orchestration);
+        let active_provider = dispatch
+            .and_then(|o| o.model.split_once('/').map(|(p, _)| p))
+            .or_else(|| {
+                sv.and_then(|s| {
+                    s.state
+                        .model
+                        .as_ref()
+                        .map(|m| m.provider.as_str())
+                        .or_else(|| s.telemetry.provider.as_deref())
+                })
             })
             .unwrap_or("");
         let active_quotas: Vec<pi_desktop::protocol::QuotaWindow> = sv
