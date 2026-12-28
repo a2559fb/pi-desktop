@@ -415,18 +415,34 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   assert.equal(system.content, "base");
 
   const transfer = async to => tools.harness_handoff.execute("h", {to}, undefined, undefined, ctx);
+  assert.match(system.sections.model, /plan alone is not completion/);
+  assert.match(system.sections.model, /success is verifiable/);
+  const originalProjection = ctx.sessionManager.buildSessionProjection;
+  const call = {type:"toolCall", id:"h", name:"harness_handoff", arguments:{to:"executor"}};
+  // Prior activity cannot substitute for a visible decision at the transfer.
+  for (const content of [
+    [call], [{type:"text", text:"  "}, call], [{type:"thinking", thinking:"private"}, call],
+    [{type:"text", text:"prior plan"}, {...call, id:"stale"}],
+  ]) {
+    ctx.sessionManager.buildSessionProjection = () => ({messages:[
+      {role:"user", content:"task"},
+      {role:"assistant", content:[{type:"toolCall", id:"r", name:"read", arguments:{path:"file"}}]},
+      {role:"toolResult", toolName:"read", toolCallId:"r", isError:false, content:[{type:"text", text:"result"}]},
+      {role:"assistant", content},
+    ], entries:[]});
+    await assert.rejects(transfer("executor"), /Plan handoff requires visible text/);
+  }
   // A handoff is refused when the target model could not fit the current
   // assistant message even after compaction.
-  const originalProjection = ctx.sessionManager.buildSessionProjection;
   ctx.sessionManager.buildSessionProjection = () => ({messages:[
-    {role:"assistant", content:[{type:"text", text:"x".repeat(50000)}], stopReason:"toolUse"}
+    {role:"assistant", content:[{type:"text", text:"x".repeat(50000)}, call], stopReason:"toolUse"}
   ], entries:[]});
   await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
   // Default reserveTokens exceeds an 8K/16K model window, but short projections
   // still fit the model and must not be rejected.
   const shortMessages = [
-    {role:"user", content:"small task"},
-    {role:"assistant", content:[{type:"text", text:"done"}]},
+    {role:"user", content:"Implement the agreed migration plan"},
+    {role:"assistant", content:[{type:"text", text:"Use the approved staged migration and rollback checks."}, call]},
   ];
   ctx.sessionManager.buildSessionProjection = () => ({
     messages: shortMessages,
@@ -438,7 +454,7 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
     {role:"user", content:"task"},
     {role:"assistant", content:[{type:"toolCall", id:"r", name:"read", arguments:{path:"huge"}}]},
     {role:"toolResult", content:[{type:"text", text:"x".repeat(40000)}]},
-    {role:"assistant", content:[{type:"text", text:"ready"}]},
+    {role:"assistant", content:[{type:"text", text:"Apply the migration and verify rollback."}, call]},
   ];
   ctx.sessionManager.buildSessionProjection = () => ({
     messages: compactionMessages,
@@ -460,7 +476,6 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   await assert.rejects(transfer("executor"), /Handoff blocked: fixture\/exec context window/);
   delete pi.getSettings;
   ctx.sessionManager.buildSessionProjection = originalProjection;
-  await transfer("executor");
   const handed = msg => [{role:"user"},{role:"assistant"},{role:"toolResult",toolName:"harness_handoff",isError:false,details:{from:"plan",to:"executor"}}, ...msg];
   out = route("continuation", out.state, handed([{role:"toolResult",toolName:"write",isError:false}]));
   assert.equal(out.model.id, "exec"); assert.equal(out.state.phase, "executor");
@@ -593,7 +608,6 @@ test("fixed roles expose explicit handoffs, concrete model prompts, and iterativ
   ]);
   assert.equal(ownOverflow.model.contextWindow, models[0].contextWindow);
   assert.equal(ownOverflow.model.maxTokens, models[0].maxTokens);
-  await transfer("executor");
   events.session_start({}, ctx);
   // A configured model disabled at runtime fails loudly rather than silently switching.
   models.shift();

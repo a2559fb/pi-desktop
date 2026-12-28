@@ -104,12 +104,18 @@ function isContinuationPrompt(messages: ModelRouteRequest["messages"]): boolean 
 
 function rolePrompt(state: State, dispatch: Dispatch): string {
   const identity = `You are powered by ${dispatch.model}. Current role: ${dispatch.role}. Thinking effort: ${dispatch.thinkingLevel ?? "not supported"}.`;
-  const team = `Fixed team: planning=${state.plan}; execution=${state.executor}. Review uses the planning model. One shared session branch: planning and review receive a role-scoped projection (full user and planning/review work plus a compact execution ledger), while execution receives the branch within its window; raw history stays in the session tree. Use branch_search and branch_read when available to recover omitted execution details, and verify current files, diffs and tool results instead of assuming detail. Follow the latest user request and permissions.`;
-  const transfer = `Handoff: call ${HANDOFF} alone, then yield. Do not re-summarize shared history; add only essential non-obvious facts in your message. Do not simulate another role or use subagent for the main workflow.`;
-  const plan = `Prefer finishing small, localized, low-risk tasks directly with a quick check. For larger implementation or iterative improvement, hand off plan → executor with only the goal and constraints missing from shared context. Avoid repeating work without new evidence; hand off again only for a distinct next step or useful improvement. For review-only requests, inspect and answer read-only.`;
-  const executor = `Implement or improve the current request in the shared conversation. Inspect current files, preserve unrelated work, make focused changes and run relevant checks after the last change. Continue until checks pass or a concrete blocker remains. When ready, hand off to review before answering; mention changed paths, checks and gaps concisely without duplicating history.`;
+  const team = `Fixed team: planning=${state.plan}; execution=${state.executor}. Review uses the planning model. One shared session branch: planning and review receive a role-scoped projection (full user and planning/review work plus a compact execution ledger), while execution receives the branch within its window; raw history stays in the session tree. When available, branch_search and branch_read can recover omitted execution details. Distinguish verified facts from assumptions. Follow the latest user request and permissions.`;
+  const transfer = `Call ${HANDOFF} as the only tool in that response, then yield. Share decisions once in ordinary text, not tool arguments. Do not simulate roles or use subagent for the main workflow.`;
+  const plan = [
+    "You own the requested outcome and the key design decisions. Choose how to reach them. For an implementation request, a promise, progress update or plan alone is not completion. Continue until the work is done and verified, properly transferred, or blocked by a real dependency or required approval.",
+    "Answer questions and deliver plan-only, analysis or review requests without initiating implementation. Finish small, localized, low-risk tasks directly and verify them.",
+    "Transfer substantial implementation to executor only when the plan is ready to implement: the intended behavior and scope are clear, the approach is grounded in the actual situation, consequential decisions and constraints are resolved, and success is verifiable. Do not delegate an unresolved investigation or a restatement of the request.",
+    "Include the actionable plan in the visible text of the handoff response. If already agreed in shared history, a concise reference identifying the applicable plan and any changes is enough.",
+  ].join("\n");
+  const executor = `Implement the agreed plan from the shared conversation. Reuse the investigation and acceptance checks; adapt if current evidence contradicts the plan. Inspect current files, preserve unrelated work, make focused changes and run relevant checks after the last change. Continue until checks pass or a concrete blocker remains. When ready, hand off to review before answering; mention changed paths, checks and gaps concisely without duplicating history.`;
   const review = `Review read-only on the planning model using the current files, diff and shared history. Verify claims and checks, prioritize concrete defects or requested improvements, and give the final answer when acceptable. For another implementation round, hand back to executor with a specific actionable request; avoid repeating the same issue without new evidence or progress. Never claim checks that were not run.`;
-  return [identity, team, state.phase === "plan" ? plan : state.phase === "executor" ? executor : review, transfer].join("\n");
+  const instructions = state.phase === "plan" ? plan : state.phase === "executor" ? executor : review;
+  return [identity, instructions, team, transfer].join("\n");
 }
 
 export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, runtime?: RoutingRuntime) {
@@ -369,11 +375,11 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
 
   pi.registerTool({
     name: HANDOFF, label: "Role handoff", exposure: "model-only", defaultActive: false,
-    description: "Transfer work to another role in this same conversation. Call alone, then yield. plan → executor for implementation or another improvement round; executor → review after checks; review → executor for a specific actionable improvement. Small tasks should stay with planning. Shared history has the context; do not duplicate it in arguments.",
+    description: "Transfer only when ready, as the sole tool call. plan → executor only for implementation-ready work: include the plan or a reference to the agreed plan in this response’s visible text. Finish small tasks yourself. executor → review after checks; review → executor for a concrete improvement. Shared history carries the plan.",
     parameters: {type: "object", properties: {
       to: {type: "string", enum: ["executor", "review"]},
     }, required: ["to"], additionalProperties: false} as unknown as TSchema,
-    async execute(_id, params, signal, _update, ctx) {
+    async execute(id, params, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (!selected(ctx) || !active) throw new Error("Handoff requires an active Orchestrator request.");
       const last = ctx.sessionManager.buildSessionProjection().messages.findLast(m => m.role === "assistant");
@@ -384,6 +390,13 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
       const {state} = active;
       const allowed = destinations(state);
       if (!allowed.includes(to)) throw new Error(`Invalid transfer from ${state.phase}. Allowed: ${allowed.join(", ")}.`);
+      // Enforce a visible handoff, not a planning procedure. Only the model
+      // can judge readiness; tool counts and prose heuristics cannot do that.
+      if (state.phase === "plan" && (last?.role !== "assistant"
+        || !last.content.some(b => b.type === "toolCall" && b.name === HANDOFF && b.id === id)
+        || !last.content.some(b => b.type === "text" && b.text.trim()))) {
+        throw new Error("Plan handoff requires visible text alongside the call. Provide an implementation-ready plan with acceptance criteria or identify the agreed plan in shared history. If not ready, stay in planning.");
+      }
       const target = to === "executor" ? state.executor : state.plan;
       const targetModel = available(ctx).find(m => key(m) === target);
       if (!targetModel) throw new Error(`Model unavailable or disabled: ${target}. Report the blocker.`);
