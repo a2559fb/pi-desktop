@@ -47,6 +47,7 @@ export component Composer inherits Rectangle {
     in property <bool> command-output-open: false;
     in property <string> command-output-title: "";
     in property <string> command-output-text: "";
+    in property <color> background-color: Theme.bg-canvas;
 
     out property <length> column-left-x: inner.x;
     out property <length> column-right-x: inner.x + inner.width;
@@ -96,7 +97,7 @@ export component Composer inherits Rectangle {
 
     vertical-stretch: 0;
     height: inner.preferred-height;
-    background: Theme.bg-canvas;
+    background: root.background-color;
 
     // Centered column matching MessageList pixel-for-pixel (avoids width/padding binding loop)
     inner := VerticalLayout {
@@ -464,7 +465,7 @@ export component Composer inherits Rectangle {
                                     }
                                     VerticalLayout {
                                         alignment: center;
-                                        Image { width: 11px; height: 11px; source: root.status-popover-open ? @image-url("../../assets/icons/chevron-up.svg") : @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                                        Image { width: 11px; height: 11px; source: root.status-popover-open ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-up.svg"); colorize: Theme.text-muted; image-fit: contain; }
                                     }
                                 }
                             }
@@ -755,9 +756,9 @@ export component Composer inherits Rectangle {
                                     send-btn := Rectangle {
                                         property <bool> has-content: root.editor-text != "" || root.attachments.length > 0;
                                         property <bool> show-stop: root.is-streaming && !has-content;
-                                        width: 34px;
-                                        height: 34px;
-                                        border-radius: 17px;
+                                        width: 30px;
+                                        height: 30px;
+                                        border-radius: 15px;
                                         background: show-stop
                                             ? Theme.error
                                             : (has-content
@@ -765,8 +766,8 @@ export component Composer inherits Rectangle {
                                                 : Theme.send-disabled-bg);
 
                                         Image {
-                                            width: send-btn.show-stop ? 13px : 16px;
-                                            height: send-btn.show-stop ? 13px : 16px;
+                                            width: send-btn.show-stop ? 11px : 14px;
+                                            height: send-btn.show-stop ? 11px : 14px;
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
                                             source: send-btn.show-stop

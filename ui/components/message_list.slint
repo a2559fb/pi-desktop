@@ -791,6 +791,7 @@ export component MessageList inherits Rectangle {
     in property <int> older-turns-count: 0;
     in property <bool> loading-older-turns: false;
     in property <bool> side-mode: false;
+    in property <color> background-color: Theme.bg-canvas;
 
     callback copy-text(string);
     callback edit-question(string);
@@ -907,7 +908,7 @@ export component MessageList inherits Rectangle {
     }
 
     vertical-stretch: 1;
-    background: Theme.bg-canvas;
+    background: root.background-color;
 
     scroll := ScrollView {
         x: 0;

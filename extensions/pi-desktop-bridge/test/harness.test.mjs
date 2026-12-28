@@ -1096,6 +1096,33 @@ test("Codex stream rate limits and routed response headers attach to the physica
   events.session_shutdown({});
 });
 
+test("quota refresh re-queries configured providers without a chat request", async t => {
+  const { pi, ctx, events } = harness(t);
+  const oldKey = process.env.TEST_QUOTA_KEY;
+  process.env.TEST_QUOTA_KEY = "test-secret-value";
+  t.after(() => { if (oldKey === undefined) delete process.env.TEST_QUOTA_KEY; else process.env.TEST_QUOTA_KEY = oldKey; });
+  ctx.model = { provider: "fixture", id: "main", api: "openai" };
+  let calls = 0;
+  const published = [];
+  const refresh = installQuota(pi, (_ctx, rows, mode, provider) => published.push([rows, mode, provider]), {
+    config: { quotaApis: [{ provider: "custom", url: "https://quota.example.test/usage", env: "TEST_QUOTA_KEY" }] },
+    fetch: async () => {
+      calls++;
+      return { ok: true, headers: { get: () => null }, body: null, text: async () => JSON.stringify({ windows: [{ window: "5h", remaining: 0.2 + calls * 0.1 }] }) };
+    },
+  });
+  await events.session_start({}, ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  const startedAt = Date.now();
+  t.mock.timers.enable({apis:["Date"], now: startedAt + 6_000});
+  await refresh(ctx, 5_000);
+  assert.equal(calls, 2);
+  assert.equal(published.at(-1)[0][0].remaining, 0.4);
+  events.session_shutdown({});
+});
+
 test("provider quota events published before session start are replayed once context exists", async t => {
   const { pi, ctx, events } = harness(t);
   const published = [];

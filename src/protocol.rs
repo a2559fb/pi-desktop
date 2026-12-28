@@ -326,7 +326,7 @@ pub struct BridgeToolInfo {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct QuotaWindow {
     pub provider: String,
     pub window: String,

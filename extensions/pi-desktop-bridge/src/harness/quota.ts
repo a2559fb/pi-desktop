@@ -321,8 +321,8 @@ const NATIVE_QUERIES: Record<string, QuotaApiConfig> = {
   },
 };
 
-const POLL_MS = 5 * 60_000;
-const MIN_GAP_MS = 60_000;
+const POLL_MS = 15_000;
+const MIN_GAP_MS = 10_000;
 const MAX_BODY = 256 * 1024;
 
 async function fetchQuota(api: QuotaApiConfig, fetchImpl: typeof fetch): Promise<unknown> {
@@ -423,19 +423,25 @@ export function installQuota(
     return native ? [native] : [];
   };
 
+  const refresh = async (ctx: ExtensionContext, gap = MIN_GAP_MS) => {
+    if (stopped) return;
+    activeCtx = ctx;
+    await Promise.all([
+      ...customApis.map((api, index) => runQuery(ctx, api, gap, "api", `api:${index}`)),
+      ...nativeFor(ctx).map(api => runQuery(ctx, api, gap, "remote", `native:${api.provider}`)),
+    ]);
+  };
+
   const startPolling = (ctx: ExtensionContext) => {
     activeCtx = ctx;
     // Replay snapshots that arrived before a session context was available.
     for (const [provider, rows] of snapshots) {
       publish(ctx, rows, "provider", provider, "event");
     }
-    for (const [index, api] of customApis.entries()) void runQuery(ctx, api, 0, "api", `api:${index}`);
-    for (const api of nativeFor(ctx)) void runQuery(ctx, api, MIN_GAP_MS, "remote", `native:${api.provider}`);
+    void refresh(ctx, 0);
     if (!interval) {
       interval = setInterval(() => {
-        if (!activeCtx) return;
-        for (const [index, api] of customApis.entries()) void runQuery(activeCtx, api, MIN_GAP_MS, "api", `api:${index}`);
-        for (const api of nativeFor(activeCtx)) void runQuery(activeCtx, api, MIN_GAP_MS, "remote", `native:${api.provider}`);
+        if (activeCtx) void refresh(activeCtx, MIN_GAP_MS);
       }, POLL_MS);
       interval.unref?.();
     }
@@ -445,7 +451,7 @@ export function installQuota(
   pi.on("model_select", (_, ctx) => {
     activeCtx = ctx;
     if (!interval) startPolling(ctx);
-    else for (const api of nativeFor(ctx)) void runQuery(ctx, api, MIN_GAP_MS, "remote", `native:${api.provider}`);
+    else void refresh(ctx, MIN_GAP_MS);
   });
   const bus = (pi as unknown as {
     events?: { on?: (channel: string, handler: (data: unknown) => void) => () => void };
@@ -483,4 +489,5 @@ export function installQuota(
     // and an event without one never clears previously observed windows.
     if (rows.length) publish(ctx, rows, "merge");
   });
+  return refresh;
 }

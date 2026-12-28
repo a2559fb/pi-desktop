@@ -2474,6 +2474,16 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("popover_context.ppm"),
     )
     .expect("write popover_context.ppm");
+    let saved_quotas = ui.get_quotas();
+    ui.set_quotas(ModelRc::default());
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_context_no_quotas.ppm"),
+    )
+    .expect("write popover_context_no_quotas.ppm");
+    ui.set_quotas(saved_quotas);
     ui.set_context_popover_open(false);
     ui.set_status_popover_open(true);
     render_frame_ppm(
@@ -2508,11 +2518,6 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_focused_supports_reasoning(true);
     ui.set_focused_model_row_index(0);
     ui.set_effort_options(ModelRc::from(Rc::new(VecModel::from(vec![
-        ThinkingLevelOptionItem {
-            id: "inherit".into(),
-            label: "Role default · High".into(),
-            is_active: false,
-        },
         ThinkingLevelOptionItem {
             id: "high".into(),
             label: "High".into(),
@@ -2792,6 +2797,9 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("align_check.ppm"),
     )
     .expect("write align_check.ppm");
+    ui.set_project_popover_left_x(310.0);
+    ui.set_project_popover_top_y(44.0);
+    ui.set_project_popover_below(true);
     ui.set_project_popover_open(true);
     render_frame_ppm(
         &window,

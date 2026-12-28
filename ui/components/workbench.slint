@@ -78,22 +78,39 @@ export component Workbench inherits Rectangle {
         if item.action == "files:expand" { root.open(item.action, item.value); }
         else { root.open("files:select", item.value); }
     }
-    background: Theme.bg-sidebar; clip: true;
-    Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: Theme.border-subtle; }
-    VerticalLayout {
-        spacing: 0px;
-        // Header band aligned with the settings page sub-header language.
-        Rectangle {
-            height: 46px; vertical-stretch: 0; background: Theme.bg-sidebar;
+    background: transparent; clip: false;
+    outer-card := Rectangle {
+        x: 6px; y: 8px;
+        width: Math.max(0px, parent.width - 18px);
+        height: Math.max(0px, parent.height - 20px);
+        border-radius: Theme.radius-lg;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.is-dark ? #00000066 : #0000001a;
+        clip: true;
+        VerticalLayout {
+            spacing: 0px;
+            // Header band aligned with the settings page sub-header language.
+            Rectangle {
+                height: 46px; vertical-stretch: 0; background: transparent;
             HorizontalLayout {
                 padding-left: 10px; padding-right: 8px; spacing: 4px;
-                for item in root.tabs : IconButton {
-                    icon: item.action == "files" ? @image-url("../../assets/icons/folder.svg") : item.action == "git" ? @image-url("../../assets/icons/git-branch.svg") : item.action == "terminal" ? @image-url("../../assets/icons/terminal.svg") : item.action == "side" ? @image-url("../../assets/icons/message-square.svg") : @image-url("../../assets/icons/sparkles.svg");
-                    tooltip: item.label; active: item.action == root.tab;
-                    clicked => { if item.action != root.tab { root.request(item.action, ""); } }
+                for item in root.tabs : VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: item.action == "files" ? @image-url("../../assets/icons/folder.svg") : item.action == "git" ? @image-url("../../assets/icons/git-branch.svg") : item.action == "terminal" ? @image-url("../../assets/icons/terminal.svg") : item.action == "side" ? @image-url("../../assets/icons/message-square.svg") : @image-url("../../assets/icons/sparkles.svg");
+                        tooltip: item.label; active: item.action == root.tab;
+                        clicked => { if item.action != root.tab { root.request(item.action, ""); } }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                IconButton { icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close"); clicked => { root.close(); } }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close"); clicked => { root.close(); } }
+                }
             }
             Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.border-subtle; }
         }
@@ -310,7 +327,7 @@ export component Workbench inherits Rectangle {
                                     x: current ? 5.5px : 7px; y: current ? 14.5px : 16px;
                                     width: current ? 10px : 7px; height: current ? 10px : 7px;
                                     border-radius: current ? 5px : 3.5px;
-                                    background: current ? Theme.bg-sidebar : Theme.text-muted;
+                                    background: current ? Theme.bg-surface-elevated : Theme.text-muted;
                                     border-width: current ? 2px : 0px; border-color: Theme.accent-solid;
                                 }
                                 t-touch := TouchArea {
@@ -353,6 +370,7 @@ export component Workbench inherits Rectangle {
                 }
                 MessageList {
                     vertical-stretch: 1; min-width: 0px; side-mode: true;
+                    background-color: Theme.bg-surface-elevated;
                     turns: root.side-turns;
                     project-name: @tr("Ask about the visible conversation…");
                     has-session: true;
@@ -372,6 +390,7 @@ export component Workbench inherits Rectangle {
                 if root.busy : HorizontalLayout { padding-left: 8px; padding-bottom: 4px; Text { text: @tr("Answering from the visible conversation…"); color: Theme.text-muted; font-size: Theme.text-sm; } }
                 Composer {
                     minimal: true;
+                    background-color: Theme.bg-surface-elevated;
                     placeholder: @tr("Ask about the visible conversation…");
                     text: root.question;
                     has-session: true;
@@ -400,6 +419,7 @@ export component Workbench inherits Rectangle {
                     open-tools-settings => {}
                 }
             }
+        }
         }
     }
 }

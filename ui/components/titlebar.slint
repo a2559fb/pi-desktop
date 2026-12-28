@@ -29,7 +29,7 @@ export component TitleBar inherits Rectangle {
     callback toggle-workbench;
     callback toggle-sidebar;
     callback toggle-search;
-    callback toggle-project-popover;
+    callback toggle-project-popover(length, length);
     callback window-minimize;
     callback window-toggle-maximize;
     callback window-close;
@@ -145,7 +145,7 @@ export component TitleBar inherits Rectangle {
                                 }
                                 clicked => {
                                     TooltipHub.hide();
-                                    root.toggle-project-popover();
+                                    root.toggle-project-popover(proj-pill.absolute-position.x, root.absolute-position.y + root.height);
                                 }
 
                                 HorizontalLayout {

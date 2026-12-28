@@ -4,6 +4,7 @@ import { Theme, TooltipHub, Interaction } from "../theme.slint";
 export component ScrollView inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> mouse-drag-pan-enabled: false;
+    in property <length> min-view-height: 50px;
 
     out property <length> visible-width <=> inner.visible-width;
     out property <length> visible-height <=> inner.visible-height;
@@ -14,7 +15,7 @@ export component ScrollView inherits Rectangle {
 
     callback scrolled;
 
-    min-height: 50px;
+    min-height: root.min-view-height;
     min-width: 50px;
     horizontal-stretch: 1;
     vertical-stretch: 1;

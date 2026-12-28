@@ -151,85 +151,66 @@ export component ContextUsagePopover inherits Rectangle {
                 }
             }
 
-            Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
+            if root.quotas.length > 0 : Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
 
-            VerticalLayout {
+            if root.quotas.length > 0 : VerticalLayout {
                 padding-left: 15px;
                 padding-right: 15px;
-                spacing: 9px;
+                spacing: 5px;
 
-                if root.quotas.length > 0 : VerticalLayout {
-                    spacing: 7px;
-                    Text { text: @tr("Provider quota"); font-size: 12px; font-weight: 500; color: Theme.text-muted; }
-                    quota-scroll := ScrollView {
-                        width: parent.width;
-                        height: Math.min(224px, root.quotas.length * 44px + 32px);
-                        VerticalLayout {
-                            width: quota-scroll.visible-width;
-                            spacing: 5px;
-                            for q in root.quotas : VerticalLayout {
-                                spacing: 3px;
-                                if q.show-provider : Text {
+                Text { text: @tr("Provider quota"); font-size: 12px; font-weight: 500; color: Theme.text-muted; }
+                quota-scroll := ScrollView {
+                    min-view-height: 0px;
+                    vertical-stretch: 0;
+                    height: Math.min(224px, quota-body.preferred-height);
+
+                    quota-body := VerticalLayout {
+                        width: quota-scroll.visible-width;
+                        spacing: 4px;
+                        for q in root.quotas : VerticalLayout {
+                            spacing: 0px;
+                            if q.show-provider : HorizontalLayout {
+                                height: 17px;
+                                Text {
                                     text: q.provider;
                                     font-size: 12px;
                                     font-weight: 600;
                                     color: Theme.text-secondary;
                                     overflow: elide;
+                                    vertical-alignment: center;
                                 }
-                                HorizontalLayout {
-                                    height: 34px;
-                                    spacing: 8px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        horizontal-stretch: 1;
-                                        spacing: 1px;
-                                        Text { text: q.title; font-size: 12.5px; color: Theme.text-primary; overflow: elide; }
-                                        if q.detail != "" : Text { text: q.detail; font-size: 11px; color: Theme.text-muted; overflow: elide; }
-                                    }
-                                    Text {
-                                        text: q.percent-label;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success;
-                                        vertical-alignment: center;
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        RingProgress {
-                                            size: 20px;
-                                            stroke-width: 2px;
-                                            value: q.remaining;
-                                            ring-color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success;
-                                            track-color: Theme.ring-track-idle;
-                                        }
+                            }
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 1px;
+                                    Text { text: q.title; font-size: 12.5px; color: Theme.text-primary; overflow: elide; }
+                                    if q.detail != "" : Text { text: q.detail; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                                }
+                                Text {
+                                    text: q.percent-label;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    RingProgress {
+                                        size: 20px;
+                                        stroke-width: 2px;
+                                        value: q.remaining;
+                                        ring-color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success;
+                                        track-color: Theme.ring-track-idle;
                                     }
                                 }
                             }
                         }
                     }
                 }
-
-                if root.data.has-cache-hit : HorizontalLayout {
-                    alignment: space-between;
-                    spacing: 10px;
-                    VerticalLayout {
-                        spacing: 2px;
-                        horizontal-stretch: 1;
-                        Text { text: @tr("Prompt cache"); font-size: 12.5px; color: Theme.text-secondary; }
-                        if root.data.session-tokens-sub != "" : Text { text: root.data.session-tokens-sub; font-size: 11.5px; color: Theme.text-muted; overflow: elide; }
-                    }
-                    HorizontalLayout {
-                        spacing: 7px;
-                        alignment: end;
-                        Text { text: root.data.cache-hit-label; font-size: 12.5px; color: Theme.text-secondary; vertical-alignment: center; }
-                        VerticalLayout {
-                            alignment: center;
-                            RingProgress { size: 16px; stroke-width: 1.8px; value: root.data.cache-hit-ratio; ring-color: Theme.success; track-color: Theme.ring-track-idle; }
-                        }
-                    }
-                }
-
-
             }
 
             Rectangle { height: 1px; vertical-stretch: 0; background: Theme.border-subtle; }
@@ -417,7 +398,7 @@ export component ModelEffortPopover inherits Rectangle {
                             clicked => {
                                 if (is-provider) {
                                     root.toggle-provider(m.provider);
-                                } else if (m.supports-reasoning) {
+                                } else if (m.supports-reasoning && !(m.provider == "pi-harness" && m.id == "orchestrator")) {
                                     root.focused-row-index = idx;
                                     root.focus-model(m.provider, m.id, true, idx);
                                 } else {
@@ -677,7 +658,9 @@ export component ProjectPickerPopover inherits Rectangle {
     in property <bool> is-standalone: false;
     in property <[ProjectPickerOption]> options;
     in property <length> anchor-left-x: 320px;
+    in property <length> anchor-top-y: 40px;
     in property <length> anchor-bottom-y: 660px;
+    in property <bool> open-below: false;
 
     callback select-standalone;
     callback select-project(string);
@@ -698,7 +681,9 @@ export component ProjectPickerPopover inherits Rectangle {
         width: 280px;
         height: p-inner.preferred-height;
         x: Math.max(16px, Math.min(parent.width - self.width - 16px, root.anchor-left-x));
-        y: Math.max(46px, root.anchor-bottom-y - self.height - 6px);
+        y: root.open-below
+            ? Math.max(8px, Math.min(parent.height - self.height - 16px, root.anchor-top-y + 6px))
+            : Math.max(46px, root.anchor-bottom-y - self.height - 6px);
         border-radius: 14px;
         background: Theme.bg-surface-elevated;
         border-width: 1px;

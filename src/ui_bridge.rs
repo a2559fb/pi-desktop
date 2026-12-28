@@ -95,6 +95,7 @@ pub enum UiCommand {
     ClearQueue,
     OpenModelPicker,
     RefreshModels,
+    RefreshQuotas,
     ModelSearchChanged(String),
     ToggleModelProvider(String),
     FocusModelOption(String, String, bool, i32),
@@ -402,6 +403,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_clear_queue, => UiCommand::ClearQueue);
     bind!(on_open_model_picker, => UiCommand::OpenModelPicker);
     bind!(on_refresh_models, => UiCommand::RefreshModels);
+    bind!(on_refresh_quotas, => UiCommand::RefreshQuotas);
     bind!(on_model_search_changed, q => UiCommand::ModelSearchChanged(q.to_string()));
     bind!(on_toggle_model_provider, p => UiCommand::ToggleModelProvider(p.to_string()));
     bind!(on_focus_model_option, p, id, r, idx => UiCommand::FocusModelOption(p.to_string(), id.to_string(), r, idx));
@@ -1063,8 +1065,9 @@ async fn run_event_loop(
                                 if is_active && sv.telemetry.orchestration != telemetry.orchestration {
                                     dirty_chat = true;
                                 }
+                                let quotas_changed = sv.telemetry.quotas != telemetry.quotas;
                                 sv.telemetry = telemetry;
-                                if is_active {
+                                if is_active || quotas_changed {
                                     dirty_footer = true;
                                 }
                             }
@@ -2978,6 +2981,36 @@ async fn handle_ui_command(
             // extension whitelists take effect without requiring a manual Refresh click.
             if let Some(key) = active_key {
                 refresh_worker_models_in_bg(ui, pool, state, key).await;
+            }
+        }
+        UiCommand::RefreshQuotas => {
+            let (key, busy) = {
+                let st = state.lock().await;
+                (
+                    st.active_session_key.clone(),
+                    st.active_session().is_some_and(|sv| sv.is_streaming),
+                )
+            };
+            if busy {
+                return;
+            }
+            let Some(key) = key else {
+                return;
+            };
+            if let Some(w) = pool.get_worker(&key).await {
+                tokio::spawn(async move {
+                    let _ = w
+                        .call_bridge::<Value>(
+                            "workbench",
+                            Some(json!({
+                                "action": "quota:refresh",
+                                "input": "",
+                                "chinese": crate::chinese_ui()
+                            })),
+                            Duration::from_secs(20),
+                        )
+                        .await;
+                });
             }
         }
         UiCommand::RefreshModels => {
@@ -5924,10 +5957,10 @@ fn compute_models_signature(models: &[ModelInfo]) -> String {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        build_effort_options, build_model_options, compute_models_signature, orchestration_display,
-        orchestration_plan, slice_turn_window, thinking_level_display, turn_model_label,
+        build_effort_options, build_model_options, collect_quotas, compute_models_signature,
+        orchestration_display, orchestration_plan, slice_turn_window, turn_model_label,
     };
-    use pi_desktop::protocol::{ModelInfo, OrchestrationDispatch, OrchestrationPlan};
+    use pi_desktop::protocol::{ModelInfo, OrchestrationDispatch, OrchestrationPlan, QuotaWindow};
 
     #[test]
     fn fixed_roles_preview_plan_effort_and_allow_session_override() {
@@ -5966,17 +5999,27 @@ mod window_tests {
         st.sessions.insert("s".into(), sv);
         let rows = build_effort_options(&st, "pi-harness", "orchestrator");
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, vec!["inherit", "off", "low", "high"]);
-        assert!(
-            rows[0]
-                .label
-                .contains(&thinking_level_display("high").to_string()),
-            "{}",
-            rows[0].label
-        );
+        assert_eq!(ids, vec!["off", "low", "high"]);
         assert_eq!(
             rows.iter().map(|r| r.is_active).collect::<Vec<_>>(),
-            vec![false, false, true, false]
+            vec![false, true, false]
+        );
+        // With no temporary override, the configured default level is selected directly.
+        let sv = st.sessions.get_mut("s").unwrap();
+        let plan = sv
+            .telemetry
+            .orchestration
+            .as_mut()
+            .unwrap()
+            .plan
+            .as_mut()
+            .unwrap();
+        plan.effort_override = None;
+        plan.thinking_level = Some("high".into());
+        let rows = build_effort_options(&st, "pi-harness", "orchestrator");
+        assert_eq!(
+            rows.iter().map(|r| r.is_active).collect::<Vec<_>>(),
+            vec![false, false, true]
         );
         let (models, _) = build_model_options(&st, "");
         let row = models
@@ -6009,6 +6052,48 @@ mod window_tests {
                 .find(|r| r.id == "orchestrator")
                 .unwrap()
                 .supports_reasoning
+        );
+    }
+
+    #[test]
+    fn footer_quotas_aggregate_all_sessions_and_prefer_newest_samples() {
+        use super::{AppState, SessionViewState};
+        let mut st = AppState::default();
+        st.config.harness = serde_json::json!({"config":{"quota":true}});
+        let mut first = SessionViewState::new("a".into(), String::new(), None);
+        first.telemetry.quotas = vec![QuotaWindow {
+            provider: "openai-codex".into(),
+            window: "5h".into(),
+            remaining: 0.5,
+            source: "HTTP".into(),
+            timestamp: 10,
+            ..Default::default()
+        }];
+        let mut second = SessionViewState::new("b".into(), String::new(), None);
+        second.telemetry.quotas = vec![QuotaWindow {
+            provider: "openai-codex".into(),
+            window: "5h".into(),
+            remaining: 0.7,
+            source: "Broadcast".into(),
+            timestamp: 20,
+            ..Default::default()
+        }];
+        second.broadcast_quotas = vec![QuotaWindow {
+            provider: "openrouter".into(),
+            window: "Credits".into(),
+            remaining: 0.4,
+            source: "Broadcast".into(),
+            timestamp: 15,
+            ..Default::default()
+        }];
+        st.sessions.insert("a".into(), first);
+        st.sessions.insert("b".into(), second);
+        let rows = collect_quotas(&st);
+        assert_eq!(
+            rows.iter()
+                .map(|q| (q.provider.as_str(), q.window.as_str(), q.remaining))
+                .collect::<Vec<_>>(),
+            vec![("openai-codex", "5h", 0.7), ("openrouter", "Credits", 0.4)]
         );
     }
 
@@ -7455,26 +7540,21 @@ fn build_effort_options(
         if plan.levels.is_empty() {
             return Vec::new();
         }
-        let mut rows = vec![ThinkingLevelOptionItem {
-            id: SharedString::from("inherit"),
-            label: SharedString::from(format!(
-                "{} · {}",
-                tr("Role default", "角色默认"),
-                thinking_level_display(
-                    plan.default_thinking_level
-                        .as_deref()
-                        .or(plan.thinking_level.as_deref())
-                        .unwrap_or("off")
-                )
-            )),
-            is_active: plan.effort_override.is_none(),
-        }];
-        rows.extend(plan.levels.iter().map(|level| ThinkingLevelOptionItem {
-            id: SharedString::from(level.clone()),
-            label: SharedString::from(thinking_level_display(level)),
-            is_active: plan.effort_override.as_deref() == Some(level.as_str()),
-        }));
-        return rows;
+        let active_level = plan
+            .effort_override
+            .as_deref()
+            .or(plan.thinking_level.as_deref())
+            .or(plan.default_thinking_level.as_deref())
+            .unwrap_or("off");
+        return plan
+            .levels
+            .iter()
+            .map(|level| ThinkingLevelOptionItem {
+                id: SharedString::from(level.clone()),
+                label: SharedString::from(thinking_level_display(level)),
+                is_active: level == active_level,
+            })
+            .collect();
     }
     let is_active_model = sv
         .state
@@ -10264,6 +10344,51 @@ async fn sync_widgets(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     });
 }
 
+fn collect_quotas(st: &AppState) -> Vec<pi_desktop::protocol::QuotaWindow> {
+    let cfg = &st.config.harness["config"];
+    let enabled = cfg.get("quota").and_then(Value::as_bool).unwrap_or(false);
+    if !enabled {
+        return Vec::new();
+    }
+    let disabled: HashSet<&str> = cfg
+        .get("quotaProviders")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter(|(_, value)| value.as_bool() == Some(false))
+                .map(|(name, _)| name.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    let priority = |source: &str| match source {
+        "Broadcast" => 0,
+        "HTTP" => 3,
+        "Key" | "Account" | "API" => 2,
+        _ => 1,
+    };
+    let mut selected: BTreeMap<(String, String), pi_desktop::protocol::QuotaWindow> =
+        BTreeMap::new();
+    for sv in st.sessions.values() {
+        for q in sv.telemetry.quotas.iter().chain(sv.broadcast_quotas.iter()) {
+            if disabled.contains(q.provider.as_str())
+                || q.provider.trim().is_empty()
+                || matches!(q.provider.as_str(), "pi-harness" | "pi-virtual")
+            {
+                continue;
+            }
+            let key = (q.provider.clone(), q.window.clone());
+            let replace = selected.get(&key).is_none_or(|old| {
+                q.timestamp > old.timestamp
+                    || (q.timestamp == old.timestamp && priority(&q.source) > priority(&old.source))
+            });
+            if replace {
+                selected.insert(key, q.clone());
+            }
+        }
+    }
+    selected.into_values().collect()
+}
+
 async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     struct StatusKvSnap {
         key: String,
@@ -10623,52 +10748,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 .unwrap_or_default(),
             speed_tools_sub,
         };
-        let quotas: Vec<pi_desktop::protocol::QuotaWindow> = if let Some(v) = sv {
-            let cfg = &st.config.harness["config"];
-            let enabled = cfg.get("quota").and_then(Value::as_bool).unwrap_or(false);
-            if !enabled {
-                vec![]
-            } else {
-                let disabled: HashSet<&str> = cfg
-                    .get("quotaProviders")
-                    .and_then(Value::as_object)
-                    .map(|map| {
-                        map.iter()
-                            .filter(|(_, value)| value.as_bool() == Some(false))
-                            .map(|(name, _)| name.as_str())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let priority = |source: &str| match source {
-                    "Broadcast" => 0,
-                    "HTTP" => 3,
-                    "Key" | "Account" | "API" => 2,
-                    _ => 1,
-                };
-                let mut selected: BTreeMap<(String, String), pi_desktop::protocol::QuotaWindow> =
-                    BTreeMap::new();
-                for q in v.telemetry.quotas.iter().chain(v.broadcast_quotas.iter()) {
-                    if disabled.contains(q.provider.as_str())
-                        || q.provider.trim().is_empty()
-                        || matches!(q.provider.as_str(), "pi-harness" | "pi-virtual")
-                    {
-                        continue;
-                    }
-                    let key = (q.provider.clone(), q.window.clone());
-                    let replace = selected.get(&key).is_none_or(|old| {
-                        q.timestamp > old.timestamp
-                            || (q.timestamp == old.timestamp
-                                && priority(&q.source) > priority(&old.source))
-                    });
-                    if replace {
-                        selected.insert(key, q.clone());
-                    }
-                }
-                selected.into_values().collect()
-            }
-        } else {
-            vec![]
-        };
+        let quotas = collect_quotas(&st);
         (
             rendered,
             status_kvs,

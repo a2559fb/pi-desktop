@@ -24,7 +24,7 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
   const memory = config.memory.enabled ? installMemory(pi, config.memory.autoRecall) : undefined;
   const history = config.history ? installHistory(pi) : undefined;
   const models = installModels(pi, config.models, { tracker, clampThinkingLevel });
-  if (config.quota && tracker) installQuota(pi, (ctx, rows, mode, provider, origin) => {
+  const refreshQuota = config.quota && tracker ? installQuota(pi, (ctx, rows, mode, provider, origin) => {
     tracker.mergeQuotas(rows, mode, provider, origin);
     tracker.emit(pi, ctx, true);
   }, {
@@ -33,7 +33,7 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
       const routed = tracker.orchestration?.(ctx)?.model;
       return routed?.split("/")[0];
     },
-  });
+  }) : undefined;
   const files = explorer(pi, config.workspace);
   const git = gitPanel(pi, config.workspace);
   if (!tracker && (config.workspace.files || config.workspace.git)) workspace(pi);
@@ -44,6 +44,10 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
     if (area === "git") return git(ctx, action, input, t);
     if (area === "todo") { await todo(ctx, op); return {text: "", rows: []}; }
     if (action === "terminal" && config.workspace.terminal && ctx.isProjectTrusted()) return {text: "", root: ctx.cwd};
+    if (area === "quota" && op === "refresh") {
+      if (refreshQuota) await refreshQuota(ctx, 5_000);
+      return {text: "", rows: []};
+    }
     if (area === "models" && op === "effort" && models) {
       await models(ctx, "effort", input);
       return {text: "", rows: []};

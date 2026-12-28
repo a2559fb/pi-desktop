@@ -237,6 +237,9 @@ export component MainWindow inherits Window {
     in-out property <bool> context-popover-open: false;
     in-out property <bool> model-popover-open: false;
     in-out property <bool> project-popover-open: false;
+    in-out property <length> project-popover-left-x: 320px;
+    in-out property <length> project-popover-top-y: 40px;
+    in-out property <bool> project-popover-below: false;
     in-out property <[ProjectPickerOption]> project-picker-options;
     in-out property <string> model-picker-query: "";
     in-out property <[ModelOptionItem]> model-options;
@@ -453,6 +456,7 @@ export component MainWindow inherits Window {
     callback clear-queue;
     callback open-model-picker;
     callback refresh-models;
+    callback refresh-quotas;
     callback model-search-changed(string);
     callback toggle-model-provider(string);
     callback focus-model-option(string, string, bool, int);
@@ -650,13 +654,16 @@ export component MainWindow inherits Window {
                         root.search-sessions("");
                     }
                 }
-                toggle-project-popover => {
+                toggle-project-popover(ax, ay) => {
                     root.model-popover-open = false;
                     root.context-popover-open = false;
                     root.sort-popover-open = false;
                     if (root.project-popover-open) {
                         root.project-popover-open = false;
                     } else {
+                        root.project-popover-left-x = ax;
+                        root.project-popover-top-y = ay;
+                        root.project-popover-below = true;
                         root.open-project-picker();
                     }
                 }
@@ -849,6 +856,7 @@ export component MainWindow inherits Window {
                                 root.sort-popover-open = false;
                                 root.status-popover-open = false;
                                 root.context-popover-open = !root.context-popover-open;
+                                if (root.context-popover-open) { root.refresh-quotas(); }
                             }
                             toggle-status-popover => {
                                 root.model-popover-open = false;
@@ -864,6 +872,7 @@ export component MainWindow inherits Window {
                                 if (root.project-popover-open) {
                                     root.project-popover-open = false;
                                 } else {
+                                    root.project-popover-below = false;
                                     root.open-project-picker();
                                 }
                             }
@@ -1161,8 +1170,10 @@ export component MainWindow inherits Window {
         open: root.project-popover-open && root.active-page == 0 && root.can-switch-project;
         is-standalone: root.active-is-standalone;
         options: root.project-picker-options;
-        anchor-left-x: root.composer-left-x + 8px;
+        anchor-left-x: root.project-popover-below ? root.project-popover-left-x : root.composer-left-x + 8px;
+        anchor-top-y: root.project-popover-top-y;
         anchor-bottom-y: root.composer-top-bar-y;
+        open-below: root.project-popover-below;
         select-standalone => { root.switch-draft-project(""); }
         select-project(cwd) => { root.switch-draft-project(cwd); }
         add-project-folder => { root.add-project-for-draft(); }
