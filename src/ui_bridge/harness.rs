@@ -10,6 +10,14 @@ where
 }
 
 pub(super) fn settings(cfg: &BridgeConfigData, project: bool) -> HarnessSettings {
+    settings_with_providers(cfg, project, &[])
+}
+
+pub(super) fn settings_with_providers(
+    cfg: &BridgeConfigData,
+    project: bool,
+    known_providers: &[String],
+) -> HarnessSettings {
     let global = &cfg.harness["config"];
     let layer = if project {
         &cfg.harness["local"]
@@ -166,6 +174,37 @@ pub(super) fn settings(cfg: &BridgeConfigData, project: bool) -> HarnessSettings
             .join("\n")
             .into()
     };
+    let mut provider_names = std::collections::BTreeSet::new();
+    if let Some(map) = global.get("quotaProviders").and_then(Value::as_object) {
+        provider_names.extend(map.keys().cloned());
+    }
+    if let Some(apis) = global.get("quotaApis").and_then(Value::as_array) {
+        provider_names.extend(
+            apis.iter()
+                .filter_map(|api| api.get("provider").and_then(Value::as_str))
+                .map(String::from),
+        );
+    }
+    provider_names.extend(known_providers.iter().cloned());
+    let quota_toggles = provider_names
+        .iter()
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| {
+            let enabled = global
+                .get("quotaProviders")
+                .and_then(|map| map.get(name))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            SettingToggleItem {
+                key: name.clone().into(),
+                label: name.clone().into(),
+                enabled,
+                ..Default::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    let quota_apis = serde_json::to_string_pretty(global.get("quotaApis").unwrap_or(&json!([])))
+        .unwrap_or_else(|_| "[]".to_string());
     HarnessSettings {
         invalid: cfg.harness_error,
         switches: model(switches),
@@ -201,6 +240,8 @@ pub(super) fn settings(cfg: &BridgeConfigData, project: bool) -> HarnessSettings
         skills: lines("skillPaths"),
         templates: lines("promptPaths"),
         disabled: lines("disabledSkills"),
+        quota_providers: model(quota_toggles),
+        quota_apis: quota_apis.into(),
         ..Default::default()
     }
 }
@@ -218,9 +259,24 @@ pub(super) fn role<'a>(st: &'a AppState, target: &str) -> Option<(&'a str, &'a s
     ))
 }
 
-pub(super) fn patch(project: bool, key: &str, text: &str) -> Value {
+pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, String> {
+    if key == "quotaApis" && !project {
+        let value: Value = serde_json::from_str(text)
+            .map_err(|_| "Custom quota APIs must be a valid JSON array".to_string())?;
+        validate_quota_apis(&value)?;
+        return Ok(json!({"quotaApis": value}));
+    }
+    if let Some(provider) = key.strip_prefix("quotaProviders.") {
+        if provider.trim().is_empty()
+            || provider.chars().count() > 128
+            || provider.chars().any(|c| c.is_control())
+        {
+            return Err("Invalid provider name".to_string());
+        }
+        return Ok(json!({"quotaProviders": {provider: text == "true"}}));
+    }
     if key == "enhancements.all" && text == "false" && !project {
-        return json!({
+        return Ok(json!({
             "workspace":{"files":false,"git":false,"terminal":false},
             "models":{"side":false,"title":false,"mode":"off"},
             "memory":{"enabled":false,"autoRecall":false},
@@ -228,7 +284,7 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Value {
             "permissions":{"enabled":false},
             "customize":{"enabled":false},
             "history":false,"quota":false,
-        });
+        }));
     }
     let value = match key {
         "models.maxCalls" => json!(text.parse::<u32>().unwrap_or(0)),
@@ -249,15 +305,138 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Value {
             json!(text)
         }
         _ if key.starts_with("permissions.rules.") => {
-            return json!({"permissions":{"rules":{(key.trim_start_matches("permissions.rules.")): if text=="inherit" {Value::Null} else {json!(text)}}}});
+            return Ok(
+                json!({"permissions":{"rules":{(key.trim_start_matches("permissions.rules.")): if text=="inherit" {Value::Null} else {json!(text)}}}}),
+            );
         }
         _ => json!(text == "true"),
     };
-    if let Some((parent, child)) = key.split_once('.') {
+    Ok(if let Some((parent, child)) = key.split_once('.') {
         json!({(parent):{(child):value}})
     } else {
         json!({(key):value})
+    })
+}
+
+fn valid_path_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value.split('.').count() <= 16
+        && value.split('.').all(|part| {
+            !part.is_empty()
+                && !matches!(part, "__proto__" | "constructor" | "prototype")
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-'))
+        })
+}
+
+fn validate_quota_apis(value: &Value) -> Result<(), String> {
+    let Some(items) = value.as_array() else {
+        return Err("Custom quota APIs must be a JSON array".to_string());
+    };
+    if items.len() > 16 {
+        return Err("At most 16 custom quota APIs are allowed".to_string());
     }
+    let error = || "Invalid custom quota API definition".to_string();
+    for item in items {
+        let obj = item.as_object().ok_or_else(error)?;
+        for key in obj.keys() {
+            if !matches!(
+                key.as_str(),
+                "provider"
+                    | "url"
+                    | "env"
+                    | "authHeader"
+                    | "authPrefix"
+                    | "format"
+                    | "window"
+                    | "windowsPath"
+                    | "remainingPath"
+                    | "totalPath"
+                    | "resetAtPath"
+                    | "timestampPath"
+                    | "windowPath"
+                    | "unit"
+            ) {
+                return Err(error());
+            }
+        }
+        let provider = obj
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| {
+                !v.is_empty() && v.chars().count() <= 128 && !v.chars().any(|c| c.is_control())
+            })
+            .ok_or_else(error)?;
+        let _ = provider;
+        let url = obj.get("url").and_then(Value::as_str).ok_or_else(error)?;
+        if !pi_desktop::protocol::valid_quota_url(url) {
+            return Err("Quota API URLs must use HTTPS, or HTTP on localhost".to_string());
+        }
+        if let Some(env) = obj.get("env") {
+            let env = env.as_str().ok_or_else(error)?;
+            let mut chars = env.chars();
+            let valid = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && env.len() <= 64
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                return Err("Quota API env must be an environment variable name".to_string());
+            }
+        }
+        if let Some(header) = obj.get("authHeader") {
+            let header = header.as_str().ok_or_else(error)?.to_ascii_lowercase();
+            if !matches!(header.as_str(), "authorization" | "x-api-key" | "api-key") {
+                return Err(error());
+            }
+        }
+        if let Some(prefix) = obj.get("authPrefix") {
+            let prefix = prefix.as_str().ok_or_else(error)?;
+            if prefix.len() > 32 || prefix.chars().any(char::is_control) {
+                return Err(error());
+            }
+        }
+        if let Some(format) = obj.get("format") {
+            if !matches!(
+                format.as_str(),
+                Some("standard" | "budget" | "openrouter-credits")
+            ) {
+                return Err(error());
+            }
+        }
+        if let Some(unit) = obj.get("unit") {
+            if !matches!(unit.as_str(), Some("ratio" | "percent" | "amount")) {
+                return Err(error());
+            }
+        }
+        if let Some(window) = obj.get("window") {
+            let window = window.as_str().ok_or_else(error)?;
+            if window.trim().is_empty()
+                || window.chars().count() > 80
+                || window.chars().any(char::is_control)
+            {
+                return Err(error());
+            }
+        }
+        for key in [
+            "windowsPath",
+            "remainingPath",
+            "totalPath",
+            "resetAtPath",
+            "timestampPath",
+            "windowPath",
+        ] {
+            if let Some(path) = obj.get(key) {
+                if !path.as_str().is_some_and(valid_path_text) {
+                    return Err(error());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn save(
@@ -319,6 +498,7 @@ pub(super) async fn save(
             sync_project_settings(&ui, &state).await;
         } else if !project {
             sync_settings(&ui, &state).await;
+            sync_footer(&ui, &state).await;
         }
     });
 }

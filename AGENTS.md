@@ -43,7 +43,7 @@
 完整细则见 [架构、桥接协议与数据约定](docs/architecture.md) 与 [错误处理、日志与安全边界](docs/errors.md)。
 
 - **不修改 Pi 核心**：每个会话以真实 `pi --mode rpc` 子进程运行，禁止传递 `--no-extensions`，保持对用户扩展、包、技能与 MCP 服务的完整兼容。
-- **桥接扩展自包含与休眠保护**：`pi-desktop-bridge` 仅在 `PI_DESKTOP_BRIDGE=1` 时激活；不依赖任何第三方扩展，不读写 `footer.json`，不硬编码第三方 Provider 或扩展名称。
+- **桥接扩展自包含与休眠保护**：`pi-desktop-bridge` 仅在 `PI_DESKTOP_BRIDGE=1` 时激活；不依赖任何第三方扩展，不读写 `footer.json`，不硬编码第三方扩展名称；额度模块仅保留明确列出的内置 provider 适配表。
 - **敏感信息零暴露**：严禁读取、序列化、记录或展示 `auth.json` 凭据；模型目录返回的字面量 API Key 必须脱敏；配置文件写入使用原子合并并保留未知键。
 - **严格 LF JSONL 帧格式**：RPC stdin/stdout 仅以 `\n` 分隔记录，不得按 `U+2028`、`U+2029` 或其他 Unicode 分隔符断行。
 - **动态模型实时一致**：以 `modelRegistry` 作为可用模型实时来源，配合 `modelsSignature` 摘要变化检测、打开选择器时的 stale-while-revalidate 刷新及优先活跃会话 worker 查询目录。

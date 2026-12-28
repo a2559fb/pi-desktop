@@ -63,14 +63,19 @@ export class TelemetryTracker {
   private cachedBranch: string | undefined;
   private cachedBranchTime = 0;
 
-  mergeQuotas(rows: TelemetrySnapshot["quotas"], mode: "merge" | "http" | "remote" | "provider" = "merge"): void {
-    const fresh = new Set(rows.map(q => `${q.provider}\0${q.source}\0${q.window}`));
+  mergeQuotas(rows: TelemetrySnapshot["quotas"], mode: "merge" | "http" | "remote" | "provider" | "api" = "merge", scopeProvider?: string, scopeOrigin?: string): void {
+    const fresh = new Set(rows.map(q => `${q.provider}\0${q.source}\0${q.origin ?? ""}\0${q.window}`));
     const providers = new Set(rows.map(q => q.provider));
+    if (scopeProvider) providers.add(scopeProvider);
     const replaced = (q: TelemetrySnapshot["quotas"][number]) =>
-      mode === "provider" ? providers.has(q.provider) || rows.length === 0
+      mode === "provider"
+        ? scopeProvider
+          ? q.provider === scopeProvider && q.origin === (scopeOrigin ?? "event")
+          : true
         : mode === "http" ? providers.has(q.provider) && q.source === "HTTP"
-        : mode === "remote" ? providers.has(q.provider) && (q.source === "Key" || q.source === "Account")
-        : fresh.has(`${q.provider}\0${q.source}\0${q.window}`);
+        : mode === "remote" ? providers.has(q.provider) && (q.source === "Key" || q.source === "Account") && (!scopeOrigin || q.origin === scopeOrigin)
+        : mode === "api" ? providers.has(q.provider) && q.source === "API" && (!scopeOrigin || q.origin === scopeOrigin)
+        : fresh.has(`${q.provider}\0${q.source}\0${q.origin ?? ""}\0${q.window}`);
     this.quotas = this.quotas.filter(q => !replaced(q)).concat(rows);
   }
 
@@ -236,7 +241,7 @@ export class TelemetryTracker {
       cacheHit: typeof this.cacheHit === "number" && Number.isFinite(this.cacheHit) ? Number(this.cacheHit.toFixed(1)) : undefined,
       route: this.route,
       orchestration: this.orchestration?.(ctx),
-      quotas: this.quotas.filter(q => q.provider === ctx.model?.provider),
+      quotas: this.quotas,
       activeTools,
       allTools,
       contextUsage: rawCtxUsage

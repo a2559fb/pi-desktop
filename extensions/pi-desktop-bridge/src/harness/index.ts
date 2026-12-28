@@ -24,10 +24,10 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
   const memory = config.memory.enabled ? installMemory(pi, config.memory.autoRecall) : undefined;
   const history = config.history ? installHistory(pi) : undefined;
   const models = installModels(pi, config.models, { tracker, clampThinkingLevel });
-  if (config.quota && tracker) installQuota(pi, (ctx, rows, mode) => {
-    tracker.mergeQuotas(rows, mode);
+  if (config.quota && tracker) installQuota(pi, (ctx, rows, mode, provider, origin) => {
+    tracker.mergeQuotas(rows, mode, provider, origin);
     tracker.emit(pi, ctx, true);
-  });
+  }, { config });
   const files = explorer(pi, config.workspace);
   const git = gitPanel(pi, config.workspace);
   if (!tracker && (config.workspace.files || config.workspace.git)) workspace(pi);

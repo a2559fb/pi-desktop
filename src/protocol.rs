@@ -335,6 +335,170 @@ pub struct QuotaWindow {
     pub timestamp: i64,
     #[serde(default, rename = "resetAt")]
     pub reset_at: i64,
+    #[serde(default)]
+    pub origin: String,
+}
+
+fn quota_reset_ms(value: &Value) -> i64 {
+    let numeric = match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok().or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(s.trim())
+                .ok()
+                .map(|dt| dt.timestamp_millis() as f64)
+        }),
+        _ => None,
+    };
+    match numeric {
+        Some(v) if v.is_finite() && v > 0.0 => {
+            if v > 1_000_000_000_000.0 {
+                v.round() as i64
+            } else {
+                (v * 1000.0).round() as i64
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Parse a provider quota snapshot broadcast through extension `setStatus`.
+/// Key contract: `quota:<provider>` (provider non-empty, max 128 chars).
+/// Value contract: `{ "timestamp"?: ms, "windows": [{ "window": string,
+/// "remaining": 0..1, "resetAt"?: seconds|ms|ISO, "timestamp"?: ms }] }`.
+/// `windows: []` clears the provider snapshot. Invalid rows are discarded.
+pub fn parse_quota_broadcast(key: &str, text: &str) -> Option<(String, Vec<QuotaWindow>)> {
+    let provider = key.strip_prefix("quota:")?.trim();
+    if provider.is_empty()
+        || provider.chars().count() > 128
+        || provider.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let root: Value = serde_json::from_str(text).ok()?;
+    let obj = root.as_object()?;
+    let windows = obj.get("windows")?.as_array()?;
+    if windows.len() > 64 {
+        return None;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let base_ts = obj
+        .get("timestamp")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as i64)
+        .unwrap_or(now);
+    let mut rows = vec![];
+    for item in windows {
+        let Some(row) = item.as_object() else {
+            continue;
+        };
+        let Some(window) = row
+            .get("window")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        let window: String = window.chars().take(80).collect();
+        if window.is_empty() {
+            continue;
+        }
+        let Some(remaining) = row
+            .get("remaining")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        else {
+            continue;
+        };
+        let timestamp = row
+            .get("timestamp")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v as i64)
+            .unwrap_or(base_ts);
+        let reset_at = row.get("resetAt").map(quota_reset_ms).unwrap_or(0);
+        rows.push(QuotaWindow {
+            provider: provider.to_string(),
+            window,
+            remaining: remaining as f32,
+            source: "Broadcast".to_string(),
+            timestamp,
+            reset_at,
+            origin: format!("broadcast:{provider}"),
+        });
+    }
+    Some((provider.to_string(), rows))
+}
+
+pub fn valid_quota_url(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > 2048
+        || raw.trim() != raw
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let (https, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = raw.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let Some(end) = stripped.find(']') else {
+            return false;
+        };
+        let host = &stripped[..end];
+        if host.is_empty()
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return false;
+        }
+        let after = &stripped[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else if let Some(port) = after.strip_prefix(':') {
+            Some(port)
+        } else {
+            return false;
+        };
+        (format!("[{host}]"), port)
+    } else {
+        let mut pieces = authority.split(':');
+        let host = pieces.next().unwrap_or("");
+        let port = pieces.next();
+        if pieces.next().is_some()
+            || host.is_empty()
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+        {
+            return false;
+        }
+        (host.to_string(), port)
+    };
+    if let Some(port) = port
+        && (port.is_empty()
+            || port.len() > 5
+            || !port.chars().all(|c| c.is_ascii_digit())
+            || port.parse::<u16>().is_err())
+    {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    if https {
+        !host.is_empty()
+    } else {
+        matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

@@ -13,7 +13,7 @@
 
 ## 入口与配置
 
-- **全局设置 → 工作台 / 对话辅助 / 工具与上下文 / 扩展**：[能力设置](../ui/components/harness_settings.slint)把增强能力融入正常设置分类，每项仍可独立关闭；常规页提供一键关闭全部增强能力，不删除已保存的模型、提示词、技能或审批规则。默认全部关闭。开启至少一项工作台功能后，对话标题旁才显示扳手；工作台顶栏只显示启用的页面。文件历史从会话树进入，订阅额度在用量统计中查看。
+- **全局设置 → 工作台 / 对话辅助 / 工具与上下文 / 扩展**：[能力设置](../ui/components/harness_settings.slint)把增强能力融入正常设置分类，每项仍可独立关闭；常规页提供一键关闭全部增强能力，不删除已保存的模型、提示词、技能或审批规则。默认全部关闭。开启至少一项工作台功能后，对话标题旁才显示扳手；工作台顶栏只显示启用的页面。文件历史从会话树进入，订阅额度在上下文窗口弹窗中查看。
 - **项目设置**：只覆盖已启用角色的模型和思考强度、附加提示词、技能及模板路径、排除的技能。模型选择器选继承或清空文本字段可恢复全局值。[配置](../extensions/pi-desktop-bridge/src/harness/config.ts)保存在 Pi 用户目录的 `pi-harness.json`，`projects` 按有效工作目录索引，多文件夹项目使用聚合工作区路径。仓库中的 `.pi` 不能替代用户的能力开关或审批策略。
 - **运行时**：控制进程用 `config-get`、`config-set` 读写配置。校验合并、原子替换后，[桌面端](../src/ui_bridge/harness.rs)在受影响的会话空闲时重载并重新握手。配置损坏时组合入口阻止工具调用，不自动重置审批规则；修复文件后重载。
 - **独立使用**：普通 Pi 可从仓库根目录运行 `pi -e ./extensions/pi-desktop-bridge/src/harness/index.ts`。也可用 `-e` 单独加载具备默认入口的模块，保留相邻依赖，不与组合入口重复加载。直接加载记忆、历史即显式启用，其他入口读取对应配置。目录由 `PI_CODING_AGENT_DIR` 指定，默认 `~/.pi/agent`。PTY 与额度展示属于桌面端。
@@ -25,7 +25,7 @@
 | [工具](../extensions/pi-desktop-bridge/src/harness/tools.ts) | `tools.ask`、`tools.todo`；模型通过 `ask` 请求选择或文本，`todo` 管理分支任务，用户通过 `/todos` 查看 |
 | [历史](../extensions/pi-desktop-bridge/src/harness/history.ts) | `history`；原生会话树切换节点与分叉，`history:revert` 回退当前分支文件，命令 `/file-history list`、`/file-history revert [检查点 ID]` |
 | [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search`、`branch_read` |
-| [订阅额度](../extensions/pi-desktop-bridge/src/harness/quota.ts) | `quota`；仅由桌面会话进程采集，随内置遥测更新 |
+| [订阅额度](../extensions/pi-desktop-bridge/src/harness/quota.ts) | `quota`、`quotaProviders`、`quotaApis`；内置响应头与主动查询、状态广播和自定义 HTTP API 统一在上下文窗口弹窗展示；详见[统一用量与订阅窗口](#统一用量与订阅窗口) |
 | [模型](../extensions/pi-desktop-bridge/src/harness/models.ts) | `models.mode`、`models.roles`（主流程使用 `plan`、`executor`；`explorer` 仅供显式 subagent，`side`、`title` 用于辅助请求；旧 `review` 字段保留读取但不参与主流程）、`models.efforts`、`models.maxCalls`、`models.side`、`models.title`；固定角色注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，在模型选择器顶部常驻展示，使用设置中配置的角色方案；所有模式始终提供无工具 `subagent` 工具（`consult/create/send/list/close`）；`/team`、`/side`、工作台 `side` |
 | [权限](../extensions/pi-desktop-bridge/src/harness/permissions.ts) | `permissions.enabled`、`permissions.default`、`permissions.rules`；`/permissions` 查看，`/permissions reset` 清除临时授权 |
 | [定制](../extensions/pi-desktop-bridge/src/harness/customize.ts) | `customize.enabled`；`/customize` 查看策略。`skillPaths`、`promptPaths` 只加载绝对路径；`disabledSkills` 按名过滤技能并拦截显式调用；`prompt` 追加指南；`compaction` 支持 `native`、`manual` 和 `confirm`，手动压缩始终可用 |
@@ -71,10 +71,11 @@
 
 ## 统一用量与订阅窗口
 
-- 用量统计按会话文件聚合。TPS 根据提供方输出令牌数和流式耗时计算，缺少数据不按字符数猜测。上下文窗口弹层展示当前 provider 能确定的额度窗口（例如 5 小时/每周额度的剩余比例与重置时间）；没有可信额度数据时不显示额度行，也不推定存在限制或用费用/Token 估算余额。扩展广播直接并入输入框上方状态栏右端，不再单独占用一行；设置页将左侧状态栏、右侧状态项与上下文窗口分成三处独立配置。右侧状态项（原生右侧遥测与广播，不含项目名/分支等左侧项和具有独立弹窗的上下文窗口）使用下拉框选择直接显示、仅展开显示或完全隐藏；点击状态栏右端只展开查看当前可见项，不承担配置入口。
-- 开启订阅额度后，统计页展示当前会话服务商报告的窗口、剩余百分比、来源和采样时间，不随历史日期范围变化。解析 Codex 的 `x-codex-*-used-percent` 和 Anthropic 的 `anthropic-ratelimit-unified-*-utilization`，不把 RPM、TPM 或本地费用换算为订阅额度。无有效数据时不推测余额。普通响应窗口按服务商、来源和窗口更新，缺少响应头不视为额度消失；无法确认物理模型的虚拟路由响应不归属到当前服务商。
-- 桌面不为特定 provider 硬编码额度端点或读取凭据。桥接扩展统一消费两类来源：Pi 内置 provider 适配器在 `after_provider_response` 暴露的额度响应头（Codex 的 used-percent/window-minutes/reset-at 与 Anthropic unified 的 utilization/reset），以及其他扩展通过 Pi 公共事件总线 `pi.events` 发布的 `provider:quota` 标准化快照。事件格式为 `{ provider, timestamp?, windows: [{ window, remaining, source?, timestamp?, resetAt? }] }`，其中 `remaining` 为 0..1 比例，`source` 可区分 Key、Account 或 Provider，`resetAt` 可为毫秒/秒时间戳或 ISO 时间；空窗口列表清除该 provider 的旧快照，非法字段会被丢弃。provider 扩展必须使用自己的授权获取额度，不向桌面或桥接传递密钥。
-- `PI_OFFLINE=1` 时响应头仍可被动采集，但扩展不应发起主动额度查询。桌面只显示当前活动 provider 的额度窗口，不跨 provider 或来源补算；额度响应头与 `provider:quota` 快照更新各自来源并保留独立采样时间，原始响应和令牌不进入桌面协议。
+- 用量统计按会话文件聚合。TPS 根据提供方输出令牌数和流式耗时计算，缺少数据不按字符数猜测。所有 provider 的额度统一展示在上下文窗口弹窗：provider 作为子标题，一个时间窗口占一行，显示剩余比例与右侧圆环（与上下文圆环样式一致）、来源及可用的重置时间；列表过长时弹窗内滚动。没有可信额度数据时不显示额度行，也不推定存在限制或用费用/Token 估算余额。扩展广播仍可直接并入输入框上方状态栏右端；设置页将左侧状态栏、右侧状态项与上下文窗口分成三处独立配置，右侧状态项（原生右侧遥测与广播，不含项目名/分支等左侧项和具有独立弹窗的上下文窗口）使用下拉框选择直接显示、仅展开显示或完全隐藏。
+- 额度来源包括：内置响应头（Codex `x-codex-*-used-percent`、window-minutes、reset-at 与 Anthropic `anthropic-ratelimit-unified-*-utilization`、reset）、内置 OpenRouter 额度查询（`GET https://openrouter.ai/api/v1/credits`，仅当当前 provider 为 `openrouter` 时使用环境变量 `OPENROUTER_API_KEY`）、Pi 事件总线 `provider:quota`、扩展状态广播 `setStatus("quota:<provider>", JSON)`，以及用户自定义 HTTP API。不把 RPM、TPM 或本地费用换算为订阅额度；虚拟路由响应不归属到当前服务商。同一 provider 的同一窗口只占一行，优先采用时间戳较新的采样，时间相同按 HTTP、Key/Account/API、Broadcast 顺序选择。
+- 事件总线格式为 `{ provider, timestamp?, windows: [{ window, remaining, source?, timestamp?, resetAt? }] }`，其中 `remaining` 为 0..1 比例，`resetAt` 可为毫秒/秒时间戳或 ISO 时间；空窗口列表清除该 provider 的事件快照，不影响响应头或自定义 API 来源，非法字段丢弃。状态广播使用键 `quota:<provider>`，值为 `{ timestamp?, windows: [{ window, remaining, resetAt?, timestamp? }] }`（不重复写 provider）；清空该状态键或发送空 `windows` 都会清除该 provider 的广播额度，非法广播不会进入普通状态栏。原始响应、配额内容和令牌不进入桌面协议或日志。
+- 全局设置中 `quota` 为总开关，`quotaProviders` 按 provider 保存布尔值（缺省开启，`false` 关闭该 provider 的展示与主动查询），设置页列出已知及已配置的 provider 供逐项开关。`quotaApis` 是自定义 API 数组，每项为 `{ provider, url, env?, authHeader?, authPrefix?, format?, window?, windowsPath?, remainingPath?, totalPath?, resetAtPath?, timestampPath?, windowPath?, unit? }`：`env` 是保存密钥的环境变量名（不使用 `auth.json`），只允许 `Authorization`/`x-api-key`/`api-key` 且默认前缀为 `Bearer `（非 Authorization 头默认为空）；`format` 支持 `standard`（默认读取 `windows` 或 `remainingPath`）、`openrouter-credits` 和 `budget`；JSON 路径用点分隔且不得包含原型链字段。响应值 `remaining` 为 0..1，或用 `remainingPath` 配合 `totalPath` 计算比例、`unit: "percent"` 除以 100。自定义与内置 OpenRouter 请求只允许 HTTPS 或本机 HTTP，超时 8 秒、响应上限 256 KiB、禁止重定向，每 5 分钟刷新且相同目标最短间隔 60 秒；自定义 API 的有效响应更新 `API` 来源，失败或无法解析的响应保留上次快照，有效空窗口清除该来源；内置 OpenRouter 更新 `Account` 来源。
+- `PI_OFFLINE=1` 时不发起内置或自定义主动查询，仍可被动采集响应头并接收广播。令牌只从环境变量进入请求头，不保存到桌面配置、不进入遥测或错误提示；配置写入时校验 URL、字段和环境变量名。
 - 已压缩上下文只显示压缩标记与 Token 统计，不展开完整压缩摘要；独立对话列表支持一键折叠/展开；标题栏的会话树与工作台按钮与窗口控制按钮一起右对齐。
 
 ## 验证

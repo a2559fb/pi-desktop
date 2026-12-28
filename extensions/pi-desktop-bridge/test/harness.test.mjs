@@ -10,7 +10,7 @@ import { installHistory } from "../src/harness/history.ts";
 import { installMemory } from "../src/harness/memory.ts";
 import { installModels } from "../src/harness/models.ts";
 import { installPermissions } from "../src/harness/permissions.ts";
-import { budgetWindows, responseWindows, parseProviderQuotaEvent, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
+import { budgetWindows, responseWindows, parseProviderQuotaEvent, parseQuotaPayload, validateQuotaApis, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
 import { estimateMessagesTokens, projectRoleContext } from "../src/harness/role-context.ts";
 import { explorer, workspacePanel, workspaceSuffix } from "../src/harness/workspace.ts";
 import { TelemetryTracker } from "../src/telemetry.ts";
@@ -826,7 +826,7 @@ test("provider quota events are validated and kept separate from response header
   ctx.model = { provider:"fixture", id:"main", api:"openai", contextWindow:8192 };
   const published = [];
   t.mock.timers.enable({apis:["Date"]});
-  installQuota(pi, (_ctx, rows, mode) => published.push([rows, mode]));
+  installQuota(pi, (_ctx, rows, mode, provider) => published.push([rows, mode, provider]));
   await events.session_start({}, ctx);
   const payload = { provider:"fixture", timestamp:1234, windows:[{window:"5h", remaining:0.75, source:"Key", resetAt:1700000200}, {window:"7d", remaining:1.2, source:"Bad"}, {window:"", remaining:0.5}] };
   const parsed = parseProviderQuotaEvent(payload);
@@ -836,7 +836,7 @@ test("provider quota events are validated and kept separate from response header
   assert.deepEqual(published.at(-1)[0].map(r=>[r.provider,r.window,r.remaining,r.source]), [["fixture","5h",0.75,"Key"]]);
   assert.equal(published.at(-1)[1], "provider");
   pi.events.emit(PROVIDER_QUOTA_EVENT, {provider:"other", windows:[{window:"5h", remaining:0.2}]});
-  assert.equal(published.at(-1)[0][0].provider, "fixture");
+  assert.deepEqual([published.at(-1)[0][0].provider, published.at(-1)[1], published.at(-1)[2]], ["other", "provider", "other"]);
   events.model_select({}, {...ctx, model:{provider:"other", id:"x", api:"openai"}});
   assert.equal(published.at(-1)[0][0].provider, "other");
   assert.deepEqual(responseWindows("test",{"x-ratelimit-remaining-requests":"80"}),[]);
@@ -861,14 +861,123 @@ test("quota merges independent windows, clears one source and stops waiting for 
   assert.equal(tracker.quotas.length,0);
   const {pi,ctx,events}=harness(t);
   t.mock.timers.enable({apis:["Date"]});
-  installQuota(pi,(_ctx,rows,mode)=>tracker.mergeQuotas(rows,mode));
+  installQuota(pi,(_ctx,rows,mode,provider)=>tracker.mergeQuotas(rows,mode,provider));
   ctx.model={provider:"test",id:"fixture",api:"openai"};
   await events.session_start({},ctx);
   assert.deepEqual(tracker.quotas,[]);
   pi.events.emit(PROVIDER_QUOTA_EVENT,{provider:"test",timestamp:1,windows:[{window:"5h",remaining:0.4,source:"Key"}]});
   assert.deepEqual(tracker.quotas.map(q=>[q.provider,q.window,q.remaining]),[["test","5h",0.4]]);
+  tracker.mergeQuotas([{...row("5h", "API"), provider:"other"}], "api", "other");
+  tracker.mergeQuotas([], "provider", "test");
+  assert.deepEqual(tracker.quotas.map(q => [q.provider, q.source]), [["other", "API"]]);
+  tracker.mergeQuotas([], "api", "other");
+  assert.deepEqual(tracker.quotas, []);
   pi.events.emit(PROVIDER_QUOTA_EVENT,{provider:"test",timestamp:2,windows:[]});
   assert.deepEqual(tracker.quotas,[]);
+  tracker.mergeQuotas([{...row("5h", "HTTP"), origin:"http"}]);
+  tracker.mergeQuotas([{...row("5h", "Key"), origin:"event"}], "provider", "test", "event");
+  assert.deepEqual(tracker.quotas.map(q => [q.source, q.origin]), [["HTTP", "http"], ["Key", "event"]]);
+  tracker.mergeQuotas([], "provider", "test", "event");
+  assert.deepEqual(tracker.quotas.map(q => [q.source, q.origin]), [["HTTP", "http"]]);
+  tracker.mergeQuotas([{...row("5h", "API"), origin:"api:a"}], "api", "test", "api:a");
+  tracker.mergeQuotas([{...row("7d", "API"), origin:"api:b"}], "api", "test", "api:b");
+  tracker.mergeQuotas([], "api", "test", "api:a");
+  assert.deepEqual(tracker.quotas.map(q => [q.window, q.origin]).sort(), [["5h", "http"], ["7d", "api:b"]]);
+});
+
+test("custom quota APIs validate config, parse mapped payloads and poll with env auth only", async t => {
+  const api = { provider: "custom", url: "https://quota.example.test/usage", env: "TEST_QUOTA_KEY", window: "month", remainingPath: "data.remaining", totalPath: "data.total", unit: "amount", resetAtPath: "data.reset" };
+  assert.equal(validateQuotaApis([api]).length, 1);
+  for (const bad of [
+    { ...api, url: "http://quota.example.test/usage" },
+    { ...api, url: "https://user:pass@quota.example.test/usage" },
+    { ...api, env: "BAD-ENV" },
+    { ...api, authHeader: "Cookie" },
+    { ...api, remainingPath: "data.__proto__.x" },
+    { ...api, unknown: true },
+  ]) assert.throws(() => validateQuotaApis([bad]));
+  assert.deepEqual(parseQuotaPayload("custom", api, { data: { remaining: 25, total: 100, reset: 1700000000 } }, 99).map(r => [r.window, r.remaining, r.source, r.timestamp, r.resetAt]), [["month", .25, "API", 99, 1700000000000]]);
+  assert.deepEqual(parseQuotaPayload("custom", { provider: "custom", url: "https://quota.example.test/usage", windowsPath: "windows" }, { windows: [{ window: "5h", remaining: .4, resetAt: "2026-01-02T03:04:05Z" }, { window: "bad", remaining: 2 }] }, 99).map(r => [r.window, r.remaining, r.resetAt]), [["5h", .4, Date.parse("2026-01-02T03:04:05Z")]]);
+  assert.deepEqual(parseQuotaPayload("custom", { ...api, format: "openrouter-credits", window: "Credits" }, { data: { total_credits: 10, total_usage: 7.5 } }, 99).map(r => [r.window, r.remaining]), [["Credits", .25]]);
+  assert.deepEqual(parseQuotaPayload("custom", { provider: "custom", url: "https://quota.example.test/usage", format: "budget" }, { info: { budget_limits: [{ budget_duration: "1d", max_budget: 20 }], budget_limits_usage: { "1d": { current_spend: 5 } } } }, 99).map(r => [r.window, r.remaining, r.source]), [["24h", .75, "API"]]);
+
+  const { pi, ctx, events } = harness(t);
+  const oldKey = process.env.TEST_QUOTA_KEY, oldOffline = process.env.PI_OFFLINE;
+  process.env.TEST_QUOTA_KEY = "test-secret-value";
+  delete process.env.PI_OFFLINE;
+  t.after(() => { if (oldKey === undefined) delete process.env.TEST_QUOTA_KEY; else process.env.TEST_QUOTA_KEY = oldKey; if (oldOffline === undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE = oldOffline; });
+  ctx.model = { provider: "custom", id: "main", api: "openai" };
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push([url, init]);
+    return { ok: true, headers: { get: () => null }, body: null, text: async () => JSON.stringify({ windows: [{ window: "5h", remaining: .6 }] }) };
+  };
+  const published = [], origins = [];
+  const standardApi = { provider: "custom", url: api.url, env: api.env };
+  installQuota(pi, (_ctx, rows, mode, provider, origin) => { published.push([rows, mode, provider]); origins.push(origin); }, { config: { quotaApis: [standardApi] }, fetch: fetchImpl });
+  await events.session_start({}, ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], api.url);
+  assert.equal(calls[0][1].headers.Authorization, "Bearer test-secret-value");
+  assert.equal(calls[0][1].redirect, "error");
+  assert.deepEqual(published.at(-1).map((v, i) => i === 0 ? v.map(r => [r.provider, r.window, r.remaining, r.source]) : v), [[["custom", "5h", .6, "API"]], "api", "custom"]);
+  assert.equal(origins.at(-1), "api:0");
+  events.session_shutdown({});
+
+  let disabledCalls = 0;
+  installQuota(pi, () => {}, { config: { quotaProviders: { custom: false }, quotaApis: [api] }, fetch: async () => { disabledCalls++; throw new Error("unexpected"); } });
+  await events.session_start({}, ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disabledCalls, 0);
+  events.session_shutdown({});
+
+  process.env.PI_OFFLINE = "1";
+  let offlineCalls = 0;
+  installQuota(pi, () => {}, { config: { quotaApis: [standardApi] }, fetch: async () => { offlineCalls++; throw new Error("unexpected"); } });
+  await events.session_start({}, ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(offlineCalls, 0);
+  events.session_shutdown({});
+});
+
+test("built-in OpenRouter quota query uses env auth and the account source", async t => {
+  const { pi, ctx, events } = harness(t);
+  const oldKey = process.env.OPENROUTER_API_KEY, oldOffline = process.env.PI_OFFLINE;
+  process.env.OPENROUTER_API_KEY = "openrouter-test-secret";
+  delete process.env.PI_OFFLINE;
+  t.after(() => { if (oldKey === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = oldKey; if (oldOffline === undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE = oldOffline; });
+  ctx.model = { provider: "openrouter", id: "main", api: "openai" };
+  const calls = [], published = [];
+  installQuota(pi, (_ctx, rows, mode, provider) => published.push([rows, mode, provider]), {
+    fetch: async (url, init) => {
+      calls.push([url, init]);
+      return { ok: true, headers: { get: () => null }, body: null, text: async () => JSON.stringify({ data: { total_credits: 10, total_usage: 2.5 } }) };
+    },
+  });
+  await events.session_start({}, ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "https://openrouter.ai/api/v1/credits");
+  assert.equal(calls[0][1].headers.Authorization, "Bearer openrouter-test-secret");
+  assert.equal(calls[0][1].redirect, "error");
+  assert.deepEqual(published.at(-1)[0].map(r => [r.provider, r.window, r.remaining, r.source]), [["openrouter", "Credits", .75, "Account"]]);
+  assert.equal(published.at(-1)[1], "remote");
+  events.session_shutdown({});
+});
+
+test("provider quota events published before session start are replayed once context exists", async t => {
+  const { pi, ctx, events } = harness(t);
+  const published = [];
+  installQuota(pi, (_ctx, rows, mode, provider, origin) => published.push([rows, mode, provider, origin]));
+  pi.events.emit(PROVIDER_QUOTA_EVENT, { provider: "early", timestamp: 5, windows: [{ window: "5h", remaining: .8 }] });
+  assert.equal(published.length, 0);
+  ctx.model = { provider: "fixture", id: "main", api: "openai" };
+  await events.session_start({}, ctx);
+  assert.deepEqual(published.at(-1).map((v, i) => i === 0 ? v.map(r => [r.provider, r.window, r.remaining, r.origin]) : v), [[["early", "5h", .8, "event"]], "provider", "early", "event"]);
+  events.session_shutdown({});
 });
 
 test("TPS uses provider output, not extension statuses, resets on next stream", t => {

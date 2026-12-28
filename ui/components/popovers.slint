@@ -4,6 +4,7 @@ import {
     ModelOptionItem,
     ProjectPickerOption,
     StatusEntryItem,
+    QuotaWindowItem,
     StatusKvItem,
     ThinkingLevelOptionItem,
 } from "../types.slint";
@@ -12,7 +13,7 @@ import { ActionButton, FlatInput, IconButton, RingProgress, ScrollView } from "c
 export component ContextUsagePopover inherits Rectangle {
     in property <bool> open: false;
     in property <ContextPopoverData> data;
-    in property <[StatusKvItem]> quotas;
+    in property <[QuotaWindowItem]> quotas;
     in property <length> anchor-right-x: 900px;
     in property <length> anchor-bottom-y: 744px;
 
@@ -160,16 +161,50 @@ export component ContextUsagePopover inherits Rectangle {
                 if root.quotas.length > 0 : VerticalLayout {
                     spacing: 7px;
                     Text { text: @tr("Provider quota"); font-size: 12px; font-weight: 500; color: Theme.text-muted; }
-                    for q in root.quotas : VerticalLayout {
-                        spacing: 3px;
-                        HorizontalLayout {
-                            height: 18px; spacing: 8px;
-                            Text { text: q.key; font-size: 11.5px; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            Text { text: q.value; font-size: 12px; font-weight: 600; color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success; vertical-alignment: center; }
-                        }
-                        if q.has-percent : Rectangle {
-                            height: 4px; border-radius: 2px; background: Theme.chart-track; clip: true;
-                            Rectangle { height: parent.height; width: parent.width * Math.clamp(q.percent, 0.0, 1.0); background: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success; }
+                    quota-scroll := ScrollView {
+                        width: parent.width;
+                        height: Math.min(224px, root.quotas.length * 44px + 32px);
+                        VerticalLayout {
+                            width: quota-scroll.visible-width;
+                            spacing: 5px;
+                            for q in root.quotas : VerticalLayout {
+                                spacing: 3px;
+                                if q.show-provider : Text {
+                                    text: q.provider;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    height: 34px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        Text { text: q.title; font-size: 12.5px; color: Theme.text-primary; overflow: elide; }
+                                        if q.detail != "" : Text { text: q.detail; font-size: 11px; color: Theme.text-muted; overflow: elide; }
+                                    }
+                                    Text {
+                                        text: q.percent-label;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RingProgress {
+                                            size: 20px;
+                                            stroke-width: 2px;
+                                            value: q.remaining;
+                                            ring-color: q.tone == "error" ? Theme.error : q.tone == "warning" ? Theme.warning : Theme.success;
+                                            track-color: Theme.ring-track-idle;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

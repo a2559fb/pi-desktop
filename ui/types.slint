@@ -229,6 +229,16 @@ export struct StatusKvItem {
     hidden: bool,
 }
 
+export struct QuotaWindowItem {
+    provider: string,
+    show-provider: bool,
+    title: string,
+    detail: string,
+    percent-label: string,
+    remaining: float,
+    tone: string,
+}
+
 export struct SettingToggleItem {
     key: string,
     label: string,

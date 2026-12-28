@@ -22,11 +22,11 @@ use crate::{
     AttachmentChipItem, BreakdownRowItem, CatalogModelItem, CatalogProviderItem, ChatTurnItem,
     CommandDialogItem, CommandSuggestionItem, ContextPopoverData, DailyMetricBar, EffortMapRow,
     ExtensionDialogState, LiveActivityItem, MainWindow, MarkdownBlockItem, MarkdownListRow,
-    ModelOptionItem, ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, SessionListItem,
-    SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusEntryItem, StatusKvItem,
-    StringEntryItem, TableRowItem, ThinkingLevelOptionItem, ToastItem, TodoDisplayItem,
-    ToolCallViewItem, TreeNodeItem, TreeProcessItem, TurnSegmentItem, WidgetCardItem,
-    WorkEntryItem,
+    ModelOptionItem, ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, QuotaWindowItem,
+    SessionListItem, SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusEntryItem,
+    StatusKvItem, StringEntryItem, TableRowItem, ThinkingLevelOptionItem, ToastItem,
+    TodoDisplayItem, ToolCallViewItem, TreeNodeItem, TreeProcessItem, TurnSegmentItem,
+    WidgetCardItem, WorkEntryItem,
 };
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
@@ -1376,12 +1376,32 @@ async fn handle_extension_ui(
             if let Some(key) = req.status_key {
                 let mut st = state.lock().await;
                 if let Some(sv) = st.sessions.get_mut(&session_key) {
-                    match req.status_text {
-                        Some(text) if !text.is_empty() => {
-                            sv.statuses.insert(key, text);
+                    if let Some(provider) = key.strip_prefix("quota:") {
+                        let provider = provider.trim().to_string();
+                        match req.status_text {
+                            Some(text) if !text.is_empty() => {
+                                if let Some((parsed_provider, rows)) =
+                                    pi_desktop::protocol::parse_quota_broadcast(&key, &text)
+                                {
+                                    sv.broadcast_quotas
+                                        .retain(|q| q.provider != parsed_provider);
+                                    sv.broadcast_quotas.extend(rows);
+                                    sv.statuses.remove(&format!("quota:{parsed_provider}"));
+                                }
+                            }
+                            _ => {
+                                sv.broadcast_quotas.retain(|q| q.provider != provider);
+                                sv.statuses.remove(&key);
+                            }
                         }
-                        _ => {
-                            sv.statuses.remove(&key);
+                    } else {
+                        match req.status_text {
+                            Some(text) if !text.is_empty() => {
+                                sv.statuses.insert(key, text);
+                            }
+                            _ => {
+                                sv.statuses.remove(&key);
+                            }
                         }
                     }
                 }
@@ -5349,17 +5369,12 @@ async fn handle_ui_command(
             });
         }
         UiCommand::Workbench(request) => request.dispatch(ui.clone(), state.clone(), pool.clone()),
-        UiCommand::HarnessSave(project, key, text) => {
-            harness::save(
-                ui,
-                pool,
-                state,
-                toasts,
-                project,
-                harness::patch(project, &key, &text),
-            )
-            .await
-        }
+        UiCommand::HarnessSave(project, key, text) => match harness::patch(project, &key, &text) {
+            Ok(patch) => {
+                harness::save(ui, pool, state, toasts, project, patch).await;
+            }
+            Err(message) => push_toast(&ui, &toasts, message, "error").await,
+        },
         UiCommand::ExtDialogValue(key, id, val) => {
             resolve_active_dialog(ui, pool, state, key, id, DialogReply::Value(val)).await;
         }
@@ -10605,34 +10620,54 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 .unwrap_or_default(),
             speed_tools_sub,
         };
-        let dispatch = sv.and_then(orchestration);
-        let active_provider = dispatch
-            .and_then(|o| o.model.split_once('/').map(|(p, _)| p))
-            .or_else(|| {
-                sv.and_then(|s| {
-                    s.state
-                        .model
-                        .as_ref()
-                        .map(|m| m.provider.as_str())
-                        .or_else(|| s.telemetry.provider.as_deref())
-                })
-            })
-            .unwrap_or("");
-        let active_quotas: Vec<pi_desktop::protocol::QuotaWindow> = sv
-            .map(|v| {
-                v.telemetry
-                    .quotas
-                    .iter()
-                    .filter(|q| active_provider.is_empty() || q.provider == active_provider)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let quotas: Vec<pi_desktop::protocol::QuotaWindow> = if let Some(v) = sv {
+            let cfg = &st.config.harness["config"];
+            let enabled = cfg.get("quota").and_then(Value::as_bool).unwrap_or(false);
+            if !enabled {
+                vec![]
+            } else {
+                let disabled: HashSet<&str> = cfg
+                    .get("quotaProviders")
+                    .and_then(Value::as_object)
+                    .map(|map| {
+                        map.iter()
+                            .filter(|(_, value)| value.as_bool() == Some(false))
+                            .map(|(name, _)| name.as_str())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let priority = |source: &str| match source {
+                    "Broadcast" => 0,
+                    "HTTP" => 3,
+                    "Key" | "Account" | "API" => 2,
+                    _ => 1,
+                };
+                let mut selected: BTreeMap<(String, String), pi_desktop::protocol::QuotaWindow> =
+                    BTreeMap::new();
+                for q in v.telemetry.quotas.iter().chain(v.broadcast_quotas.iter()) {
+                    if disabled.contains(q.provider.as_str()) || q.provider.trim().is_empty() {
+                        continue;
+                    }
+                    let key = (q.provider.clone(), q.window.clone());
+                    let replace = selected.get(&key).is_none_or(|old| {
+                        q.timestamp > old.timestamp
+                            || (q.timestamp == old.timestamp
+                                && priority(&q.source) > priority(&old.source))
+                    });
+                    if replace {
+                        selected.insert(key, q.clone());
+                    }
+                }
+                selected.into_values().collect()
+            }
+        } else {
+            vec![]
+        };
         (
             rendered,
             status_kvs,
             pop,
-            active_quotas,
+            quotas,
             left_entries,
             right_entries,
             visible_entries,
@@ -10717,44 +10752,44 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 {
                     u.set_status_visible_entries(model);
                 }
-                let quota_items = quotas
-                    .into_iter()
-                    .map(|q| {
-                        let source = if q.source == "Account" {
-                            tr("Account", "账户")
+                let mut quota_items = Vec::with_capacity(quotas.len());
+                let mut previous_provider = String::new();
+                for q in quotas {
+                    let source = match q.source.as_str() {
+                        "Account" => tr("Account", "账户").to_string(),
+                        "Broadcast" => tr("Broadcast", "状态广播").to_string(),
+                        "API" => tr("Custom API", "自定义 API").to_string(),
+                        "Provider" => tr("Provider", "扩展").to_string(),
+                        other => other.to_string(),
+                    };
+                    let mut detail = source;
+                    if q.reset_at > 0
+                        && let Some(v) = chrono::DateTime::from_timestamp_millis(q.reset_at)
+                    {
+                        detail.push_str(&format!(
+                            " · {} {}",
+                            tr("resets", "重置于"),
+                            v.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+                        ));
+                    }
+                    let show_provider = q.provider != previous_provider;
+                    previous_provider = q.provider.clone();
+                    quota_items.push(QuotaWindowItem {
+                        provider: SharedString::from(q.provider),
+                        show_provider,
+                        title: SharedString::from(q.window),
+                        detail: SharedString::from(detail),
+                        percent_label: SharedString::from(format!("{:.0}%", 100.0 * q.remaining)),
+                        remaining: q.remaining,
+                        tone: SharedString::from(if q.remaining < 0.1 {
+                            "error"
+                        } else if q.remaining < 0.25 {
+                            "warning"
                         } else {
-                            q.source.as_str()
-                        };
-                        let reset = if q.reset_at > 0 {
-                            chrono::DateTime::from_timestamp_millis(q.reset_at)
-                                .map(|v| {
-                                    format!(
-                                        " · {} {}",
-                                        tr("resets", "重置于"),
-                                        v.with_timezone(&chrono::Local).format("%m-%d %H:%M")
-                                    )
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
-                        StatusKvItem {
-                            key: format!("{} · {} · {}", q.provider, q.window, source).into(),
-                            value: format!("{:.0}%{}", 100.0 * q.remaining, reset).into(),
-                            percent: q.remaining,
-                            has_percent: true,
-                            hidden: false,
-                            tone: if q.remaining < 0.1 {
-                                "error"
-                            } else if q.remaining < 0.25 {
-                                "warning"
-                            } else {
-                                "success"
-                            }
-                            .into(),
-                        }
-                    })
-                    .collect();
+                            "success"
+                        }),
+                    });
+                }
                 if let Some(model) = update_vec_model_in_place(&u.get_quotas(), quota_items) {
                     u.set_quotas(model);
                 }
@@ -10975,6 +11010,48 @@ pub(crate) fn preview_harness(project: bool) -> crate::HarnessSettings {
 async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     let st = state.lock().await;
     let harness_config = st.config.clone();
+    let mut known_providers = std::collections::BTreeSet::new();
+    if let Some(map) = harness_config.harness["config"]
+        .get("quotaProviders")
+        .and_then(Value::as_object)
+    {
+        known_providers.extend(map.keys().cloned());
+    }
+    if let Some(apis) = harness_config.harness["config"]
+        .get("quotaApis")
+        .and_then(Value::as_array)
+    {
+        known_providers.extend(
+            apis.iter()
+                .filter_map(|api| api.get("provider").and_then(Value::as_str))
+                .map(String::from),
+        );
+    }
+    if let Some(provider) = st
+        .config
+        .global_settings
+        .get("defaultProvider")
+        .and_then(Value::as_str)
+        && !provider.is_empty()
+    {
+        known_providers.insert(provider.to_string());
+    }
+    for sv in st.sessions.values() {
+        known_providers.extend(
+            sv.telemetry
+                .quotas
+                .iter()
+                .chain(sv.broadcast_quotas.iter())
+                .map(|q| q.provider.clone()),
+        );
+        known_providers.extend(sv.telemetry.provider.clone());
+        known_providers.extend(sv.state.model.as_ref().map(|m| m.provider.clone()));
+        known_providers.extend(sv.available_models.iter().map(|m| m.provider.clone()));
+    }
+    let known_providers: Vec<String> = known_providers
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .collect();
     let src = &st.config.global_settings;
 
     let get_str = |obj: &Value, k: &str, def: &str| -> String {
@@ -11195,7 +11272,11 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     provider_options,
                 ))));
                 u.set_settings_model_options(ModelRc::from(Rc::new(VecModel::from(model_options))));
-                u.set_harness(harness::settings(&harness_config, false));
+                u.set_harness(harness::settings_with_providers(
+                    &harness_config,
+                    false,
+                    &known_providers,
+                ));
                 u.set_settings_default_provider(SharedString::from(default_provider));
                 u.set_settings_default_model(SharedString::from(default_model));
                 u.set_settings_default_model_display(SharedString::from(default_model_display));

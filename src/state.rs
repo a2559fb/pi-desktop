@@ -117,6 +117,8 @@ pub struct SessionViewState {
     pub steering_queue: Vec<String>,
     pub follow_up_queue: Vec<String>,
     pub statuses: HashMap<String, String>,
+    /// Quota snapshots broadcast through `setStatus("quota:<provider>", ...)`.
+    pub broadcast_quotas: Vec<crate::protocol::QuotaWindow>,
     pub widgets: BTreeMap<String, WidgetState>,
     pub pending_dialogs: Vec<ExtensionUiRequest>,
     pub is_streaming: bool,

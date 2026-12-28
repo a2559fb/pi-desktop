@@ -24,6 +24,7 @@ import {
     StatusChipItem,
     StatusEntryItem,
     StatusKvItem,
+    QuotaWindowItem,
     StringEntryItem,
     ThinkingLevelOptionItem,
     ToastItem,
@@ -247,7 +248,7 @@ export component MainWindow inherits Window {
     in-out property <[BreakdownRowItem]> by-project;
     in-out property <[BreakdownRowItem]> top-tools;
     in-out property <[StatusKvItem]> live-statuses;
-    in-out property <[StatusKvItem]> quotas;
+    in-out property <[QuotaWindowItem]> quotas;
 
     // Global Settings State
     in-out property <int> settings-tab: 0;
@@ -880,8 +881,6 @@ export component MainWindow inherits Window {
                         by-model: root.by-model;
                         by-project: root.by-project;
                         top-tools: root.top-tools;
-                        quotas: root.quotas;
-                        quota-enabled: root.harness.quota;
 
                         range-changed(r) => {
                             root.analytics-range = r;

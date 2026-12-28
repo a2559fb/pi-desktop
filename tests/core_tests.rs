@@ -553,3 +553,43 @@ async fn live_rpc_worker_and_session_pool_with_bridge() {
     pool.shutdown_all().await;
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn quota_status_broadcast_contract_is_strict_and_scoped() {
+    use pi_desktop::protocol::{parse_quota_broadcast, valid_quota_url};
+    let (provider, rows) = parse_quota_broadcast(
+        "quota:my-provider",
+        r#"{"timestamp":1700000000000,"windows":[{"window":"5h","remaining":0.75,"resetAt":1700000200},{"window":"bad","remaining":1.5},{"window":"","remaining":0.2}]}"#,
+    )
+    .expect("valid broadcast");
+    assert_eq!(provider, "my-provider");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].window, "5h");
+    assert_eq!(rows[0].source, "Broadcast");
+    assert_eq!(rows[0].timestamp, 1700000000000);
+    assert_eq!(rows[0].reset_at, 1700000200000);
+    assert!(
+        parse_quota_broadcast("quota:my-provider", r#"{"windows":[]}"#)
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    assert!(parse_quota_broadcast("status:my-provider", r#"{"windows":[]}"#).is_none());
+    assert!(parse_quota_broadcast("quota:", r#"{"windows":[]}"#).is_none());
+    assert!(parse_quota_broadcast("quota:x", "not json").is_none());
+    assert!(
+        parse_quota_broadcast("quota:x", r#"{"windows":[]}"#)
+            .unwrap()
+            .1
+            .len()
+            == 0
+    );
+
+    assert!(valid_quota_url("https://api.example.test/quota"));
+    assert!(valid_quota_url("http://127.0.0.1:8080/quota"));
+    assert!(valid_quota_url("http://[::1]/quota"));
+    assert!(!valid_quota_url("http://api.example.test/quota"));
+    assert!(!valid_quota_url("https://user:pass@api.example.test/quota"));
+    assert!(!valid_quota_url("file:///tmp/quota"));
+    assert!(!valid_quota_url("https://api.example.test/\n"));
+}

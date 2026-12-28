@@ -62,8 +62,6 @@ export component AnalyticsView inherits Rectangle {
     in property <[BreakdownRowItem]> by-model;
     in property <[BreakdownRowItem]> by-project;
     in property <[BreakdownRowItem]> top-tools;
-    in property <[StatusKvItem]> quotas;
-    in property <bool> quota-enabled;
 
     callback range-changed(string);
     callback refresh;
@@ -266,32 +264,6 @@ export component AnalyticsView inherits Rectangle {
                 }
             }
 
-            if root.quota-enabled && root.quotas.length > 0 : SectionCard {
-                title: @tr("Subscription quota");
-                subtitle: root.quotas.length == 0 ? @tr("No quota reported by the current provider") : @tr("Remaining by window · independent of the selected date range");
-                for kv in root.quotas : HorizontalLayout {
-                    height: 28px;
-                    alignment: space-between;
-                    Text {
-                        text: kv.key;
-                        font-family: Theme.font-mono;
-                        font-size: 13px;
-                        color: Theme.text-secondary;
-                        vertical-alignment: center;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 6px; width: 160px; border-radius: 3px; background: Theme.ring-track-idle;
-                            Rectangle { x: 0px; width: parent.width * kv.percent; border-radius: 3px; background: kv.tone == "error" ? Theme.error : kv.tone == "warning" ? Theme.warning : Theme.success; }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        TagBadge { label: kv.value; tone: kv.tone; }
-                    }
-                }
-            }
 
             // Model & Project Breakdown
             HorizontalLayout {

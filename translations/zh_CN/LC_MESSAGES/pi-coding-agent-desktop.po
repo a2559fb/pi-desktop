@@ -1359,3 +1359,24 @@ msgstr "编辑并重发"
 
 msgid "Todo"
 msgstr "Todo"
+
+msgid "Provider-reported windows in the Context Window popover; never guessed from local cost or rate limits"
+msgstr "在上下文窗口弹窗中展示服务商报告的额度窗口，不根据本地费用或限速推测"
+
+msgid "Shown in the Context Window popover. Providers without native support can broadcast setStatus key quota:<provider> or publish provider:quota on the extension event bus."
+msgstr "在上下文窗口弹窗中展示。没有内置支持的 provider 可通过 setStatus 键 quota:<provider> 广播，或在扩展事件总线发布 provider:quota。"
+
+msgid "Providers appear here after they report quota data or after a custom API is configured."
+msgstr "provider 报告额度数据或配置自定义 API 后会显示在这里。"
+
+msgid "Custom quota HTTP APIs (JSON array)"
+msgstr "自定义额度 HTTP API（JSON 数组）"
+
+msgid "Each entry reads provider, url, optional env (environment variable name for the key), format, window and JSON mapping paths. Only HTTPS or localhost HTTP is allowed; credentials stay in environment variables."
+msgstr "每项填写 provider、url，可选 env（密钥所在环境变量名）、format、window 及 JSON 映射路径。只允许 HTTPS 或本机 HTTP，凭据仅从环境变量读取。"
+
+msgid "Broadcast"
+msgstr "状态广播"
+
+msgid "Custom API"
+msgstr "自定义 API"

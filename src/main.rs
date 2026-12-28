@@ -802,21 +802,32 @@ fn populate_preview_data(ui: &MainWindow) {
         speed_tools_sub: "64.2 tok/s · 12 tool calls".into(),
     });
     ui.set_quotas(ModelRc::from(Rc::new(VecModel::from(vec![
-        StatusKvItem {
-            key: "fixture · 5h · HTTP".into(),
-            value: "67% · resets 12-28 18:00".into(),
+        QuotaWindowItem {
+            provider: "openai-codex".into(),
+            show_provider: true,
+            title: "5h".into(),
+            detail: "HTTP · resets 12-28 18:00".into(),
+            percent_label: "67%".into(),
+            remaining: 0.67,
             tone: "success".into(),
-            has_percent: true,
-            percent: 0.67,
-            hidden: false,
         },
-        StatusKvItem {
-            key: "fixture · 7d · HTTP".into(),
-            value: "64% · resets 01-03 00:00".into(),
+        QuotaWindowItem {
+            provider: "openai-codex".into(),
+            show_provider: false,
+            title: "7d".into(),
+            detail: "HTTP · resets 01-03 00:00".into(),
+            percent_label: "64%".into(),
+            remaining: 0.64,
             tone: "success".into(),
-            has_percent: true,
-            percent: 0.64,
-            hidden: false,
+        },
+        QuotaWindowItem {
+            provider: "openrouter".into(),
+            show_provider: true,
+            title: "Credits".into(),
+            detail: "Custom API".into(),
+            percent_label: "40%".into(),
+            remaining: 0.40,
+            tone: "warning".into(),
         },
     ]))));
     ui.set_live_statuses(ModelRc::from(Rc::new(VecModel::from(vec![
@@ -1581,6 +1592,27 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
             .collect::<Vec<_>>(),
         ))),
         quota: true,
+        quota_providers: ModelRc::from(Rc::new(VecModel::from(vec![
+            SettingToggleItem {
+                key: "openai-codex".into(),
+                label: "openai-codex".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            SettingToggleItem {
+                key: "openrouter".into(),
+                label: "openrouter".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            SettingToggleItem {
+                key: "my-provider".into(),
+                label: "my-provider".into(),
+                enabled: false,
+                ..Default::default()
+            },
+        ]))),
+        quota_apis: "[\n  {\n    \"provider\": \"my-provider\",\n    \"url\": \"https://api.example.test/quota\",\n    \"env\": \"MY_PROVIDER_API_KEY\",\n    \"window\": \"5h\"\n  }\n]".into(),
         terminal: true,
         ..Default::default()
     });

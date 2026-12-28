@@ -5,12 +5,15 @@ import { mergePreservingUnknown, writeJsonAtomic } from "../config-core.ts";
 import type { ModelOptions } from "./models.ts";
 import type { PermissionOptions } from "./permissions.ts";
 import type { CustomOptions } from "./customize.ts";
+import { validateQuotaApis, type QuotaApiConfig } from "./quota.ts";
 
 export interface HarnessOptions {
   tools: { ask: boolean; todo: boolean };
   workspace: { files: boolean; git: boolean; terminal: boolean };
   history: boolean;
   quota: boolean;
+  quotaProviders: Record<string, boolean>;
+  quotaApis: QuotaApiConfig[];
   memory: { enabled: boolean; autoRecall: boolean };
   models: ModelOptions;
   permissions: PermissionOptions;
@@ -22,6 +25,8 @@ export const defaults: HarnessOptions = {
   workspace: { files: false, git: false, terminal: false },
   history: false,
   quota: false,
+  quotaProviders: {},
+  quotaApis: [],
   memory: { enabled: false, autoRecall: false },
   models: { mode: "off", efforts: {}, roles: { plan: "", executor: "", review: "", explorer: "", side: "", title: "" }, side: false, title: false, maxCalls: 4 },
   permissions: { enabled: false, default: "ask", rules: { read: "allow", ls: "allow", ask: "allow", todo: "allow" } },
@@ -39,7 +44,7 @@ function invalid(key: string): never { throw new Error(`Invalid pi-harness.json:
 
 function check(value: unknown, shape: unknown, key: string): void {
   if (Array.isArray(shape)) {
-    if (!Array.isArray(value) || !value.every(v => typeof v === "string")) invalid(key);
+    if (!Array.isArray(value)) invalid(key);
   } else if (object(shape)) {
     if (!object(value)) invalid(key);
     for (const [k, v] of Object.entries(shape)) check(value[k], v, `${key}.${k}`);
@@ -51,6 +56,12 @@ export function parseHarness(raw: unknown): HarnessOptions {
   const merged = mergePreservingUnknown(structuredClone(defaults) as unknown as Dict, raw);
   check(merged, defaults, "config");
   const config = merged as unknown as HarnessOptions;
+  for (const list of [config.customize.skillPaths, config.customize.promptPaths, config.customize.disabledSkills]) {
+    if (!list.every(v => typeof v === "string")) invalid("customize");
+  }
+  if (!object(config.quotaProviders) || Object.entries(config.quotaProviders).some(([key, value]) =>
+    !key.trim() || key.length > 128 || /[\u0000-\u001f\u007f]/.test(key) || typeof value !== "boolean")) invalid("quotaProviders");
+  config.quotaApis = validateQuotaApis(config.quotaApis);
   // Migrate the former code role name without dropping unknown user fields.
   const legacyRole = (merged.models as unknown as {roles?: Record<string, unknown>}).roles?.code;
   if (typeof legacyRole === "string" && legacyRole && !config.models.roles.executor) config.models.roles.executor = legacyRole;
