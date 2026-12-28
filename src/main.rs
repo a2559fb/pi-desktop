@@ -1958,22 +1958,20 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_workbench_open(false);
     ui.set_theme_mode("light".into());
 
-    ui.set_tree_nodes(slint::ModelRc::from(Rc::new(slint::VecModel::from(
-        (1..=12).map(|n| {
-            let assistant = n % 2 == 0;
-            TreeNodeItem {
-                role: if assistant { "assistant".into() } else { "user".into() },
-                label: if assistant { format!("模型输出 {}: 已定位并修复布局问题，附上验证结果。", n / 2) } else { format!("用户消息 {}: 请调整这一处实现", (n + 1) / 2) }.into(),
-                detail: if assistant && n <= 10 { format!("过程 · 思考 · edit · bash\n\n完整模型输出 {}：折叠的过程详情和输出文本。", n / 2) } else { String::new() }.into(),
-                kind: if assistant && n <= 10 { "process".into() } else { "message".into() },
-                depth: 0,
-                is_leaf: n == 12,
-                ..Default::default()
-            }
-        }).collect::<Vec<_>>(),
-    ))));
-    ui.set_tree_modal_open(true);
+    let fork_nodes: Vec<TreeNodeItem> = (1..=12)
+        .rev()
+        .map(|n| TreeNodeItem {
+            role: "user".into(),
+            label: format!("用户消息 {n}：请调整这一处实现并说明修改原因。").into(),
+            kind: "message".into(),
+            depth: 0,
+            is_leaf: n == 1,
+            ..Default::default()
+        })
+        .collect();
+    ui.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(fork_nodes))));
     ui.set_fork_only(true);
+    ui.set_tree_modal_open(true);
     for theme in ["light", "dark"] {
         ui.set_theme_mode(theme.into());
         render_frame_ppm(
@@ -1986,6 +1984,123 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     }
     ui.set_tree_modal_open(false);
     ui.set_fork_only(false);
+
+    let build_tree_preview = |expanded: bool| -> Vec<TreeNodeItem> {
+        let process_items = vec![
+            TreeProcessItem {
+                kind: "thinking".into(),
+                title: "思考".into(),
+                summary: "".into(),
+                detail: "先核对主对话中的折叠方式，再调整会话树：消息正文保持可见，思考与工具调用合并为一行过程摘要。".into(),
+                is_error: false,
+            },
+            TreeProcessItem {
+                kind: "tool".into(),
+                title: "read".into(),
+                summary: "ui/components/modals.slint".into(),
+                detail: "参数\n{\n  \"path\": \"ui/components/modals.slint\"\n}\n\n输出\n已读取会话树组件。".into(),
+                is_error: false,
+            },
+            TreeProcessItem {
+                kind: "tool".into(),
+                title: "bash".into(),
+                summary: "cargo test --offline".into(),
+                detail: "参数\n{\n  \"command\": \"cargo test --offline\"\n}\n\n输出\ntest result: ok. 124 passed; 0 failed".into(),
+                is_error: false,
+            },
+        ];
+        let process_only_items = vec![
+            TreeProcessItem {
+                kind: "thinking".into(),
+                title: "思考".into(),
+                summary: "".into(),
+                detail: "确认仅有思考或工具调用、没有正文的模型节点仍然保留。".into(),
+                is_error: false,
+            },
+            TreeProcessItem {
+                kind: "tool".into(),
+                title: "bash".into(),
+                summary: "git status -sb".into(),
+                detail: "参数\n{\n  \"command\": \"git status -sb\"\n}\n\n输出\n## dev/v0.2.0...origin/dev/v0.2.0".into(),
+                is_error: false,
+            },
+        ];
+        let mut rows = vec![
+            TreeNodeItem {
+                role: "user".into(),
+                label: "请调整对话树界面，默认只显示用户消息和模型输出。".into(),
+                kind: "message".into(),
+                depth: 0,
+                ..Default::default()
+            },
+            TreeNodeItem {
+                role: "assistant".into(),
+                label: "已调整会话树的折叠逻辑：模型输出保持可见，思考与工具调用合并为一行过程摘要，默认收起。".into(),
+                kind: "message".into(),
+                depth: 1,
+                expanded,
+                process_summary: "过程 · 思考 · read · bash".into(),
+                process_items: ModelRc::from(Rc::new(VecModel::from(process_items))),
+                ..Default::default()
+            },
+            TreeNodeItem {
+                role: "文件".into(),
+                label: "检查点 · 2".into(),
+                kind: "checkpoint".into(),
+                depth: 2,
+                checkpoint: true,
+                ..Default::default()
+            },
+            TreeNodeItem {
+                role: "记忆".into(),
+                label: "分支记忆".into(),
+                kind: "memory".into(),
+                depth: 3,
+                ..Default::default()
+            },
+            TreeNodeItem {
+                role: "user".into(),
+                label: "再补一条仅有思考与工具调用、没有正文的模型消息，确认不会丢失节点。".into(),
+                kind: "message".into(),
+                depth: 4,
+                ..Default::default()
+            },
+            TreeNodeItem {
+                role: "assistant".into(),
+                label: "".into(),
+                kind: "process".into(),
+                depth: 5,
+                is_leaf: true,
+                process_summary: "过程 · 思考 · bash".into(),
+                process_items: ModelRc::from(Rc::new(VecModel::from(process_only_items))),
+                ..Default::default()
+            },
+        ];
+        if expanded {
+            // Keep the expanded-detail preview fully visible without scrolling past it.
+            rows.truncate(2);
+            rows[1].is_leaf = true;
+        }
+        rows
+    };
+    for (expanded, prefix) in [(false, "tree"), (true, "tree_expanded")] {
+        ui.set_tree_modal_open(false);
+        ui.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(build_tree_preview(
+            expanded,
+        )))));
+        ui.set_tree_modal_open(true);
+        for theme in ["light", "dark"] {
+            ui.set_theme_mode(theme.into());
+            render_frame_ppm(
+                &window,
+                width as usize,
+                height as usize,
+                &out_dir.join(format!("{prefix}_{theme}.ppm")),
+            )
+            .expect("write tree preview");
+        }
+    }
+    ui.set_tree_modal_open(false);
     ui.set_theme_mode("light".into());
 
     let preview_commands = [

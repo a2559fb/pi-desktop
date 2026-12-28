@@ -287,6 +287,122 @@ fn checkpoints_can_only_be_reverted_on_the_current_branch() {
     );
 }
 
+#[test]
+fn ordered_entries_hide_internal_rows_and_attach_tool_results() {
+    let entries = vec![
+        json!({"id":"u1","parentId":null,"type":"message","message":{"role":"user","content":"hello"}}),
+        json!({"id":"m1","parentId":"u1","type":"model_change","provider":"p","modelId":"m"}),
+        json!({"id":"a1","parentId":"m1","type":"message","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"hidden thought"},
+            {"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"ls"}},
+            {"type":"text","text":"visible answer"}
+        ]}}),
+        json!({"id":"r1","parentId":"a1","type":"message","message":{
+            "role":"toolResult","toolCallId":"call-1",
+            "content":[{"type":"text","text":"tool output"}]
+        }}),
+        json!({"id":"l1","parentId":"r1","type":"label","targetId":"a1","label":"bookmark"}),
+        json!({"id":"c1","parentId":"l1","type":"compaction","summary":"hidden summary","tokensBefore":12345}),
+        json!({"id":"u2","parentId":"c1","type":"message","message":{"role":"user","content":[
+            {"type":"text","text":"next question"},
+            {"type":"image","data":"ignored"}
+        ]}}),
+        json!({"id":"a2","parentId":"u2","type":"message","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"only thought"},
+            {"type":"toolCall","id":"call-2","name":"bash","arguments":{"command":"pwd"}},
+            {"type":"toolCall","id":"call-3","name":"read","arguments":{"path":"src/main.rs"}}
+        ]}}),
+    ];
+    let rows = ordered_entries(entries, "a2");
+    let ids: Vec<_> = rows.iter().map(|row| row.entry_id.as_str()).collect();
+    assert_eq!(ids, vec!["u1", "a1", "c1", "u2", "a2"]);
+    assert_eq!(
+        rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert!(rows[4].is_leaf);
+    assert_eq!(rows[1].label, "visible answer");
+    assert_eq!(rows[1].process_items.len(), 2);
+    let tool = &rows[1].process_items[1];
+    assert_eq!(tool.title, "bash");
+    assert!(tool.detail.contains("\"command\": \"ls\""));
+    assert!(tool.detail.contains("tool output"));
+    assert!(rows[2].label.contains("12"));
+    assert!(!rows[2].label.contains("hidden summary"));
+    assert!(rows[3].label.contains("next question"));
+    assert_eq!(rows[4].label, "");
+    assert_eq!(rows[4].kind, "process");
+    assert_eq!(rows[4].process_items.len(), 3);
+    assert!(rows[4].process_summary.contains("bash"));
+    assert!(rows[4].process_summary.contains("read"));
+}
+
+#[test]
+fn ordered_entries_merge_linear_process_runs_only() {
+    let chain = vec![
+        json!({"id":"u1","parentId":null,"type":"message","message":{"role":"user","content":"go"}}),
+        json!({"id":"a1","parentId":"u1","type":"message","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"step 1"},
+            {"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}
+        ]}}),
+        json!({"id":"r1","parentId":"a1","type":"message","message":{
+            "role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"ok 1"}]
+        }}),
+        json!({"id":"a2","parentId":"r1","type":"message","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"step 2"},
+            {"type":"toolCall","id":"c2","name":"read","arguments":{"path":"a.rs"}}
+        ]}}),
+        json!({"id":"r2","parentId":"a2","type":"message","message":{
+            "role":"toolResult","toolCallId":"c2","content":[{"type":"text","text":"ok 2"}]
+        }}),
+        json!({"id":"a3","parentId":"r2","type":"message","message":{
+            "role":"assistant","content":[{"type":"text","text":"final"}]
+        }}),
+    ];
+    let rows = ordered_entries(chain, "a3");
+    let ids: Vec<_> = rows.iter().map(|row| row.entry_id.as_str()).collect();
+    assert_eq!(ids, vec!["u1", "a1", "a3"]);
+    assert_eq!(
+        rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert!(rows[2].is_leaf);
+    assert_eq!(rows[1].kind, "process");
+    assert_eq!(rows[1].process_items.len(), 4);
+    assert!(rows[1].process_summary.contains("bash"));
+    assert!(rows[1].process_summary.contains("read"));
+    let detail = &rows[1].process_items[3].detail;
+    assert!(detail.contains("ok 2"));
+    assert!(!detail.contains("ok 1"));
+
+    let branched = vec![
+        json!({"id":"u1","parentId":null,"type":"message","message":{"role":"user","content":"go"}}),
+        json!({"id":"a1","parentId":"u1","type":"message","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"first"}
+        ]}}),
+        json!({"id":"a2","parentId":"a1","type":"message","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"branch point"},
+            {"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}
+        ]}}),
+        json!({"id":"a3","parentId":"a2","type":"message","message":{
+            "role":"assistant","content":[{"type":"text","text":"main"}]
+        }}),
+        json!({"id":"b1","parentId":"a2","type":"message","message":{
+            "role":"assistant","content":[{"type":"text","text":"alternative"}]
+        }}),
+    ];
+    let rows = ordered_entries(branched, "a3");
+    let ids: Vec<_> = rows.iter().map(|row| row.entry_id.as_str()).collect();
+    assert_eq!(ids, vec!["u1", "a1", "a2", "a3", "b1"]);
+    assert_eq!(
+        rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 3]
+    );
+    assert_eq!(rows[1].process_items.len(), 1);
+    assert_eq!(rows[2].process_items.len(), 2);
+    assert!(!rows[1].process_summary.contains("bash"));
+}
+
 #[tokio::test]
 async fn live_commands_and_branch_identity() {
     let root = std::env::temp_dir().join(format!("pi-commands-{}", Uuid::new_v4()));

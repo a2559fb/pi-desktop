@@ -25,7 +25,8 @@ use crate::{
     ModelOptionItem, ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, SessionListItem,
     SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusEntryItem, StatusKvItem,
     StringEntryItem, TableRowItem, ThinkingLevelOptionItem, ToastItem, TodoDisplayItem,
-    ToolCallViewItem, TreeNodeItem, TurnSegmentItem, WidgetCardItem, WorkEntryItem,
+    ToolCallViewItem, TreeNodeItem, TreeProcessItem, TurnSegmentItem, WidgetCardItem,
+    WorkEntryItem,
 };
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
@@ -6102,32 +6103,79 @@ mod window_tests {
     #[test]
     fn session_tree_default_rows_only_messages_and_fold_process() {
         use serde_json::json;
+        use std::collections::HashMap;
         let tree = json!([{
             "entry": {"id":"u1","type":"message","message":{"role":"user","content":"hello"}},
             "children": [{
                 "entry": {"id":"a1","type":"message","message":{"role":"assistant","content":[
                     {"type":"thinking","thinking":"hidden thought"},
-                    {"type":"toolCall","name":"bash","arguments":{}},
+                    {"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"echo hi"}},
                     {"type":"text","text":"visible answer"}
                 ]}},
-                "children": []
+                "children": [{
+                    "entry": {"id":"r1","type":"message","message":{
+                        "role":"toolResult","toolCallId":"call-1",
+                        "content":[{"type":"text","text":"tool output"}]
+                    }},
+                    "children": []
+                }]
+            }]
+        }]);
+        let tree = tree.as_array().unwrap();
+        let mut results = HashMap::new();
+        super::collect_tree_tool_results_nested(tree, &mut results);
+        let mut out = Vec::new();
+        super::flatten_tree_nodes(tree, 0, "a1", &results, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].role, "user");
+        assert_eq!(out[0].label, "hello");
+        assert_eq!(out[0].kind, "message");
+        assert_eq!(out[1].role, "assistant");
+        assert_eq!(out[1].label, "visible answer");
+        assert_eq!(out[1].kind, "message");
+        assert!(out[1].process_summary.contains("bash"));
+        assert!(!out[1].label.contains("hidden thought"));
+        assert!(!out[1].process_summary.contains("hidden thought"));
+        let items = &out[1].process_items;
+        assert_eq!(items.len(), 2);
+        let thinking = &items[0];
+        assert_eq!(thinking.kind, "thinking");
+        assert!(thinking.detail.contains("hidden thought"));
+        let tool = &items[1];
+        assert_eq!(tool.kind, "tool");
+        assert_eq!(tool.title, "bash");
+        assert!(tool.detail.contains("echo hi"));
+        assert!(tool.detail.contains("tool output"));
+    }
+
+    #[test]
+    fn session_tree_keeps_process_only_assistant_and_skips_internal_entries() {
+        use serde_json::json;
+        use std::collections::HashMap;
+        let tree = json!([{
+            "entry": {"id":"m0","type":"model_change","provider":"p","modelId":"m"},
+            "children": [{
+                "entry": {"id":"u1","type":"message","message":{"role":"user","content":"question"}},
+                "children": [{
+                    "entry": {"id":"a1","type":"message","message":{"role":"assistant","content":[
+                        {"type":"thinking","thinking":"private reasoning"},
+                        {"type":"toolCall","id":"call-2","name":"read","arguments":{"path":"src/main.rs"}}
+                    ]}},
+                    "children": []
+                }]
             }]
         }]);
         let mut out = Vec::new();
-        super::flatten_tree_nodes(tree.as_array().unwrap(), 0, "a1", &mut out);
+        super::flatten_tree_nodes(tree.as_array().unwrap(), 0, "a1", &HashMap::new(), &mut out);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].role, "user");
-        assert_eq!(out[1].role, "assistant");
-        assert_eq!(out[1].label, "visible answer");
+        assert_eq!(out[0].entry_id, "u1");
+        assert_eq!(out[0].depth, 0);
+        assert_eq!(out[1].entry_id, "a1");
+        assert_eq!(out[1].depth, 1);
+        assert_eq!(out[1].label, "");
         assert_eq!(out[1].kind, "process");
-        assert!(
-            !out.iter()
-                .any(|n| n.label.contains("bash") && n.kind != "process")
-        );
-        assert!(out[1].detail.contains("思考"));
-        assert!(out[1].detail.contains("bash"));
-        assert!(!out[1].label.contains("hidden thought"));
-        assert!(out[1].detail.contains("visible answer"));
+        assert_eq!(out[1].process_items.len(), 2);
+        assert!(!out.iter().any(|n| n.entry_id == "m0"));
     }
 
     #[test]
@@ -7755,137 +7803,659 @@ async fn sync_models_catalog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>
     });
 }
 
-fn flatten_tree_nodes(arr: &[Value], depth: i32, leaf_id: &str, out: &mut Vec<TreeNodeItem>) {
-    let clip = |text: String, max: usize| text.chars().take(max).collect::<String>();
-    for node in arr {
-        if let Some(entry) = node.get("entry") {
-            let entry_id = entry
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let etype = entry
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("entry");
-            let mut nodes: Vec<(String, String, String, String)> = Vec::new();
-            if etype == "message" {
-                let msg = entry.get("message");
-                let role = msg
-                    .and_then(|m| m.get("role"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("msg");
-                let text = msg
-                    .and_then(|m| m.get("content"))
-                    .map(|content| {
-                        if let Some(s) = content.as_str() {
-                            s.to_string()
-                        } else if let Some(blocks) = content.as_array() {
-                            blocks
-                                .iter()
-                                .filter(|b| b["type"] == "text")
-                                .filter_map(|b| b["text"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        } else {
-                            String::new()
-                        }
-                    })
-                    .unwrap_or_default();
-                let (thinking, tools) = msg
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_array)
-                    .map(|blocks| {
-                        (
-                            blocks.iter().filter(|b| b["type"] == "thinking").count(),
-                            blocks
-                                .iter()
-                                .filter(|b| b["type"] == "toolCall")
-                                .filter_map(|b| b["name"].as_str())
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .unwrap_or_default();
-                let has_process = thinking > 0 || !tools.is_empty();
-                if !text.trim().is_empty() {
-                    let preview = clip(text.replace(['\n', '\r'], " "), 180);
-                    let process = format!(
-                        "{}{}",
-                        if thinking > 0 {
-                            format!("{} · ", tr("Thinking", "思考"))
-                        } else {
-                            String::new()
-                        },
-                        tools.join(" · ")
-                    );
-                    let detail = if has_process {
-                        format!("{}\n\n{}", clip(process, 240), clip(text, 8000))
-                    } else {
-                        clip(text, 8000)
-                    };
-                    nodes.push((
-                        role.into(),
-                        preview,
-                        detail,
-                        if has_process {
-                            "process".into()
-                        } else {
-                            "message".into()
-                        },
-                    ));
+const TREE_MESSAGE_CHAR_LIMIT: usize = 16_000;
+const TREE_DETAIL_CHAR_LIMIT: usize = 12_000;
+
+#[derive(Clone, Default)]
+struct TreeToolResult {
+    output: String,
+    is_error: bool,
+}
+
+#[derive(Clone, Default)]
+struct TreeRowData {
+    entry_id: String,
+    depth: i32,
+    is_leaf: bool,
+    role: String,
+    label: String,
+    kind: String,
+    checkpoint: bool,
+    process_summary: String,
+    process_items: Vec<TreeProcessItem>,
+}
+
+fn clip_tree_text(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        match chars.next() {
+            Some(ch) => out.push(ch),
+            None => return out,
+        }
+    }
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn tree_content_text(content: Option<&Value>) -> String {
+    let Some(content) = content else {
+        return String::new();
+    };
+    if let Some(text) = content.as_str() {
+        return text.to_string();
+    }
+    let Some(blocks) = content.as_array() else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for block in blocks {
+        if let Some(text) = block.as_str() {
+            parts.push(text);
+        } else if let Some(text) = block.get("text").and_then(Value::as_str) {
+            parts.push(text);
+        }
+    }
+    parts.join("\n")
+}
+
+fn tree_user_content(content: Option<&Value>) -> (String, usize) {
+    let Some(content) = content else {
+        return (String::new(), 0);
+    };
+    if let Some(text) = content.as_str() {
+        return (text.to_string(), 0);
+    }
+    let Some(blocks) = content.as_array() else {
+        return (String::new(), 0);
+    };
+    let mut parts = Vec::new();
+    let mut images = 0;
+    for block in blocks {
+        if let Some(text) = block.as_str() {
+            parts.push(text.to_string());
+            continue;
+        }
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    parts.push(text.to_string());
                 }
-            } else if entry["customType"] == "harness.checkpoint" {
-                let count = entry["data"]["count"].as_u64().unwrap_or_default();
-                nodes.push((
-                    tr("Files", "文件").into(),
-                    format!("{} · {count}", tr("Checkpoint", "检查点")),
-                    String::new(),
-                    "checkpoint".into(),
-                ));
-            } else if entry["customType"] == "harness.memory" {
-                nodes.push((
-                    tr("Memory", "记忆").into(),
-                    tr("Branch note", "分支记忆").into(),
-                    String::new(),
-                    "memory".into(),
-                ));
-            } else if role_is_visible(etype) {
-                let label = node
-                    .get("label")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(etype)
-                    .to_string();
-                nodes.push((
-                    etype.into(),
-                    clip(label, 180),
-                    String::new(),
-                    "entry".into(),
-                ));
             }
-            for (role, label, detail, kind) in nodes {
-                if role != "system" {
-                    out.push(TreeNodeItem {
-                        entry_id: SharedString::from(entry_id.clone()),
-                        label: SharedString::from(label),
-                        detail: SharedString::from(detail),
-                        role: SharedString::from(role),
-                        kind: SharedString::from(kind),
-                        depth,
-                        is_leaf: entry_id == leaf_id,
-                        checkpoint: entry["customType"] == "harness.checkpoint",
-                        expanded: false,
+            Some("image") => images += 1,
+            _ => {}
+        }
+    }
+    (parts.join("\n"), images)
+}
+
+fn tree_tool_args_summary(name: &str, args: Option<&Value>) -> String {
+    let Some(obj) = args.and_then(Value::as_object) else {
+        return String::new();
+    };
+    for key in ["path", "file_path", "command", "query", "pattern", "url"] {
+        if let Some(value) = obj.get(key).and_then(Value::as_str) {
+            let one_line = value.lines().next().unwrap_or(value).trim();
+            return clip_tree_text(one_line, 72);
+        }
+    }
+    if name == "edit"
+        && let Some(path) = obj.get("Path").and_then(Value::as_str)
+    {
+        return clip_tree_text(path.trim(), 72);
+    }
+    String::new()
+}
+
+fn tree_tool_detail(args_json: &str, result: Option<&TreeToolResult>) -> String {
+    let mut parts = Vec::new();
+    let args = args_json.trim();
+    if !args.is_empty() {
+        parts.push(format!("{}\n{}", tr("Arguments", "参数"), args));
+    }
+    if let Some(result) = result {
+        let output = result.output.trim();
+        if !output.is_empty() {
+            let title = if result.is_error {
+                tr("Error output", "错误输出")
+            } else {
+                tr("Output", "输出")
+            };
+            parts.push(format!("{title}\n{output}"));
+        }
+    }
+    clip_tree_text(&parts.join("\n\n"), TREE_DETAIL_CHAR_LIMIT)
+}
+
+fn tree_assistant_content(
+    content: Option<&Value>,
+    results: &HashMap<String, TreeToolResult>,
+) -> (String, Vec<TreeProcessItem>) {
+    if let Some(text) = content.and_then(Value::as_str) {
+        return (text.to_string(), Vec::new());
+    }
+    let mut text_parts = Vec::new();
+    let mut process: Vec<TreeProcessItem> = Vec::new();
+    let mut thinking_idx: Option<usize> = None;
+    let mut thinking_parts: Vec<String> = Vec::new();
+    if let Some(blocks) = content.and_then(Value::as_array) {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text" => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        text_parts.push(text.to_string());
+                    }
+                }
+                "thinking" => {
+                    if thinking_idx.is_none() {
+                        thinking_idx = Some(process.len());
+                        process.push(TreeProcessItem {
+                            kind: "thinking".into(),
+                            title: SharedString::from(tr("Thought", "思考")),
+                            ..Default::default()
+                        });
+                    }
+                    let redacted = block
+                        .get("redacted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let raw = block
+                        .get("thinking")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let summary = block
+                        .get("thinkingSummary")
+                        .or_else(|| block.get("summary"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !redacted && !raw.is_empty() {
+                        thinking_parts.push(raw.to_string());
+                    } else if !summary.is_empty() {
+                        thinking_parts.push(summary.to_string());
+                    }
+                }
+                "toolCall" => {
+                    let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                    let name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let args = block.get("arguments");
+                    let args_json = args
+                        .and_then(|a| serde_json::to_string_pretty(a).ok())
+                        .unwrap_or_default();
+                    let result = results.get(id);
+                    process.push(TreeProcessItem {
+                        kind: "tool".into(),
+                        title: SharedString::from(if name.is_empty() {
+                            tr("Tool", "工具")
+                        } else {
+                            name
+                        }),
+                        summary: SharedString::from(tree_tool_args_summary(name, args)),
+                        detail: SharedString::from(tree_tool_detail(&args_json, result)),
+                        is_error: result.is_some_and(|res| res.is_error),
                     });
                 }
+                _ => {}
             }
         }
-        if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
-            flatten_tree_nodes(children, depth + 1, leaf_id, out);
+    }
+    if let Some(idx) = thinking_idx {
+        let detail = if thinking_parts.is_empty() {
+            tr("Thinking is hidden", "思考内容不可见").to_string()
+        } else {
+            thinking_parts.join("\n\n")
+        };
+        process[idx].detail = SharedString::from(clip_tree_text(&detail, TREE_DETAIL_CHAR_LIMIT));
+    }
+    (text_parts.join("\n\n"), process)
+}
+
+fn tree_process_summary(items: &[TreeProcessItem]) -> String {
+    let mut has_thinking = false;
+    let mut tools: Vec<(String, usize)> = Vec::new();
+    for item in items {
+        match item.kind.as_str() {
+            "thinking" => has_thinking = true,
+            "tool" => {
+                let name = item.title.as_str().trim();
+                let name = if name.is_empty() {
+                    tr("Tool", "工具")
+                } else {
+                    name
+                };
+                if let Some((_, count)) = tools.iter_mut().find(|(known, _)| known == name) {
+                    *count += 1;
+                } else {
+                    tools.push((name.to_string(), 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    if has_thinking {
+        parts.push(tr("Thought", "思考").to_string());
+    }
+    if !tools.is_empty() {
+        let mut labels: Vec<String> = tools
+            .iter()
+            .take(4)
+            .map(|(name, count)| {
+                if *count > 1 {
+                    format!("{name} ×{count}")
+                } else {
+                    name.clone()
+                }
+            })
+            .collect();
+        if tools.len() > 4 {
+            labels.push(format!("+{}", tools.len() - 4));
+        }
+        parts.push(labels.join(" · "));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} · {}", tr("Process", "过程"), parts.join(" · "))
+    }
+}
+
+fn collect_tree_tool_result(entry: &Value, out: &mut HashMap<String, TreeToolResult>) {
+    if entry.get("type").and_then(Value::as_str) != Some("message") {
+        return;
+    }
+    let Some(msg) = entry.get("message") else {
+        return;
+    };
+    if msg.get("role").and_then(Value::as_str) != Some("toolResult") {
+        return;
+    }
+    let Some(id) = msg.get("toolCallId").and_then(Value::as_str) else {
+        return;
+    };
+    out.insert(
+        id.to_string(),
+        TreeToolResult {
+            output: tree_content_text(msg.get("content")),
+            is_error: msg.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        },
+    );
+}
+
+fn collect_tree_tool_results(entries: &[Value]) -> HashMap<String, TreeToolResult> {
+    let mut out = HashMap::new();
+    for entry in entries {
+        collect_tree_tool_result(entry, &mut out);
+    }
+    out
+}
+
+fn collect_tree_tool_results_nested(arr: &[Value], out: &mut HashMap<String, TreeToolResult>) {
+    for node in arr {
+        if let Some(entry) = node.get("entry") {
+            collect_tree_tool_result(entry, out);
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            collect_tree_tool_results_nested(children, out);
         }
     }
 }
 
-fn role_is_visible(kind: &str) -> bool {
-    kind != "system"
+fn tree_compaction_row(tokens: u64) -> TreeRowData {
+    let label = if tokens > 0 {
+        format!(
+            "{} · {}",
+            tr("Context compacted", "上下文已压缩"),
+            format_compact_tokens(tokens)
+        )
+    } else {
+        tr("Context compacted", "上下文已压缩").to_string()
+    };
+    TreeRowData {
+        role: tr("Context", "上下文").into(),
+        label,
+        kind: "compaction".into(),
+        ..Default::default()
+    }
+}
+
+fn tree_custom_message_row(entry: &Value, display: bool) -> Option<TreeRowData> {
+    if !display {
+        return None;
+    }
+    let custom_type = entry
+        .get("customType")
+        .and_then(Value::as_str)
+        .unwrap_or("custom");
+    let text = tree_content_text(entry.get("content"));
+    let text = text.trim();
+    let label = if text.is_empty() {
+        custom_type.to_string()
+    } else {
+        clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
+    };
+    let role = if custom_type.is_empty() {
+        tr("Custom", "扩展").to_string()
+    } else {
+        custom_type.to_string()
+    };
+    Some(TreeRowData {
+        role,
+        label,
+        kind: "entry".into(),
+        ..Default::default()
+    })
+}
+
+fn tree_row_from_entry(
+    entry: &Value,
+    results: &HashMap<String, TreeToolResult>,
+) -> Option<TreeRowData> {
+    match entry.get("type").and_then(Value::as_str).unwrap_or("") {
+        "message" => {
+            let msg = entry.get("message")?;
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+            match role {
+                "user" => {
+                    let (text, images) = tree_user_content(msg.get("content"));
+                    let text = text.trim();
+                    let label = if text.is_empty() {
+                        if images == 0 {
+                            return None;
+                        }
+                        if images == 1 {
+                            tr("1 image", "1 张图片").to_string()
+                        } else {
+                            format!("{images} {}", tr("images", "张图片"))
+                        }
+                    } else if images == 0 {
+                        clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
+                    } else {
+                        let image_label = if images == 1 {
+                            tr("1 image", "1 张图片").to_string()
+                        } else {
+                            format!("{images} {}", tr("images", "张图片"))
+                        };
+                        format!(
+                            "{}\n{image_label}",
+                            clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
+                        )
+                    };
+                    Some(TreeRowData {
+                        role: "user".into(),
+                        label,
+                        kind: "message".into(),
+                        ..Default::default()
+                    })
+                }
+                "assistant" => {
+                    let (text, process_items) = tree_assistant_content(msg.get("content"), results);
+                    let text = text.trim();
+                    let process_summary = tree_process_summary(&process_items);
+                    if text.is_empty() && process_items.is_empty() {
+                        let error = msg
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if error.is_empty() {
+                            return None;
+                        }
+                        return Some(TreeRowData {
+                            role: "assistant".into(),
+                            label: clip_tree_text(error, TREE_MESSAGE_CHAR_LIMIT),
+                            kind: "message".into(),
+                            ..Default::default()
+                        });
+                    }
+                    let label = if text.is_empty() {
+                        String::new()
+                    } else {
+                        clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
+                    };
+                    let kind = if process_items.is_empty() {
+                        "message"
+                    } else if label.is_empty() {
+                        "process"
+                    } else {
+                        "message"
+                    };
+                    Some(TreeRowData {
+                        role: "assistant".into(),
+                        label,
+                        kind: kind.into(),
+                        process_summary,
+                        process_items,
+                        ..Default::default()
+                    })
+                }
+                "bashExecution" => {
+                    let command = msg
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if command.is_empty() {
+                        return None;
+                    }
+                    Some(TreeRowData {
+                        role: "bash".into(),
+                        label: format!("$ {}", clip_tree_text(command, TREE_MESSAGE_CHAR_LIMIT)),
+                        kind: "entry".into(),
+                        ..Default::default()
+                    })
+                }
+                "custom" => tree_custom_message_row(
+                    msg,
+                    msg.get("display").and_then(Value::as_bool).unwrap_or(false),
+                ),
+                "branchSummary" => Some(TreeRowData {
+                    role: tr("Branch", "分支").into(),
+                    label: tr("Branch summary", "分支摘要").into(),
+                    kind: "entry".into(),
+                    ..Default::default()
+                }),
+                "compactionSummary" => Some(tree_compaction_row(
+                    msg.get("tokensBefore").and_then(Value::as_u64).unwrap_or(0),
+                )),
+                _ => None,
+            }
+        }
+        "custom" => match entry
+            .get("customType")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+        {
+            "harness.checkpoint" => {
+                let count = entry
+                    .pointer("/data/count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                Some(TreeRowData {
+                    role: tr("Files", "文件").into(),
+                    label: format!("{} · {count}", tr("Checkpoint", "检查点")),
+                    kind: "checkpoint".into(),
+                    checkpoint: true,
+                    ..Default::default()
+                })
+            }
+            "harness.memory" => Some(TreeRowData {
+                role: tr("Memory", "记忆").into(),
+                label: tr("Branch note", "分支记忆").into(),
+                kind: "memory".into(),
+                ..Default::default()
+            }),
+            _ => None,
+        },
+        "compaction" => Some(tree_compaction_row(
+            entry
+                .get("tokensBefore")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        )),
+        "branch_summary" => Some(TreeRowData {
+            role: tr("Branch", "分支").into(),
+            label: tr("Branch summary", "分支摘要").into(),
+            kind: "entry".into(),
+            ..Default::default()
+        }),
+        "custom_message" => tree_custom_message_row(
+            entry,
+            entry
+                .get("display")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+        _ => None,
+    }
+}
+
+struct RawTreeNode {
+    id: String,
+    row: Option<TreeRowData>,
+    children: Vec<usize>,
+}
+
+fn build_flat_tree(
+    entries: Vec<Value>,
+    results: &HashMap<String, TreeToolResult>,
+) -> (Vec<RawTreeNode>, Vec<usize>) {
+    let mut nodes: Vec<RawTreeNode> = Vec::new();
+    let mut roots = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    for entry in entries {
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if index_by_id.contains_key(id) {
+            continue;
+        }
+        let parent = entry
+            .get("parentId")
+            .and_then(Value::as_str)
+            .and_then(|pid| index_by_id.get(pid).copied());
+        let idx = nodes.len();
+        nodes.push(RawTreeNode {
+            id: id.to_string(),
+            row: tree_row_from_entry(&entry, results),
+            children: Vec::new(),
+        });
+        index_by_id.insert(id.to_string(), idx);
+        if let Some(parent) = parent {
+            nodes[parent].children.push(idx);
+        } else {
+            roots.push(idx);
+        }
+    }
+    (nodes, roots)
+}
+
+fn build_nested_tree(
+    arr: &[Value],
+    results: &HashMap<String, TreeToolResult>,
+) -> (Vec<RawTreeNode>, Vec<usize>) {
+    let mut nodes: Vec<RawTreeNode> = Vec::new();
+    let mut roots = Vec::new();
+    let mut stack: Vec<(&Value, Option<usize>)> = arr.iter().rev().map(|n| (n, None)).collect();
+    while let Some((node, parent)) = stack.pop() {
+        let mut child_parent = parent;
+        if let Some(entry) = node.get("entry") {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let idx = nodes.len();
+            nodes.push(RawTreeNode {
+                id,
+                row: tree_row_from_entry(entry, results),
+                children: Vec::new(),
+            });
+            if let Some(parent) = parent {
+                nodes[parent].children.push(idx);
+            } else {
+                roots.push(idx);
+            }
+            child_parent = Some(idx);
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children.iter().rev() {
+                stack.push((child, child_parent));
+            }
+        }
+    }
+    (nodes, roots)
+}
+
+fn append_tree_process_row(out: &mut [TreeRowData], target_idx: usize, row: &TreeRowData) {
+    let target = &mut out[target_idx];
+    target
+        .process_items
+        .extend(row.process_items.iter().cloned());
+    target.process_summary = tree_process_summary(&target.process_items);
+    target.is_leaf |= row.is_leaf;
+}
+
+fn collect_visible_tree_rows(
+    nodes: &[RawTreeNode],
+    roots: &[usize],
+    depth: i32,
+    leaf_id: &str,
+    out: &mut Vec<TreeRowData>,
+) {
+    let mut stack: Vec<(usize, i32, Option<usize>)> =
+        roots.iter().rev().map(|&idx| (idx, depth, None)).collect();
+    while let Some((idx, depth, parent_process)) = stack.pop() {
+        let node = &nodes[idx];
+        let mut child_depth = depth;
+        let child_process;
+        if let Some(row) = &node.row {
+            let merge_into_parent =
+                row.kind == "process" && parent_process.is_some() && node.children.len() <= 1;
+            if merge_into_parent {
+                let target_idx = parent_process.unwrap();
+                let mut merged = row.clone();
+                merged.is_leaf = node.id == leaf_id;
+                append_tree_process_row(out, target_idx, &merged);
+                child_process = (node.children.len() == 1).then_some(target_idx);
+            } else {
+                let mut new_row = row.clone();
+                new_row.entry_id = node.id.clone();
+                new_row.depth = depth;
+                new_row.is_leaf = node.id == leaf_id;
+                let has_process = !new_row.process_summary.is_empty();
+                let new_idx = out.len();
+                out.push(new_row);
+                child_depth = depth + 1;
+                child_process = (has_process && node.children.len() == 1).then_some(new_idx);
+            }
+        } else {
+            child_process = parent_process.filter(|_| node.children.len() == 1);
+        }
+        for &child in node.children.iter().rev() {
+            stack.push((child, child_depth, child_process));
+        }
+    }
+}
+
+fn flatten_tree_nodes(
+    arr: &[Value],
+    depth: i32,
+    leaf_id: &str,
+    results: &HashMap<String, TreeToolResult>,
+    out: &mut Vec<TreeRowData>,
+) {
+    let (nodes, roots) = build_nested_tree(arr, results);
+    collect_visible_tree_rows(&nodes, &roots, depth, leaf_id, out);
 }
 
 fn default_session_title(first_message: &str, limit: usize) -> String {

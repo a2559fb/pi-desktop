@@ -271,7 +271,7 @@ async fn rpc(worker: &RpcWorker, payload: Value) -> Result<Value> {
     Ok(r.data.unwrap_or_default())
 }
 
-async fn tree_nodes(worker: &RpcWorker, fork_only: bool) -> Result<Vec<TreeNodeItem>> {
+async fn tree_nodes(worker: &RpcWorker, fork_only: bool) -> Result<Vec<TreeRowData>> {
     let mut nodes = Vec::new();
     if fork_only {
         let data = rpc(worker, json!({"type":"get_fork_messages"})).await?;
@@ -286,10 +286,11 @@ async fn tree_nodes(worker: &RpcWorker, fork_only: bool) -> Result<Vec<TreeNodeI
                 .chars()
                 .take(100)
                 .collect();
-            nodes.push(TreeNodeItem {
-                entry_id: id.into(),
-                label: preview.replace(['\n', '\r'], " ").into(),
+            nodes.push(TreeRowData {
+                entry_id: id.to_string(),
+                label: preview.replace(['\n', '\r'], " "),
                 role: "user".into(),
+                kind: "message".into(),
                 ..Default::default()
             });
         }
@@ -311,20 +312,21 @@ async fn tree_nodes(worker: &RpcWorker, fork_only: bool) -> Result<Vec<TreeNodeI
         let tree = data["tree"]
             .as_array()
             .ok_or_else(|| anyhow!("Invalid session tree"))?;
+        let mut results = HashMap::new();
+        collect_tree_tool_results_nested(tree, &mut results);
         flatten_tree_nodes(
             tree,
             0,
             data["leafId"].as_str().unwrap_or_default(),
+            &results,
             &mut nodes,
         );
     }
     Ok(nodes)
 }
 
-fn ordered_entries(entries: Vec<Value>, leaf: &str) -> Vec<TreeNodeItem> {
-    let mut children: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut seen = HashSet::new();
-    let mut labels = HashMap::new();
+fn ordered_entries(entries: Vec<Value>, leaf: &str) -> Vec<TreeRowData> {
+    let results = collect_tree_tool_results(&entries);
     let mut ancestors = HashSet::from([leaf.to_owned()]);
     for entry in entries.iter().rev() {
         if entry["id"]
@@ -335,48 +337,14 @@ fn ordered_entries(entries: Vec<Value>, leaf: &str) -> Vec<TreeNodeItem> {
             ancestors.insert(parent.to_owned());
         }
     }
-    for entry in entries {
-        let Some(id) = entry["id"].as_str() else {
-            continue;
-        };
-        // Pi appends children after their parents; orphaned entries are roots.
-        let parent = entry["parentId"]
-            .as_str()
-            .filter(|p| seen.contains(*p))
-            .unwrap_or_default()
-            .to_owned();
-        if !seen.insert(id.to_owned()) {
-            continue;
-        }
-        if entry["type"] == "label"
-            && let Some(target) = entry["targetId"].as_str()
-        {
-            labels.insert(target.to_owned(), entry["label"].clone());
-        }
-        children.entry(parent).or_default().push(entry);
-    }
-    let mut nodes = Vec::new();
-    let mut stack: Vec<_> = children
-        .remove("")
-        .unwrap_or_default()
-        .into_iter()
-        .rev()
-        .map(|e| (e, 0))
-        .collect();
-    while let Some((entry, depth)) = stack.pop() {
-        let id = entry["id"].as_str().unwrap();
-        if let Some(branch) = children.remove(id) {
-            stack.extend(branch.into_iter().rev().map(|e| (e, depth + 1)));
-        }
-        // Use the same row renderer as get_tree, but keep the traversal iterative.
-        let mut node = json!({"label": labels.remove(id)});
-        node["entry"] = entry;
-        flatten_tree_nodes(&[node], depth, leaf, &mut nodes);
-    }
-    for row in &mut nodes {
+    // Pi appends children after their parents; orphaned entries are roots.
+    let (nodes, roots) = build_flat_tree(entries, &results);
+    let mut rows = Vec::new();
+    collect_visible_tree_rows(&nodes, &roots, 0, leaf, &mut rows);
+    for row in &mut rows {
         row.checkpoint &= ancestors.contains(row.entry_id.as_str());
     }
-    nodes
+    rows
 }
 
 struct Context {
@@ -403,6 +371,25 @@ impl Context {
                     let ui = self.ui.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(u) = ui.upgrade() {
+                            let nodes: Vec<TreeNodeItem> = nodes
+                                .into_iter()
+                                .map(|row| TreeNodeItem {
+                                    entry_id: row.entry_id.into(),
+                                    label: row.label.into(),
+                                    role: row.role.into(),
+                                    kind: row.kind.into(),
+                                    depth: row.depth,
+                                    is_leaf: row.is_leaf,
+                                    checkpoint: row.checkpoint,
+                                    expanded: false,
+                                    process_summary: row.process_summary.into(),
+                                    process_items: if row.process_items.is_empty() {
+                                        ModelRc::default()
+                                    } else {
+                                        ModelRc::from(Rc::new(VecModel::from(row.process_items)))
+                                    },
+                                })
+                                .collect();
                             u.set_fork_only(fork_only);
                             u.set_tree_nodes(ModelRc::from(Rc::new(VecModel::from(nodes))));
                             u.set_tree_modal_open(true);
