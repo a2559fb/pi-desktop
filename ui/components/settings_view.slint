@@ -7,7 +7,7 @@ import {
     StatusChipItem,
     StringEntryItem,
 } from "../types.slint";
-import { ActionButton, FlatInput, FlatSelect, FlatTextArea, NavRowButton, SectionCard, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
+import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
 import { HarnessConversationCards, HarnessPermissionsCard, HarnessQuotaCard, HarnessSettings, HarnessToolCards, HarnessWorkspaceCards } from "harness_settings.slint";
 
@@ -114,64 +114,10 @@ export component SettingsView inherits Rectangle {
     vertical-stretch: 1;
     background: Theme.bg-canvas;
 
+    // Settings navigation lives in the main sidebar (swapped in place while on
+    // this page), so the content area spans the full pane without a second rail.
     HorizontalLayout {
         spacing: 0px;
-
-        // Left Vertical Navigation Rail
-        Rectangle {
-            width: 196px;
-            horizontal-stretch: 0;
-            background: Theme.bg-chrome;
-
-            Rectangle {
-                x: parent.width - 1px;
-                y: 0;
-                width: Theme.border-width;
-                height: parent.height;
-                background: Theme.border-divider;
-            }
-
-            VerticalLayout {
-                padding: Theme.space-lg;
-                spacing: Theme.space-xs;
-
-                HorizontalLayout {
-                    height: Theme.control-md;
-                    padding-left: Theme.space-md;
-                    padding-right: Theme.space-sm;
-                    Text {
-                        text: @tr("Settings");
-                        font-size: Theme.text-md;
-                        font-weight: Theme.weight-semibold;
-                        color: Theme.text-primary;
-                        vertical-alignment: center;
-                    }
-                }
-
-                Rectangle { height: Theme.space-xs; }
-
-                NavRowButton { icon: @image-url("../../assets/icons/sliders.svg"); label: @tr("General"); active: root.tab == 0; clicked => { root.tab = 0; root.clear-settings-error(); root.tab-changed(0); } }
-                NavRowButton { icon: @image-url("../../assets/icons/wrench.svg"); label: @tr("Workbench"); active: root.tab == 1; clicked => { root.tab = 1; root.clear-settings-error(); root.tab-changed(1); } }
-                NavRowButton { icon: @image-url("../../assets/icons/sparkles.svg"); label: @tr("Models & Collaboration"); active: root.tab == 2; clicked => { root.tab = 2; root.clear-settings-error(); root.tab-changed(2); } }
-                NavRowButton { icon: @image-url("../../assets/icons/terminal.svg"); label: @tr("Tools & Context"); active: root.tab == 3; clicked => { root.tab = 3; root.clear-settings-error(); root.tab-changed(3); } }
-                NavRowButton { icon: @image-url("../../assets/icons/alert-circle.svg"); label: @tr("Permissions"); active: root.tab == 4; clicked => { root.tab = 4; root.clear-settings-error(); root.tab-changed(4); } }
-                NavRowButton { icon: @image-url("../../assets/icons/download.svg"); label: @tr("Extensions"); active: root.tab == 5; clicked => { root.tab = 5; root.clear-settings-error(); root.tab-changed(5); } }
-                NavRowButton { icon: @image-url("../../assets/icons/monitor.svg"); label: @tr("Providers & Models"); active: root.tab == 6; clicked => { root.tab = 6; root.clear-settings-error(); root.tab-changed(6); } }
-                NavRowButton { icon: @image-url("../../assets/icons/message-square.svg"); label: @tr("Composer Bar"); active: root.tab == 7; clicked => { root.tab = 7; root.clear-settings-error(); root.tab-changed(7); } }
-
-                Rectangle { vertical-stretch: 1; }
-
-                ActionButton {
-                    label: @tr("Reload");
-                    has-icon: true;
-                    icon: @image-url("../../assets/icons/refresh.svg");
-                    icon-size: Theme.icon-xs;
-                    btn-height: Theme.control-md;
-                    full-width: true;
-                    clicked => { root.reload-runtime(); }
-                }
-            }
-        }
 
         scroll := ScrollView {
             horizontal-stretch: 1;
@@ -185,6 +131,20 @@ export component SettingsView inherits Rectangle {
                 padding-bottom: Theme.space-3xl;
                 spacing: Theme.space-xl;
                 alignment: start;
+
+                Text {
+                    text: root.tab == 0 ? @tr("General")
+                        : root.tab == 1 ? @tr("Workbench")
+                        : root.tab == 2 ? @tr("Models & Collaboration")
+                        : root.tab == 3 ? @tr("Tools & Context")
+                        : root.tab == 4 ? @tr("Permissions")
+                        : root.tab == 5 ? @tr("Extensions")
+                        : root.tab == 6 ? @tr("Providers & Models")
+                        : @tr("Composer Bar");
+                    font-size: Theme.text-xl;
+                    font-weight: Theme.weight-semibold;
+                    color: Theme.text-primary;
+                }
 
                 if root.settings-error != "" : Rectangle {
                     border-radius: Theme.radius-md;

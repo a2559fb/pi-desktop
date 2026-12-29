@@ -82,7 +82,7 @@ export component TitleBar inherits Rectangle {
                         }
                     }
 
-                    if !root.sidebar-collapsed : VerticalLayout {
+                    if !root.sidebar-collapsed && root.active-page != 2 : VerticalLayout {
                         alignment: center;
                         IconButton {
                             size: Theme.control-sm;

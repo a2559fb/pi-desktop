@@ -118,6 +118,13 @@ export component Sidebar inherits Rectangle {
     in property <bool> sort-menu-open: false;
 
     callback select-page(int);
+    // Global settings mode: the sidebar swaps in place to the settings navigation
+    // so the window never shows two stacked navigation rails.
+    in property <int> settings-tab: 0;
+    callback settings-tab-selected(int);
+    callback settings-back;
+    callback settings-reload;
+    private property <bool> in-settings: root.active-page == 2;
     callback search-changed(string);
     callback close-search;
     callback toggle-sort-menu;
@@ -155,7 +162,7 @@ export component Sidebar inherits Rectangle {
         spacing: 10px;
 
         // Primary "+ New Conversation" pill (Image 3 style)
-        if !collapsed : new-btn := Rectangle {
+        if !collapsed && !root.in-settings : new-btn := Rectangle {
             height: Theme.control-lg;
             vertical-stretch: 0;
             border-radius: Theme.radius-md;
@@ -194,7 +201,7 @@ export component Sidebar inherits Rectangle {
                 }
             }
         }
-        if collapsed : HorizontalLayout {
+        if collapsed && !root.in-settings : HorizontalLayout {
             alignment: center;
             IconButton {
                 size: 34px;
@@ -206,7 +213,7 @@ export component Sidebar inherits Rectangle {
         }
 
         // Collapsible Inline Search Input (opened via Search icon button in top-left chrome)
-        if !collapsed && root.search-open : HorizontalLayout {
+        if !collapsed && !root.in-settings && root.search-open : HorizontalLayout {
             height: 34px;
             vertical-stretch: 0;
             spacing: 5px;
@@ -235,7 +242,7 @@ export component Sidebar inherits Rectangle {
         }
 
         // Projects & Standalone Conversations Tree
-        if !collapsed : ScrollView {
+        if !collapsed && !root.in-settings : ScrollView {
             vertical-stretch: 1;
 
             VerticalLayout {
@@ -566,10 +573,55 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        if collapsed : Rectangle { vertical-stretch: 1; }
+        if collapsed && !root.in-settings : Rectangle { vertical-stretch: 1; }
 
         // Bottom Pinned Utility Navigation (Analytics & Settings — matching Antigravity Image 3)
-        VerticalLayout {
+        // Settings navigation (replaces the conversation tree while on the settings page)
+        if root.in-settings : VerticalLayout {
+            spacing: 3px;
+            vertical-stretch: 1;
+
+            NavRowButton {
+                icon: @image-url("../../assets/icons/arrow-left.svg");
+                label: @tr("Back to app");
+                collapsed: root.collapsed;
+                clicked => { root.settings-back(); }
+            }
+
+            if !root.collapsed : HorizontalLayout {
+                height: 28px;
+                padding-left: Theme.space-lg;
+                padding-top: Theme.space-sm;
+                Text {
+                    text: @tr("Settings");
+                    font-size: Theme.text-xs;
+                    font-weight: Theme.weight-medium;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+            if root.collapsed : Rectangle { height: Theme.space-sm; }
+
+            NavRowButton { icon: @image-url("../../assets/icons/sliders.svg"); label: @tr("General"); collapsed: root.collapsed; active: root.settings-tab == 0; clicked => { root.settings-tab-selected(0); } }
+            NavRowButton { icon: @image-url("../../assets/icons/wrench.svg"); label: @tr("Workbench"); collapsed: root.collapsed; active: root.settings-tab == 1; clicked => { root.settings-tab-selected(1); } }
+            NavRowButton { icon: @image-url("../../assets/icons/sparkles.svg"); label: @tr("Models & Collaboration"); collapsed: root.collapsed; active: root.settings-tab == 2; clicked => { root.settings-tab-selected(2); } }
+            NavRowButton { icon: @image-url("../../assets/icons/terminal.svg"); label: @tr("Tools & Context"); collapsed: root.collapsed; active: root.settings-tab == 3; clicked => { root.settings-tab-selected(3); } }
+            NavRowButton { icon: @image-url("../../assets/icons/alert-circle.svg"); label: @tr("Permissions"); collapsed: root.collapsed; active: root.settings-tab == 4; clicked => { root.settings-tab-selected(4); } }
+            NavRowButton { icon: @image-url("../../assets/icons/download.svg"); label: @tr("Extensions"); collapsed: root.collapsed; active: root.settings-tab == 5; clicked => { root.settings-tab-selected(5); } }
+            NavRowButton { icon: @image-url("../../assets/icons/monitor.svg"); label: @tr("Providers & Models"); collapsed: root.collapsed; active: root.settings-tab == 6; clicked => { root.settings-tab-selected(6); } }
+            NavRowButton { icon: @image-url("../../assets/icons/message-square.svg"); label: @tr("Composer Bar"); collapsed: root.collapsed; active: root.settings-tab == 7; clicked => { root.settings-tab-selected(7); } }
+
+            Rectangle { vertical-stretch: 1; }
+
+            NavRowButton {
+                icon: @image-url("../../assets/icons/refresh.svg");
+                label: @tr("Reload");
+                collapsed: root.collapsed;
+                clicked => { root.settings-reload(); }
+            }
+        }
+
+        if !root.in-settings : VerticalLayout {
             spacing: 3px;
             vertical-stretch: 0;
             padding-top: 6px;

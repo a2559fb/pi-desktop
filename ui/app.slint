@@ -298,6 +298,7 @@ export component MainWindow inherits Window {
 
     // Global Settings State
     in-out property <int> settings-tab: 0;
+    private property <int> settings-return-page: 0;
     in-out property <string> settings-error: "";
     callback clear-settings-error;
     in property <bool> composer-drop-active: false;
@@ -716,6 +717,20 @@ export component MainWindow inherits Window {
                     projects: root.projects;
                     project-settings-cwd: root.project-settings-cwd;
                     sort-menu-open: root.sort-popover-open;
+                    settings-tab: root.settings-tab;
+                    settings-tab-selected(t) => {
+                        root.settings-model-popover-open = false;
+                        root.settings-error = "";
+                        root.clear-settings-error();
+                        root.settings-tab = t;
+                        root.settings-tab-changed(t);
+                    }
+                    settings-back => {
+                        root.settings-model-popover-open = false;
+                        root.active-page = root.settings-return-page;
+                        root.select-page(root.settings-return-page);
+                    }
+                    settings-reload => { root.settings-reload-runtime(); }
 
                     select-page(p) => {
                         root.model-popover-open = false;
@@ -724,6 +739,9 @@ export component MainWindow inherits Window {
                         root.sort-popover-open = false;
                         root.status-popover-open = false;
                         root.settings-model-popover-open = false;
+                        if (p == 2 && root.active-page != 2) {
+                            root.settings-return-page = root.active-page;
+                        }
                         root.active-page = p;
                         root.select-page(p);
                     }
@@ -977,6 +995,7 @@ export component MainWindow inherits Window {
                             continue-list(text, pos) => { root.continue-list(text, pos) }
                             editor-resized(growth) => { root.editor-growth = growth; }
                             open-tools-settings => {
+                                root.settings-return-page = 0;
                                 root.settings-tab = 3;
                                 root.active-page = 2;
                                 root.select-page(2);
@@ -1270,6 +1289,7 @@ export component MainWindow inherits Window {
         clear-model-focus => { root.clear-model-focus(); }
         select-model-with-effort(p, id, lvl) => { root.select-model-with-effort(p, id, lvl); }
         open-manage-models => {
+            root.settings-return-page = 0;
             root.settings-tab = 6;
             root.active-page = 2;
             root.select-page(2);
@@ -1316,6 +1336,10 @@ export component MainWindow inherits Window {
         select-auto => { root.select-settings-model-with-effort(root.settings-model-popover-target, "", "", ""); }
         select-model-with-effort(p, id, lvl) => { root.select-settings-model-with-effort(root.settings-model-popover-target, p, id, lvl); }
         open-manage-models => {
+            if (root.active-page != 2) {
+                root.settings-return-page = root.active-page;
+            }
+            root.settings-model-popover-open = false;
             root.settings-tab = 6;
             root.active-page = 2;
             root.select-page(2);

@@ -1099,6 +1099,9 @@ msgstr "正在基于当前可见对话回答…"
 msgid "Ask about the visible conversation…"
 msgstr "围绕当前可见对话提问…"
 
+msgid "Back to app"
+msgstr "返回应用"
+
 msgid "Back to changes"
 msgstr "返回更改列表"
 
