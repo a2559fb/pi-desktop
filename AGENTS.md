@@ -11,6 +11,7 @@
 | [architecture.md](docs/architecture.md) | 进程拓扑、桥接协议、配置作用域、动态模型同步、独立对话与环境变量 |
 | [workbench.md](docs/workbench.md) | 工作台与可选扩展、文件历史、记忆、审批与模型调用边界 |
 | [frontend.md](docs/frontend.md) | Skia 渲染后端、字体补丁、无边框窗口、对话排版、渐进加载与浮层规范 |
+| [design-system.md](docs/design-system.md) | 统一视觉令牌、复用组件原语、浮窗与通知边界及自动化卫生检查 |
 | [errors.md](docs/errors.md) | 错误分层与传播、非阻塞提示、异步失效保护、日志与敏感信息安全边界 |
 | [documentation.md](docs/documentation.md) | 仓库文档分类、边界、格式约定与维护检查清单 |
 | [packaging.md](docs/packaging.md) | 发布触发条件、跨平台安装包、应用图标与包名约定 |
@@ -33,7 +34,7 @@
 ## 运行时与消息
 
 1. [main.rs](src/main.rs) 在 Linux 且未设置 `SLINT_BACKEND` 时优先选择 `skia-opengl` 渲染器，创建 `MainWindow`，绑定最小化/最大化/关闭回调并启动后台控制器。
-2. [ui_bridge.rs](src/ui_bridge.rs) 在独立线程创建 Tokio 多线程运行时，Slint 回调通过无界 MPSC 通道发送 `UiCommand`；`run_event_loop` 用 `tokio::select!` 复路监听 `PoolEvent`、`UiCommand`、定期刷新（合并更新对话/状态条/侧栏）与 Toast 过期清理。
+2. [ui_bridge.rs](src/ui_bridge.rs) 在独立线程创建 Tokio 多线程运行时，Slint 回调通过无界 MPSC 通道发送 `UiCommand`；`run_event_loop` 用 `tokio::select!` 复路监听 `PoolEvent`、`UiCommand` 与定期刷新（合并更新对话/状态条/侧栏）。
 3. 所有 UI 属性与模型更新通过 `slint::invoke_from_event_loop` 持有 `Weak<MainWindow>` 回到 UI 线程；异步结果到达前校验目标会话与视图是否仍有效。
 4. 关闭主窗口默认仅隐藏窗口，应用通过系统托盘在后台继续运行会话进程；经托盘菜单退出时发送 `UiCommand::Shutdown` 中断后台循环并退出事件循环，由 `SessionPool::shutdown_all()` 并行终止全部子进程。任务完成或会话中断时由平台层发送系统通知。
 5. 耗时 I/O、子进程启动、目录枚举和统计扫描不得阻塞 Slint UI 线程。

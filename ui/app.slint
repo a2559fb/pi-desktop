@@ -27,7 +27,6 @@ import {
     QuotaWindowItem,
     StringEntryItem,
     ThinkingLevelOptionItem,
-    ToastItem,
     TodoDisplayItem,
     TreeNodeItem,
     WidgetCardItem,
@@ -43,7 +42,7 @@ import { Composer } from "components/composer.slint";
 import { AnalyticsView } from "components/analytics_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 import { ProjectSettingsView } from "components/project_settings_view.slint";
-import { CommandDialogModal, ConfirmModal, AskPopover, TodoProgress, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal, ToastStack } from "components/modals.slint";
+import { CommandDialogModal, ComposerCommandDock, ComposerConfirmDock, ComposerExtensionDock, ComposerInputDock, ConfirmModal, TodoProgress, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal } from "components/modals.slint";
 import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, StatusBarPopover, WorkspaceSortPopover } from "components/popovers.slint";
 import { TooltipOverlay } from "components/common.slint";
 
@@ -159,6 +158,7 @@ export component MainWindow inherits Window {
         if root.harness.tabs.length == 0 || (root.workbench-tab == "terminal" && !root.harness.terminal) { root.close-workbench(); }
     }
     changed active-page => {
+        root.settings-error = "";
         if (root.active-page != 0) {
             root.close-workbench();
             root.status-popover-open = false;
@@ -295,6 +295,9 @@ export component MainWindow inherits Window {
 
     // Global Settings State
     in-out property <int> settings-tab: 0;
+    in-out property <string> settings-error: "";
+    callback clear-settings-error;
+    in property <bool> composer-drop-active: false;
     in-out property <string> settings-agent-dir: "";
     in-out property <[string]> settings-provider-options;
     in-out property <[string]> settings-model-options;
@@ -433,7 +436,6 @@ export component MainWindow inherits Window {
     private property <string> confirm-kind: "";
     private property <string> confirm-target: "";
     private property <string> confirm-subtarget: "";
-    in-out property <[ToastItem]> toasts;
 
     // Geometry helpers anchored directly above the bottom composer toolbar buttons
     property <length> frame-inset: root.maximized ? 0px : 1px;
@@ -575,7 +577,6 @@ export component MainWindow inherits Window {
     callback command-dialog-action(string, string);
     callback command-dialog-save-text(string);
     callback command-dialog-close;
-    callback dismiss-toast(string);
 
     public function scroll-chat-to-bottom() {
         root.scroll-token += 1;
@@ -833,12 +834,57 @@ export component MainWindow inherits Window {
                             chat-ready(seq) => { root.chat-ready(seq); }
                         }
 
-                        if root.todo-items.length > 0 : HorizontalLayout {
-                            height: todo-box.preferred-height;
+                        // Unified Above-Composer Dock (replaces full-screen chat modals and floating ask popovers)
+                        if root.ext-dialog.visible || root.command-dialog-open || root.input-modal-open || root.confirm-open || root.todo-items.length > 0 : HorizontalLayout {
+                            height: dock-col.preferred-height;
+                            padding-top: Theme.space-xs;
+                            padding-bottom: Theme.space-xs;
                             alignment: center;
-                            todo-box := TodoProgress {
+                            dock-col := VerticalLayout {
                                 width: Math.min(840px, Math.max(0px, root.pane-w - 64px));
-                                items: root.todo-items;
+                                spacing: Theme.space-md;
+                                alignment: end;
+
+                                if root.todo-items.length > 0 : TodoProgress {
+                                    items: root.todo-items;
+                                }
+
+                                if root.ext-dialog.visible : ComposerExtensionDock {
+                                    dialog <=> root.ext-dialog;
+                                    input-text <=> root.ext-dialog-input;
+                                    respond-value(v) => { root.ext-dialog-value(root.ext-dialog.session-key, root.ext-dialog.id, v); }
+                                    respond-confirm(c) => { root.ext-dialog-confirm(root.ext-dialog.session-key, root.ext-dialog.id, c); }
+                                    respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
+                                }
+
+                                if root.command-dialog-open : ComposerCommandDock {
+                                    kind: root.command-dialog-kind;
+                                    title: root.command-dialog-title;
+                                    subtitle: root.command-dialog-subtitle;
+                                    text <=> root.command-dialog-text;
+                                    selection: root.command-dialog-selection;
+                                    items: root.command-dialog-items;
+                                    action(id, kind) => { root.command-dialog-action(id, kind); }
+                                    save-text(t) => { root.command-dialog-save-text(t); }
+                                    close => { root.command-dialog-close(); }
+                                }
+
+                                if root.input-modal-open : ComposerInputDock {
+                                    title: root.input-modal-title;
+                                    placeholder: root.input-modal-placeholder;
+                                    value <=> root.input-modal-value;
+                                    submit(v) => { root.input-modal-submit(v); }
+                                    close => { root.input-modal-close(); }
+                                }
+
+                                if root.confirm-open : ComposerConfirmDock {
+                                    title: root.confirm-title;
+                                    message: root.confirm-message;
+                                    confirm-label: root.confirm-label;
+                                    danger: true;
+                                    confirm => { root.accept-confirm(); }
+                                    cancel => { root.confirm-open = false; }
+                                }
                             }
                         }
 
@@ -859,6 +905,8 @@ export component MainWindow inherits Window {
                             top-left-chips: root.status-left-chips;
                             top-right-chips: root.status-right-chips;
                             status-popover-open: root.status-popover-open;
+                            has-expanded-status: root.status-visible-entries.length > 0;
+                            drop-active: root.composer-drop-active;
                             attachments: root.attachments;
                             steering-queue: root.steering-queue;
                             follow-up-queue: root.follow-up-queue;
@@ -964,6 +1012,8 @@ export component MainWindow inherits Window {
 
                     if root.active-page == 2 : SettingsView {
                         harness: root.harness;
+                        settings-error: root.settings-error;
+                        clear-settings-error => { root.settings-error = ""; root.clear-settings-error(); }
                         harness-save(k, v) => { root.harness-save(false, k, v); }
                         harness-pick(role, ax, top, bottom) => { root.pick-role("global:" + role, ax, top, bottom); }
                         vertical-stretch: 1;
@@ -1069,6 +1119,8 @@ export component MainWindow inherits Window {
                     }
 
                     if root.active-page == 3 : ProjectSettingsView {
+                        settings-error: root.settings-error;
+                        clear-settings-error => { root.settings-error = ""; root.clear-settings-error(); }
                         harness: root.project-harness;
                         harness-save(k, v) => { root.harness-save(true, k, v); }
                         harness-pick(role, ax, top, bottom) => { root.pick-role("project:" + role, ax, top, bottom); }
@@ -1208,10 +1260,10 @@ export component MainWindow inherits Window {
         clear-model-focus => { root.clear-model-focus(); }
         select-model-with-effort(p, id, lvl) => { root.select-model-with-effort(p, id, lvl); }
         open-manage-models => {
-            root.settings-tab = 5;
+            root.settings-tab = 6;
             root.active-page = 2;
             root.select-page(2);
-            root.settings-tab-changed(5);
+            root.settings-tab-changed(6);
         }
         close => { root.model-popover-open = false; }
     }
@@ -1254,10 +1306,10 @@ export component MainWindow inherits Window {
         select-auto => { root.select-settings-model-with-effort(root.settings-model-popover-target, "", "", ""); }
         select-model-with-effort(p, id, lvl) => { root.select-settings-model-with-effort(root.settings-model-popover-target, p, id, lvl); }
         open-manage-models => {
-            root.settings-tab = 5;
+            root.settings-tab = 6;
             root.active-page = 2;
             root.select-page(2);
-            root.settings-tab-changed(5);
+            root.settings-tab-changed(6);
         }
         close => { root.settings-model-popover-open = false; }
     }
@@ -1309,7 +1361,7 @@ export component MainWindow inherits Window {
 
     CommandDialogModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.command-dialog-open;
+        open: root.command-dialog-open && root.active-page != 0;
         kind: root.command-dialog-kind;
         title: root.command-dialog-title;
         subtitle: root.command-dialog-subtitle;
@@ -1321,15 +1373,7 @@ export component MainWindow inherits Window {
         close => { root.command-dialog-close(); }
     }
 
-    AskPopover {
-        visible: root.ext-dialog.visible && root.ext-dialog.is-ask;
-        x: root.composer-left-x; y: Math.max(50px, root.composer-top-bar-y - 285px);
-        width: Math.min(620px, root.pane-w - 16px);
-        dialog <=> root.ext-dialog; input-text <=> root.ext-dialog-input;
-        respond-value(v) => { root.ext-dialog-value(root.ext-dialog.session-key, root.ext-dialog.id, v); }
-        respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
-    }
-    ExtensionDialogModal {
+    if root.active-page != 0 : ExtensionDialogModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
         dialog <=> root.ext-dialog;
         input-text <=> root.ext-dialog-input;
@@ -1340,7 +1384,7 @@ export component MainWindow inherits Window {
 
     TextInputModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.input-modal-open;
+        open: root.input-modal-open && root.active-page != 0;
         title: root.input-modal-title;
         placeholder: root.input-modal-placeholder;
         value <=> root.input-modal-value;
@@ -1350,21 +1394,13 @@ export component MainWindow inherits Window {
 
     ConfirmModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.confirm-open;
+        open: root.confirm-open && root.active-page != 0;
         title: root.confirm-title;
         message: root.confirm-message;
         confirm-label: root.confirm-label;
         danger: true;
         confirm => { root.accept-confirm(); }
         cancel => { root.confirm-open = false; }
-    }
-
-    if root.toasts.length > 0 : ToastStack {
-        x: parent.width - self.width - 16px;
-        y: parent.height - self.height - 20px;
-        width: 340px;
-        toasts: root.toasts;
-        dismiss(id) => { root.dismiss-toast(id); }
     }
 
     TooltipOverlay {

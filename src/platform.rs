@@ -437,6 +437,213 @@ pub async fn pick_image_files_dialog_localized(title: &str, images_filter: &str)
     }
 }
 
+const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_INLINE_TEXT_ATTACHMENT_BYTES: u64 = 32 * 1024;
+
+#[derive(Debug, Clone)]
+pub enum LoadedAttachment {
+    Image {
+        name: String,
+        attachment: ImageAttachment,
+    },
+    File {
+        name: String,
+        path: PathBuf,
+        size: u64,
+        text_content: Option<String>,
+    },
+}
+
+pub fn is_sensitive_attachment_path(path: &Path) -> bool {
+    for comp in path.components() {
+        let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        if s == ".ssh" || s == ".gnupg" {
+            return true;
+        }
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower == ".env"
+        || lower.starts_with(".env.")
+        || matches!(
+            lower.as_str(),
+            "auth.json" | "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa"
+        )
+    {
+        return true;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("pem" | "key" | "p12" | "pfx"))
+}
+
+pub async fn pick_attachment_files_dialog_localized(
+    title: &str,
+    all_filter: &str,
+    images_filter: &str,
+) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let title_arg = format!("--title={title}");
+        let all_arg = format!("--file-filter={all_filter} | *");
+        let img_arg = format!("--file-filter={images_filter} | *.png *.jpg *.jpeg *.webp *.gif");
+        if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                &title_arg,
+                &all_arg,
+                &img_arg,
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+        let kfilter = format!("*.*|{all_filter}\n*.png *.jpg *.jpeg *.webp *.gif|{images_filter}");
+        if let Ok(out) = Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                ".",
+                &kfilter,
+                "--multiple",
+                "--separate-output",
+                "--title",
+                title,
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+        Vec::new()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (all_filter, images_filter);
+        let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "set fs to choose file with prompt \"{escaped}\" with multiple selections allowed"
+        );
+        if let Ok(out) = Command::new("osascript")
+            .args([
+                "-e",
+                &script,
+                "-e",
+                "set out to \"\"",
+                "-e",
+                "repeat with f in fs",
+                "-e",
+                "set out to out & (POSIX path of f) & linefeed",
+                "-e",
+                "end repeat",
+                "-e",
+                "return out",
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+        Vec::new()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (title, all_filter, images_filter);
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'All files|*.*|Images|*.png;*.jpg;*.jpeg;*.webp;*.gif'; $d.Multiselect = $true; if ($d.ShowDialog() -eq 'OK') { $d.FileNames }"#;
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .await
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+        Vec::new()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (title, all_filter, images_filter);
+        Vec::new()
+    }
+}
+
+pub fn load_file_attachment(path: &Path) -> anyhow::Result<LoadedAttachment> {
+    if is_sensitive_attachment_path(path) {
+        anyhow::bail!("Refusing to attach sensitive credential file");
+    }
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        anyhow::bail!("Only regular files can be attached");
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if is_sensitive_attachment_path(&canonical) {
+        anyhow::bail!("Refusing to attach sensitive credential file");
+    }
+    let size = meta.len();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        if size > MAX_IMAGE_ATTACHMENT_BYTES {
+            anyhow::bail!("Image file exceeds 20 MiB limit");
+        }
+        let (name, attachment) = load_image_attachment(&canonical)?;
+        return Ok(LoadedAttachment::Image { name, attachment });
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let text_content = if size <= MAX_INLINE_TEXT_ATTACHMENT_BYTES {
+        let bytes = std::fs::read(&canonical)?;
+        if !bytes.contains(&0) {
+            String::from_utf8(bytes).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(LoadedAttachment::File {
+        name,
+        path: canonical,
+        size,
+        text_content,
+    })
+}
+
 pub fn load_image_attachment(path: &Path) -> anyhow::Result<(String, ImageAttachment)> {
     let bytes = std::fs::read(path)?;
     let ext = path

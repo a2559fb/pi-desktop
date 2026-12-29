@@ -7,15 +7,17 @@ import {
     StatusChipItem,
     StringEntryItem,
 } from "../types.slint";
-import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
+import { ActionButton, FlatInput, FlatSelect, FlatTextArea, NavRowButton, SectionCard, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
-import { HarnessConversationCards, HarnessQuotaCard, HarnessSettings, HarnessToolCards, HarnessWorkspaceCards } from "harness_settings.slint";
+import { HarnessConversationCards, HarnessPermissionsCard, HarnessQuotaCard, HarnessSettings, HarnessToolCards, HarnessWorkspaceCards } from "harness_settings.slint";
 
 export component SettingsView inherits Rectangle {
     in property <HarnessSettings> harness;
+    in property <string> settings-error: "";
+    callback clear-settings-error;
     callback harness-save(string, string);
     callback harness-pick(string, length, length, length);
-    in-out property <int> tab: 0; // General, Workspace, Assistance, Tools, Extensions, Providers, Composer
+    in-out property <int> tab: 0; // General, Workbench, Models & Collaboration, Tools & Context, Permissions, Extensions, Providers & Models, Composer Bar
     in property <string> agent-dir: "";
 
     // General & Desktop
@@ -112,65 +114,111 @@ export component SettingsView inherits Rectangle {
     vertical-stretch: 1;
     background: Theme.bg-canvas;
 
-    VerticalLayout {
-        // Sub-header tab strip
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Left Vertical Navigation Rail
         Rectangle {
-            height: 52px;
-            vertical-stretch: 0;
-            background: Theme.bg-canvas;
+            width: 196px;
+            horizontal-stretch: 0;
+            background: Theme.bg-chrome;
+
             Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                width: parent.width;
-                background: Theme.border-subtle;
+                x: parent.width - 1px;
+                y: 0;
+                width: Theme.border-width;
+                height: parent.height;
+                background: Theme.border-divider;
             }
-            HorizontalLayout {
-                padding-left: 26px;
-                padding-right: 26px;
-                alignment: space-between;
-                spacing: 10px;
+
+            VerticalLayout {
+                padding: Theme.space-lg;
+                spacing: Theme.space-xs;
 
                 HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("General"); active: root.tab == 0; subtle: root.tab != 0; clicked => { root.tab = 0; root.tab-changed(0); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Workbench"); active: root.tab == 1; subtle: root.tab != 1; clicked => { root.tab = 1; root.tab-changed(1); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Assistance"); active: root.tab == 2; subtle: root.tab != 2; clicked => { root.tab = 2; root.tab-changed(2); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Tools & Context"); active: root.tab == 3; subtle: root.tab != 3; clicked => { root.tab = 3; root.tab-changed(3); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Extensions"); active: root.tab == 4; subtle: root.tab != 4; clicked => { root.tab = 4; root.tab-changed(4); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Providers & Models"); active: root.tab == 5; subtle: root.tab != 5; clicked => { root.tab = 5; root.tab-changed(5); } } }
-                    VerticalLayout { alignment: center; ActionButton { label: @tr("Composer Bar"); active: root.tab == 6; subtle: root.tab != 6; clicked => { root.tab = 6; root.tab-changed(6); } } }
+                    height: Theme.control-md;
+                    padding-left: Theme.space-md;
+                    padding-right: Theme.space-sm;
+                    Text {
+                        text: @tr("Settings");
+                        font-size: Theme.text-md;
+                        font-weight: Theme.weight-semibold;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    VerticalLayout {
-                        alignment: center;
-                        ActionButton {
-                            label: @tr("Reload");
-                            has-icon: true;
-                            icon: @image-url("../../assets/icons/refresh.svg");
-                            icon-size: 12px;
-                            btn-height: 30px;
-                            clicked => { root.reload-runtime(); }
-                        }
-                    }
+                Rectangle { height: Theme.space-xs; }
+
+                NavRowButton { icon: @image-url("../../assets/icons/sliders.svg"); label: @tr("General"); active: root.tab == 0; clicked => { root.tab = 0; root.clear-settings-error(); root.tab-changed(0); } }
+                NavRowButton { icon: @image-url("../../assets/icons/wrench.svg"); label: @tr("Workbench"); active: root.tab == 1; clicked => { root.tab = 1; root.clear-settings-error(); root.tab-changed(1); } }
+                NavRowButton { icon: @image-url("../../assets/icons/sparkles.svg"); label: @tr("Models & Collaboration"); active: root.tab == 2; clicked => { root.tab = 2; root.clear-settings-error(); root.tab-changed(2); } }
+                NavRowButton { icon: @image-url("../../assets/icons/terminal.svg"); label: @tr("Tools & Context"); active: root.tab == 3; clicked => { root.tab = 3; root.clear-settings-error(); root.tab-changed(3); } }
+                NavRowButton { icon: @image-url("../../assets/icons/alert-circle.svg"); label: @tr("Permissions"); active: root.tab == 4; clicked => { root.tab = 4; root.clear-settings-error(); root.tab-changed(4); } }
+                NavRowButton { icon: @image-url("../../assets/icons/download.svg"); label: @tr("Extensions"); active: root.tab == 5; clicked => { root.tab = 5; root.clear-settings-error(); root.tab-changed(5); } }
+                NavRowButton { icon: @image-url("../../assets/icons/monitor.svg"); label: @tr("Providers & Models"); active: root.tab == 6; clicked => { root.tab = 6; root.clear-settings-error(); root.tab-changed(6); } }
+                NavRowButton { icon: @image-url("../../assets/icons/message-square.svg"); label: @tr("Composer Bar"); active: root.tab == 7; clicked => { root.tab = 7; root.clear-settings-error(); root.tab-changed(7); } }
+
+                Rectangle { vertical-stretch: 1; }
+
+                ActionButton {
+                    label: @tr("Reload");
+                    has-icon: true;
+                    icon: @image-url("../../assets/icons/refresh.svg");
+                    icon-size: Theme.icon-xs;
+                    btn-height: Theme.control-md;
+                    full-width: true;
+                    clicked => { root.reload-runtime(); }
                 }
             }
         }
 
         scroll := ScrollView {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
 
             VerticalLayout {
                 width: scroll.visible-width;
-                padding-left: Math.max(28px, (scroll.visible-width - (root.tab == 5 ? 1020px : 880px)) / 2);
-                padding-right: Math.max(28px, (scroll.visible-width - (root.tab == 5 ? 1020px : 880px)) / 2);
-                padding-top: 24px;
-                padding-bottom: 36px;
-                spacing: 18px;
+                padding-left: Math.max(Theme.space-3xl, (scroll.visible-width - (root.tab == 6 ? 1020px : 840px)) / 2);
+                padding-right: Math.max(Theme.space-3xl, (scroll.visible-width - (root.tab == 6 ? 1020px : 840px)) / 2);
+                padding-top: Theme.space-3xl;
+                padding-bottom: Theme.space-3xl;
+                spacing: Theme.space-xl;
                 alignment: start;
+
+                if root.settings-error != "" : Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.error-soft;
+                    border-width: Theme.border-width;
+                    border-color: Theme.error;
+                    vertical-stretch: 0;
+                    HorizontalLayout {
+                        padding-left: Theme.space-lg;
+                        padding-right: Theme.space-sm;
+                        padding-top: Theme.space-md;
+                        padding-bottom: Theme.space-md;
+                        spacing: Theme.space-md;
+                        Text {
+                            text: root.settings-error;
+                            font-size: Theme.text-sm;
+                            color: Theme.error;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                label: @tr("Dismiss");
+                                subtle: true;
+                                btn-height: Theme.control-xs;
+                                pad-h: Theme.space-md;
+                                font-size: Theme.text-xs;
+                                clicked => { root.clear-settings-error(); }
+                            }
+                        }
+                    }
+                }
 
                 // TAB 0: General & Model (Cascading Provider -> Model dropdowns!)
                 if root.tab == 0 : VerticalLayout {
@@ -237,10 +285,10 @@ export component SettingsView inherits Rectangle {
                             alignment: space-between;
                             Text { text: @tr("Default Model"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                             default-model-btn := Rectangle {
-                                height: 38px;
-                                border-radius: 8px;
+                                height: Theme.control-md;
+                                border-radius: Theme.radius-md;
                                 background: (root.default-model-popover-open || dm-ta.has-hover) ? Theme.bg-surface-hover : Theme.bg-input;
-                                border-width: 1px;
+                                border-width: Theme.border-width;
                                 border-color: (root.default-model-popover-open || dm-ta.has-hover) ? Theme.border-strong : Theme.border-subtle;
 
                                 dm-ta := TouchArea {
@@ -334,21 +382,20 @@ export component SettingsView inherits Rectangle {
                 }
                 // TAB 3: Tools & Context
                 if root.tab == 3 : VerticalLayout {
-                    spacing: 18px;
-                    HarnessToolCards { data: root.harness; save(k,v) => { root.harness-save(k,v); } }
+                    spacing: Theme.space-xl;
 
                     SectionCard {
                         title: @tr("Default & Active Tools");
                         subtitle: @tr("Saved to defaultTools and applied live to the active session");
                         for item in root.tool-toggles : HorizontalLayout {
-                            height: 38px;
+                            height: Theme.control-lg;
                             alignment: space-between;
-                            spacing: 12px;
+                            spacing: Theme.space-lg;
                             VerticalLayout {
                                 alignment: center;
-                                spacing: 1px;
-                                Text { text: item.label; font-family: Theme.font-mono; font-size: 13.5px; font-weight: 500; color: Theme.text-primary; }
-                                if item.description != "" : Text { text: item.description; font-size: 12px; color: Theme.text-muted; overflow: elide; }
+                                spacing: Theme.space-2xs;
+                                Text { text: item.label; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: Theme.weight-medium; color: Theme.text-primary; }
+                                if item.description != "" : Text { text: item.description; font-size: Theme.text-xs; color: Theme.text-muted; overflow: elide; }
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -356,6 +403,8 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                     }
+
+                    HarnessToolCards { data: root.harness; save(k,v) => { root.harness-save(k,v); } }
 
                     SectionCard {
                         title: @tr("Compaction");
@@ -409,9 +458,14 @@ export component SettingsView inherits Rectangle {
                     }
                 }
 
-                // TAB 4: Extensions
-                if root.tab == 4 : VerticalLayout {
-                    spacing: 18px;
+                // TAB 4: Permissions (dedicated page; granular rules deferred)
+                if root.tab == 4 : HarnessPermissionsCard {
+                    data: root.harness; save(k,v) => { root.harness-save(k,v); }
+                }
+
+                // TAB 5: Extensions
+                if root.tab == 5 : VerticalLayout {
+                    spacing: Theme.space-xl;
 
                     SectionCard {
                         title: @tr("Built-in Extensions");
@@ -449,7 +503,7 @@ export component SettingsView inherits Rectangle {
                             ActionButton {
                                 label: @tr("Add");
                                 primary: true;
-                                btn-height: 38px;
+                                btn-height: Theme.control-md;
                                 clicked => {
                                     if (root.new-package-input != "") {
                                         root.add-package(root.new-package-input);
@@ -471,7 +525,7 @@ export component SettingsView inherits Rectangle {
                         }
                         HorizontalLayout {
                             alignment: end;
-                            ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: 38px; pad-h: 16px; clicked => { root.save-mcp-json(root.mcp-json); } }
+                            ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: Theme.control-md; pad-h: Theme.space-xl; clicked => { root.save-mcp-json(root.mcp-json); } }
                         }
                     }
 
@@ -490,7 +544,7 @@ export component SettingsView inherits Rectangle {
                             FlatInput { horizontal-stretch: 1; placeholder: "/path/to/extension.ts or -builtin:mcp"; text <=> root.new-ext-path-input; }
                             ActionButton {
                                 label: @tr("Add");
-                                btn-height: 38px;
+                                btn-height: Theme.control-md;
                                 clicked => {
                                     if (root.new-ext-path-input != "") {
                                         root.add-ext-path(root.new-ext-path-input);
@@ -502,8 +556,8 @@ export component SettingsView inherits Rectangle {
                     }
                 }
 
-                // TAB 5: Full Visual Providers & Models Manager
-                if root.tab == 5 : HorizontalLayout {
+                // TAB 6: Full Visual Providers & Models Manager
+                if root.tab == 6 : HorizontalLayout {
                     spacing: 16px;
                     alignment: stretch;
 
@@ -521,15 +575,15 @@ export component SettingsView inherits Rectangle {
                                 label: @tr("Add Provider");
                                 has-icon: true;
                                 icon: @image-url("../../assets/icons/plus.svg");
-                                btn-height: 38px;
+                                btn-height: Theme.control-md;
                                 clicked => { root.start-add-provider(); }
                             }
                             ActionButton {
                                 has-icon: true;
                                 icon: @image-url("../../assets/icons/refresh.svg");
                                 tooltip: @tr("Refresh providers & models");
-                                btn-height: 38px;
-                                pad-h: 8px;
+                                btn-height: Theme.control-md;
+                                pad-h: Theme.space-md;
                                 clicked => { root.refresh-catalog(); }
                             }
                         }
@@ -682,20 +736,20 @@ export component SettingsView inherits Rectangle {
                                     spacing: 8px;
                                     if !root.provider-is-new && root.edit-provider-auth-status == "configured" : ActionButton {
                                         label: @tr("Sign Out");
-                                        btn-height: 38px;
+                                        btn-height: Theme.control-md;
                                         clicked => { root.sign-out-provider(root.edit-provider-id); }
                                     }
                                     if !root.provider-is-new && (root.provider-is-custom || root.provider-has-json-config) : ActionButton {
                                         label: root.provider-is-custom ? @tr("Delete Provider") : @tr("Reset Override");
                                         danger: true;
-                                        btn-height: 38px;
+                                        btn-height: Theme.control-md;
                                         clicked => { root.delete-provider(root.edit-provider-id); }
                                     }
                                     ActionButton {
                                         label: root.provider-is-new ? @tr("Create Provider") : @tr("Save Provider");
                                         primary: true;
-                                        btn-height: 38px;
-                                        pad-h: 14px;
+                                        btn-height: Theme.control-md;
+                                        pad-h: Theme.space-lg;
                                         clicked => { root.save-provider(); }
                                     }
                                 }
@@ -797,9 +851,9 @@ export component SettingsView inherits Rectangle {
                     }
                 }
 
-                // TAB 6: Bridge-Native Composer Bar Customization
-                if root.tab == 6 : VerticalLayout {
-                    spacing: 18px;
+                // TAB 7: Bridge-Native Composer Bar Customization
+                if root.tab == 7 : VerticalLayout {
+                    spacing: Theme.space-xl;
 
                     SectionCard {
                         title: @tr("Composer Tray Bar Preview");
@@ -826,11 +880,12 @@ export component SettingsView inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     HorizontalLayout {
-                                        height: 24px; spacing: 8px; alignment: end;
-                                        for chip[idx] in root.preview-right-chips : HorizontalLayout {
-                                            spacing: 8px;
-                                            if idx > 0 : Text { text: "·"; font-size: 12.5px; color: Theme.text-muted; vertical-alignment: center; }
-                                            Text { text: chip.text; font-size: 12.5px; color: Theme.text-muted; vertical-alignment: center; }
+                                        height: Theme.control-xs; spacing: Theme.space-lg; alignment: end;
+                                        for chip in root.preview-right-chips : Text {
+                                            text: chip.text;
+                                            font-size: Theme.text-xs;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }

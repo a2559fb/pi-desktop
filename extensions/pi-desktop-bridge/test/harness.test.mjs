@@ -1153,3 +1153,36 @@ test("TPS uses provider output, not extension statuses, resets on next stream", 
   tracker.onMessageStart("assistant");
   assert.equal(tracker.snapshot(pi,ctx).tps,undefined);
 });
+
+test("orchestrator default is restored on empty session_start even when enabledModels is non-empty", async t => {
+  const { pi, ctx, events, entries } = harness(t);
+  const { installOrchestrator } = await import("../src/harness/model-routing.ts");
+  const phys = { provider: "fixture", id: "main", api: "openai", reasoning: true, contextWindow: 128000, cost: { input: 0, output: 0 } };
+  const orch = { provider: "pi-harness", id: "orchestrator", api: "pi-virtual", reasoning: false, contextWindow: 128000, cost: { input: 0, output: 0 } };
+  let selectedModel = phys;
+  let activeTools = ["read"];
+  pi.getSettings = () => ({ defaultProvider: "pi-harness", defaultModel: "orchestrator" });
+  pi.getActiveTools = () => [...activeTools];
+  pi.setActiveTools = next => { activeTools = [...next]; };
+  pi.setModel = async m => { selectedModel = m; return true; };
+  ctx.model = phys;
+  ctx.scopedModels = [{ model: phys }];
+  ctx.modelRegistry = {
+    getAvailable: () => [phys, orch],
+    find: (p, id) => [phys, orch].find(m => m.provider === p && m.id === id),
+  };
+
+  installOrchestrator(pi, { mode: "roles", roles: { plan: "fixture/main", executor: "fixture/main" }, efforts: {}, side: false, title: false, maxCalls: 0 });
+  await events.session_start({}, ctx);
+  assert.equal(selectedModel.provider, "pi-harness");
+  assert.equal(selectedModel.id, "orchestrator");
+  assert.ok(activeTools.includes("switch_mode"));
+
+  // Existing session with message entries must keep its recorded model
+  selectedModel = phys;
+  ctx.model = phys;
+  entries.push({ id: "m1", type: "message", message: { role: "user", content: "hi" } });
+  await events.session_start({}, ctx);
+  assert.equal(selectedModel.provider, "fixture");
+  assert.equal(selectedModel.id, "main");
+});

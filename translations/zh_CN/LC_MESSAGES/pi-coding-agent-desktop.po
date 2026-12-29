@@ -1533,3 +1533,24 @@ msgstr "例如 ollama、my-proxy、openai"
 
 msgid "{} available"
 msgstr "{} 个可用"
+
+msgid "Attach files or images"
+msgstr "添加文件或图片"
+
+msgid "Configure approval policies at Pi's tool call boundary (not an operating-system sandbox). Fine-grained path and rule configuration is planned for a future update."
+msgstr "在 Pi 工具调用边界配置审批策略（并非操作系统沙箱）。更细粒度的路径与规则配置将在后续版本提供。"
+
+msgid "Drop files or images to attach"
+msgstr "拖放文件或图片以添加"
+
+msgid "Models & Collaboration"
+msgstr "模型与协作"
+
+msgid "Name the conversation from the first user message"
+msgstr "根据用户首条消息自动命名对话"
+
+msgid "Permissions"
+msgstr "权限"
+
+msgid "Tool permissions"
+msgstr "工具权限"

@@ -64,10 +64,29 @@ pub struct ChatMessageState {
 }
 
 #[derive(Debug, Clone)]
+pub enum PendingAttachmentKind {
+    Image(ImageAttachment),
+    File {
+        path: std::path::PathBuf,
+        size: u64,
+        text_content: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct PendingAttachment {
     pub id: String,
     pub name: String,
-    pub attachment: ImageAttachment,
+    pub kind: PendingAttachmentKind,
+}
+
+impl PendingAttachment {
+    pub fn kind_str(&self) -> &'static str {
+        match &self.kind {
+            PendingAttachmentKind::Image(_) => "image",
+            PendingAttachmentKind::File { .. } => "file",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

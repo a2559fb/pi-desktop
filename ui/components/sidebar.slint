@@ -9,9 +9,9 @@ component SessionRow inherits Rectangle {
     callback rename-session(string, string);
     callback delete-session(string);
 
-    height: 34px;
+    height: Theme.row-md;
     vertical-stretch: 0;
-    border-radius: 9px;
+    border-radius: Theme.radius-md;
     background: sess.is-active ? Theme.bg-surface-active : (sess-ta.has-hover ? Theme.bg-surface-hover : transparent);
 
     // Parent TouchArea wraps the entire row including child IconButtons so hovering
@@ -45,8 +45,8 @@ component SessionRow inherits Rectangle {
 
             Text {
                 text: sess.title;
-                font-size: 13.5px;
-                font-weight: sess.is-active ? 500 : 400;
+                font-size: Theme.text-sm;
+                font-weight: sess.is-active ? Theme.weight-medium : Theme.weight-regular;
                 color: sess.is-active ? Theme.text-primary : Theme.text-secondary;
                 overflow: elide;
                 vertical-alignment: center;
@@ -55,7 +55,7 @@ component SessionRow inherits Rectangle {
 
             if !sess-ta.has-hover || sess.is-ephemeral : Text {
                 text: sess.time-label;
-                font-size: 12px;
+                font-size: Theme.text-xs;
                 color: Theme.text-muted;
                 vertical-alignment: center;
             }
@@ -142,9 +142,9 @@ export component Sidebar inherits Rectangle {
     Rectangle {
         x: parent.width - 1px;
         y: 0;
-        width: 1px;
+        width: Theme.border-width;
         height: parent.height;
-        background: Theme.is-dark ? #202025 : #efefef;
+        background: Theme.border-divider;
     }
 
     VerticalLayout {
@@ -156,11 +156,11 @@ export component Sidebar inherits Rectangle {
 
         // Primary "+ New Conversation" pill (Image 3 style)
         if !collapsed : new-btn := Rectangle {
-            height: 36px;
+            height: Theme.control-lg;
             vertical-stretch: 0;
-            border-radius: 10px;
+            border-radius: Theme.radius-md;
             background: new-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-elevated;
-            border-width: 1px;
+            border-width: Theme.border-width;
             border-color: Theme.border-subtle;
 
             new-ta := TouchArea {
@@ -170,16 +170,16 @@ export component Sidebar inherits Rectangle {
             }
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 8px;
+                padding-left: Theme.space-lg;
+                padding-right: Theme.space-lg;
+                spacing: Theme.space-md;
                 alignment: start;
 
                 VerticalLayout {
                     alignment: center;
                     Image {
-                        width: 16px;
-                        height: 16px;
+                        width: Theme.icon-md;
+                        height: Theme.icon-md;
                         source: @image-url("../../assets/icons/plus.svg");
                         colorize: Theme.text-secondary;
                         image-fit: contain;
@@ -187,8 +187,8 @@ export component Sidebar inherits Rectangle {
                 }
                 Text {
                     text: @tr("New Conversation");
-                    font-size: 13.5px;
-                    font-weight: 500;
+                    font-size: Theme.text-sm;
+                    font-weight: Theme.weight-medium;
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
@@ -213,8 +213,8 @@ export component Sidebar inherits Rectangle {
 
             FlatInput {
                 horizontal-stretch: 1;
-                input-height: 34px;
-                font-size: 13.5px;
+                input-height: Theme.control-md;
+                font-size: Theme.text-sm;
                 has-icon: true;
                 icon: @image-url("../../assets/icons/search.svg");
                 placeholder: @tr("Search conversations…");
@@ -442,8 +442,8 @@ export component Sidebar inherits Rectangle {
                                 Text {
                                     min-width: 0px;
                                     text: proj.name;
-                                    font-size: 13.5px;
-                                    font-weight: 500;
+                                    font-size: Theme.text-sm;
+                                    font-weight: Theme.weight-medium;
                                     color: is-settings-active ? Theme.text-primary : Theme.text-secondary;
                                     overflow: elide;
                                     vertical-alignment: center;

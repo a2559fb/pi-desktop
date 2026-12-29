@@ -74,8 +74,8 @@ export component TitleBar inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         IconButton {
-                            size: 28px;
-                            icon-size: 16px;
+                            size: Theme.control-sm;
+                            icon-size: Theme.icon-md;
                             icon: @image-url("../../assets/icons/panel-left.svg");
                             tooltip: @tr("Toggle sidebar");
                             clicked => { root.toggle-sidebar(); }
@@ -85,8 +85,8 @@ export component TitleBar inherits Rectangle {
                     if !root.sidebar-collapsed : VerticalLayout {
                         alignment: center;
                         IconButton {
-                            size: 28px;
-                            icon-size: 15px;
+                            size: Theme.control-sm;
+                            icon-size: Theme.icon-sm;
                             active: root.search-open;
                             icon: @image-url("../../assets/icons/search.svg");
                             tooltip: @tr("Search conversations");
@@ -100,9 +100,9 @@ export component TitleBar inherits Rectangle {
             Rectangle {
                 x: parent.width - 1px;
                 y: 0;
-                width: 1px;
+                width: Theme.border-width;
                 height: parent.height;
-                background: Theme.is-dark ? #202025 : #efefef;
+                background: Theme.border-divider;
             }
         }
 
@@ -237,14 +237,14 @@ export component TitleBar inherits Rectangle {
                 padding-right: 10px;
                 spacing: 3px;
 
-                if root.active-page == 0 : VerticalLayout { alignment: center; IconButton { icon: @image-url("../../assets/icons/git-fork.svg"); size: 30px; icon-size: 15px; tooltip: @tr("Session Tree & Fork"); clicked => { root.show-tree(); } } }
-                if root.active-page == 0 && root.workbench-available : VerticalLayout { alignment: center; IconButton { icon: @image-url("../../assets/icons/wrench.svg"); tooltip: @tr("Workbench"); active: root.workbench-open; size: 30px; icon-size: 15px; clicked => { root.toggle-workbench(); } } }
+                if root.active-page == 0 : VerticalLayout { alignment: center; IconButton { icon: @image-url("../../assets/icons/git-fork.svg"); size: 30px; icon-size: Theme.icon-sm; tooltip: @tr("Session Tree & Fork"); clicked => { root.show-tree(); } } }
+                if root.active-page == 0 && root.workbench-available : VerticalLayout { alignment: center; IconButton { icon: @image-url("../../assets/icons/wrench.svg"); tooltip: @tr("Workbench"); active: root.workbench-open; size: 30px; icon-size: Theme.icon-sm; clicked => { root.toggle-workbench(); } } }
 
                 VerticalLayout {
                     alignment: center;
                     IconButton {
                         size: 30px;
-                        icon-size: 14px;
+                        icon-size: Theme.icon-sm;
                         icon: @image-url("../../assets/icons/win-min.svg");
                         tooltip: @tr("Minimize");
                         clicked => { root.window-minimize(); }
@@ -254,7 +254,7 @@ export component TitleBar inherits Rectangle {
                     alignment: center;
                     IconButton {
                         size: 30px;
-                        icon-size: 13px;
+                        icon-size: Theme.icon-xs;
                         icon: root.window-maximized
                             ? @image-url("../../assets/icons/win-restore.svg")
                             : @image-url("../../assets/icons/win-max.svg");
@@ -266,17 +266,17 @@ export component TitleBar inherits Rectangle {
                     alignment: center;
                     close-btn := Rectangle {
                         width: 30px;
-                        height: 28px;
-                        border-radius: Theme.radius-sm;
-                        background: close-ta.has-hover ? #d93025 : transparent;
+                        height: 30px;
+                        border-radius: Theme.radius-md;
+                        background: close-ta.has-hover ? Theme.danger-solid : transparent;
 
                         Image {
-                            width: 13px;
-                            height: 13px;
+                            width: Theme.icon-xs;
+                            height: Theme.icon-xs;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("../../assets/icons/win-close.svg");
-                            colorize: close-ta.has-hover ? #ffffff : Theme.text-secondary;
+                            colorize: close-ta.has-hover ? Theme.danger-fg : Theme.text-secondary;
                             image-fit: contain;
                         }
 

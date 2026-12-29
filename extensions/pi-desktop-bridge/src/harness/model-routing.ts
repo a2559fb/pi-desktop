@@ -129,7 +129,32 @@ export function installOrchestrator(pi: ExtensionAPI, options: ModelOptions, run
   let forceFresh = false;
   const isOrchestrator = (model?: {provider: string; id: string}) => model?.provider === "pi-harness" && model.id === "orchestrator";
   const clear = () => { active = undefined; };
-  pi.on("session_start", () => { clear(); effortOverride = undefined; forceFresh = false; });
+  pi.on("session_start", async (_event, ctx) => {
+    clear();
+    effortOverride = undefined;
+    forceFresh = false;
+    // Pi ignores virtual models when enabledModels/scopedModels is non-empty on
+    // startup. Restore the configured orchestrator default for brand-new empty
+    // sessions only so existing transcripts keep their recorded model.
+    const settings = pi.getSettings?.() ?? {};
+    const hasMessages = (ctx.sessionManager.getBranch?.() ?? []).some((e: { type?: string }) => e?.type === "message");
+    if (
+      !hasMessages
+      && settings.defaultProvider === "pi-harness"
+      && settings.defaultModel === "orchestrator"
+      && !selected(ctx)
+    ) {
+      const orchestrator = ctx.modelRegistry.find?.("pi-harness", "orchestrator")
+        ?? ctx.modelRegistry.getAvailable().find(m => isOrchestrator(m));
+      if (orchestrator && typeof pi.setModel === "function") {
+        await pi.setModel(orchestrator);
+      }
+      const tools = pi.getActiveTools?.();
+      if (tools && !tools.includes(MODE_TOOL) && pi.setActiveTools) {
+        pi.setActiveTools([...tools, MODE_TOOL]);
+      }
+    }
+  });
   pi.on("session_tree", () => { clear(); forceFresh = false; });
   pi.on("model_select", (event, ctx) => {
     clear();

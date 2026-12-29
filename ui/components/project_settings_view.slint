@@ -13,6 +13,8 @@ export component ProjectSettingsView inherits Rectangle {
     in property <string> project-root: "";
     in property <[ProjectFolderItem]> project-folders;
     in property <bool> is-loading: false;
+    in property <string> settings-error: "";
+    callback clear-settings-error;
 
     in-out property <string> trust-decision: "ask";
     in property <string> default-model-display: @tr("Inherit global default");
@@ -111,9 +113,43 @@ export component ProjectSettingsView inherits Rectangle {
                             label: @tr("Reload");
                             has-icon: true;
                             icon: @image-url("../../assets/icons/refresh.svg");
-                            icon-size: 12px;
-                            btn-height: 38px;
+                            icon-size: Theme.icon-xs;
+                            btn-height: Theme.control-md;
                             clicked => { root.reload-runtime(); }
+                        }
+                    }
+                }
+            }
+
+            if root.settings-error != "" : Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.error-soft;
+                border-width: Theme.border-width;
+                border-color: Theme.error;
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    padding-left: Theme.space-lg;
+                    padding-right: Theme.space-sm;
+                    padding-top: Theme.space-md;
+                    padding-bottom: Theme.space-md;
+                    spacing: Theme.space-md;
+                    Text {
+                        text: root.settings-error;
+                        font-size: Theme.text-sm;
+                        color: Theme.error;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            label: @tr("Dismiss");
+                            subtle: true;
+                            btn-height: Theme.control-xs;
+                            pad-h: Theme.space-md;
+                            font-size: Theme.text-xs;
+                            clicked => { root.clear-settings-error(); }
                         }
                     }
                 }
@@ -177,9 +213,9 @@ export component ProjectSettingsView inherits Rectangle {
                         ActionButton {
                             label: @tr("Remove");
                             danger: true;
-                            btn-height: 30px;
-                            pad-h: 9px;
-                            font-size: 12px;
+                            btn-height: Theme.control-sm;
+                            pad-h: Theme.space-md;
+                            font-size: Theme.text-xs;
                             clicked => { root.remove-folder(folder.path); }
                         }
                     }
@@ -198,14 +234,14 @@ export component ProjectSettingsView inherits Rectangle {
                         label: @tr("Add Folder…");
                         has-icon: true;
                         icon: @image-url("../../assets/icons/folder-plus.svg");
-                        icon-size: 13px;
-                        btn-height: 38px;
+                        icon-size: Theme.icon-sm;
+                        btn-height: Theme.control-md;
                         clicked => { root.add-folder(); }
                     }
                     ActionButton {
                         label: @tr("Delete Project");
                         danger: true;
-                        btn-height: 38px;
+                        btn-height: Theme.control-md;
                         clicked => { root.delete-project(); }
                     }
                 }
@@ -245,10 +281,10 @@ export component ProjectSettingsView inherits Rectangle {
                     alignment: space-between;
                     Text { text: @tr("Default Model"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                     proj-model-btn := Rectangle {
-                        height: 38px;
-                        border-radius: 8px;
+                        height: Theme.control-md;
+                        border-radius: Theme.radius-md;
                         background: (root.default-model-popover-open || pm-ta.has-hover) ? Theme.bg-surface-hover : Theme.bg-input;
-                        border-width: 1px;
+                        border-width: Theme.border-width;
                         border-color: (root.default-model-popover-open || pm-ta.has-hover) ? Theme.border-strong : Theme.border-subtle;
 
                         pm-ta := TouchArea {
@@ -392,7 +428,7 @@ export component ProjectSettingsView inherits Rectangle {
                     ActionButton {
                         label: @tr("Add");
                         primary: true;
-                        btn-height: 38px;
+                        btn-height: Theme.control-md;
                         clicked => {
                             if (root.new-package-input != "") {
                                 root.add-package(root.new-package-input);
@@ -429,7 +465,7 @@ export component ProjectSettingsView inherits Rectangle {
                     FlatInput { horizontal-stretch: 1; placeholder: "./ext.ts"; text <=> root.new-ext-path-input; }
                     ActionButton {
                         label: @tr("Add");
-                        btn-height: 38px;
+                        btn-height: Theme.control-md;
                         clicked => {
                             if (root.new-ext-path-input != "") {
                                 root.add-ext-path(root.new-ext-path-input);
@@ -452,7 +488,7 @@ export component ProjectSettingsView inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: end;
-                    ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: 38px; pad-h: 16px; clicked => { root.save-mcp-json(root.project-mcp-json); } }
+                    ActionButton { label: @tr("Save mcp.json"); primary: true; btn-height: Theme.control-md; pad-h: Theme.space-xl; clicked => { root.save-mcp-json(root.project-mcp-json); } }
                 }
             }
         }

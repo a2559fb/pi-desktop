@@ -1431,8 +1431,8 @@ export component MessageList inherits Rectangle {
         background: Theme.bg-surface-elevated;
         border-width: 1px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: 10px;
-        drop-shadow-color: #00000028;
+        drop-shadow-blur: Theme.shadow-sm-blur;
+        drop-shadow-color: Theme.shadow-color-sm;
 
         HorizontalLayout {
             alignment: center;
@@ -1485,13 +1485,13 @@ export component MessageList inherits Rectangle {
         y: Math.max(8px, Math.min(root.height - (root.message-menu-has-fork ? 86px : 48px), root.message-menu-y));
         width: 188px;
         height: root.message-menu-has-fork ? 78px : 40px;
-        border-radius: 10px;
+        border-radius: Theme.radius-md;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 18px;
+        drop-shadow-blur: Theme.shadow-md-blur;
         drop-shadow-offset-y: 4px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #00000024;
+        drop-shadow-color: Theme.shadow-color-lg;
         clip: true;
 
         menu-body := VerticalLayout {

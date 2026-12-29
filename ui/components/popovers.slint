@@ -33,13 +33,13 @@ export component ContextUsagePopover inherits Rectangle {
         height: card-inner.preferred-height;
         x: Math.max(16px, Math.min(parent.width - self.width - 20px, root.anchor-right-x - self.width));
         y: Math.max(46px, root.anchor-bottom-y - self.height - 6px);
-        border-radius: 14px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px;
+        drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        drop-shadow-color: Theme.shadow-color-lg;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -270,12 +270,12 @@ export component ModelEffortPopover inherits Rectangle {
     callback open-manage-models;
     callback close;
 
-    property <length> primary-x: Math.max(16px, Math.min(root.width - 538px, root.anchor-left-x));
+    property <length> primary-x: Math.max(16px, Math.min(root.width - 548px, root.anchor-left-x));
     property <length> primary-y: Math.max(46px, root.anchor-bottom-y - primary-card.height - 6px);
     property <length> list-h: Math.min(316px, Math.max(40px, root.models.length * 35px + 4px));
-    // Exact Y of focused row inside primary-card (padding 10 + hdr 28 + gap 6 + search 28 + gap 6 + list pad 2 = 80px)
-    property <length> focused-row-rel-y: 80px + Math.max(0, root.focused-row-index) * 35px + list-scroll.content-y;
-    property <length> clamped-row-y: Math.max(80px, Math.min(80px + root.list-h - 34px, root.focused-row-rel-y));
+    // Exact Y of focused row inside primary-card (padding 10 + hdr 28 + gap 6 + search 32 + gap 6 + list pad 2 = 84px)
+    property <length> focused-row-rel-y: 84px + Math.max(0, root.focused-row-index) * 35px + list-scroll.content-y;
+    property <length> clamped-row-y: Math.max(84px, Math.min(84px + root.list-h - 34px, root.focused-row-rel-y));
     property <bool> effort-visible: root.focused-supports-reasoning && root.effort-options.length > 0 && root.focused-row-index >= 0;
     property <length> effort-y: Math.max(46px, Math.min(root.height - effort-card.height - 16px, root.primary-y + root.clamped-row-y - 16px));
 
@@ -299,13 +299,13 @@ export component ModelEffortPopover inherits Rectangle {
         y: root.primary-y;
         width: 324px;
         height: p-inner.preferred-height;
-        border-radius: 14px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px;
+        drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        drop-shadow-color: Theme.shadow-color-lg;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -341,8 +341,8 @@ export component ModelEffortPopover inherits Rectangle {
                 padding-left: 8px;
                 padding-right: 8px;
                 FlatInput {
-                    input-height: 28px;
-                    font-size: 12px;
+                    input-height: Theme.control-md;
+                    font-size: Theme.text-xs;
                     has-icon: true;
                     icon: @image-url("../../assets/icons/search.svg");
                     placeholder: @tr("Filter providers or models…");
@@ -376,9 +376,9 @@ export component ModelEffortPopover inherits Rectangle {
                     for m[idx] in root.models : Rectangle {
                         property <bool> is-provider: m.row-kind == "provider";
                         property <bool> is-focused: !is-provider && root.focused-row-index >= 0 && m.provider == root.focused-provider && m.id == root.focused-model-id;
-                        height: 34px;
+                        height: Theme.row-md;
                         vertical-stretch: 0;
-                        border-radius: 8px;
+                        border-radius: Theme.radius-md;
                         background: (row-ta.has-hover || is-focused) ? Theme.bg-surface-hover : transparent;
 
                         row-ta := TouchArea {
@@ -441,14 +441,14 @@ export component ModelEffortPopover inherits Rectangle {
                         }
 
                         if !is-provider : HorizontalLayout {
-                            padding-left: m.provider-label == "" ? 8px : 22px;
-                            padding-right: 8px;
-                            spacing: 6px;
+                            padding-left: m.provider-label == "" ? Theme.space-md : 22px;
+                            padding-right: Theme.space-md;
+                            spacing: Theme.space-sm;
 
                             Text {
                                 text: m.name;
-                                font-size: 12.5px;
-                                font-weight: m.is-selected ? 600 : 500;
+                                font-size: Theme.text-sm;
+                                font-weight: m.is-selected ? Theme.weight-semibold : Theme.weight-medium;
                                 color: Theme.text-primary;
                                 overflow: elide;
                                 vertical-alignment: center;
@@ -456,7 +456,7 @@ export component ModelEffortPopover inherits Rectangle {
 
                             Text {
                                 text: m.effort-label != "" ? m.effort-label : m.context-label;
-                                font-size: 11.5px;
+                                font-size: Theme.text-xs;
                                 color: Theme.text-muted;
                                 overflow: elide;
                                 vertical-alignment: center;
@@ -550,13 +550,13 @@ export component ModelEffortPopover inherits Rectangle {
         y: root.effort-y;
         width: 176px;
         height: e-inner.preferred-height;
-        border-radius: 14px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px;
+        drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        drop-shadow-color: Theme.shadow-color-lg;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -625,33 +625,33 @@ export component StatusBarPopover inherits Rectangle {
         height: Math.min(320px, card-body.preferred-height);
         x: Math.max(16px, Math.min(parent.width - self.width - 20px, root.anchor-right-x - self.width));
         y: Math.max(46px, root.anchor-bottom-y - self.height - 6px);
-        border-radius: 14px; background: Theme.bg-surface-elevated; border-width: 1px; border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        border-radius: Theme.radius-lg; background: Theme.bg-surface-elevated; border-width: Theme.border-width; border-color: Theme.border-subtle;
+        drop-shadow-blur: Theme.shadow-lg-blur; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow-color-lg;
         TouchArea { changed pressed => { Interaction.pointer-down = self.pressed; } }
         card-body := VerticalLayout {
-            padding-top: 12px; padding-bottom: 8px; padding-left: 8px; padding-right: 8px; spacing: 5px;
+            padding-top: Theme.space-lg; padding-bottom: Theme.space-md; padding-left: Theme.space-md; padding-right: Theme.space-md; spacing: Theme.space-xs;
             HorizontalLayout {
-                height: 26px; padding-left: 8px; padding-right: 4px;
-                Text { text: @tr("Status items"); font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
+                height: Theme.control-xs; padding-left: Theme.space-md; padding-right: Theme.space-xs;
+                Text { text: @tr("Status items"); font-size: Theme.text-xs; font-weight: Theme.weight-medium; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; }
             }
             list := ScrollView {
-                height: Math.min(270px, Math.max(30px, entries-body.preferred-height));
+                height: Math.min(270px, Math.max(Theme.row-sm, entries-body.preferred-height));
                 content-width: self.visible-width; content-height: entries-body.preferred-height;
                 entries-body := VerticalLayout {
-                    width: list.visible-width; spacing: 3px; padding-right: 4px;
+                    width: list.visible-width; spacing: Theme.space-2xs; padding-right: Theme.space-xs;
                     if root.entries.length == 0 : Rectangle {
-                        height: 28px;
+                        height: Theme.row-sm;
                         HorizontalLayout {
-                            padding-left: 9px; padding-right: 9px;
-                            Text { text: @tr("No status items"); font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
+                            padding-left: Theme.space-md; padding-right: Theme.space-md;
+                            Text { text: @tr("No status items"); font-size: Theme.text-xs; color: Theme.text-muted; vertical-alignment: center; }
                         }
                     }
                     for item in root.entries : Rectangle {
-                        height: 28px; border-radius: 7px; background: Theme.bg-surface;
+                        height: Theme.row-sm; border-radius: Theme.radius-sm; background: transparent;
                         HorizontalLayout {
-                            padding-left: 9px; padding-right: 9px; spacing: 8px;
-                            Text { text: item.label; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
-                            Text { text: item.value; font-size: 12px; color: item.tone == "error" ? Theme.error : item.tone == "warning" ? Theme.warning : Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            padding-left: Theme.space-md; padding-right: Theme.space-md; spacing: Theme.space-md;
+                            Text { text: item.label; font-size: Theme.text-xs; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { text: item.value; font-size: Theme.text-xs; color: item.tone == "error" ? Theme.error : item.tone == "warning" ? Theme.warning : Theme.text-secondary; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                         }
                     }
                 }
@@ -691,13 +691,13 @@ export component ProjectPickerPopover inherits Rectangle {
         y: root.open-below
             ? Math.max(8px, Math.min(parent.height - self.height - 16px, root.anchor-top-y + 6px))
             : Math.max(46px, root.anchor-bottom-y - self.height - 6px);
-        border-radius: 14px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px;
+        drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        drop-shadow-color: Theme.shadow-color-lg;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -932,13 +932,13 @@ export component WorkspaceSortPopover inherits Rectangle {
         y: root.anchor-y;
         width: 204px;
         height: s-inner.preferred-height;
-        border-radius: 12px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 18px;
+        drop-shadow-blur: Theme.shadow-md-blur;
         drop-shadow-offset-y: 4px;
-        drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
+        drop-shadow-color: Theme.shadow-color-md;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -1020,15 +1020,15 @@ export component SettingsModelPopover inherits Rectangle {
     callback open-manage-models;
     callback close;
 
-    property <length> primary-x: Math.max(16px, Math.min(root.width - 580px, root.anchor-left-x));
-    property <length> list-h: Math.min(312px, Math.max(40px, root.models.length * 39px + 4px));
-    property <length> est-h: 48px + 38px + 42px + root.list-h + 48px;
+    property <length> primary-x: Math.max(16px, Math.min(root.width - 548px, root.anchor-left-x));
+    property <length> list-h: Math.min(316px, Math.max(40px, root.models.length * 35px + 4px));
+    property <length> est-h: 46px + 38px + 42px + root.list-h + 46px;
     property <bool> open-up: (root.anchor-top-y + root.est-h > root.height - 16px) && (root.anchor-bottom-y > root.est-h + 16px);
     property <length> primary-y: root.open-up
         ? Math.max(46px, root.anchor-bottom-y - primary-card.height - 6px)
         : Math.min(Math.max(46px, root.height - primary-card.height - 16px), root.anchor-top-y + 6px);
-    property <length> focused-row-rel-y: 140px + Math.max(0, root.focused-row-index) * 39px + list-scroll.content-y;
-    property <length> clamped-row-y: Math.max(140px, Math.min(140px + root.list-h - 38px, root.focused-row-rel-y));
+    property <length> focused-row-rel-y: 128px + Math.max(0, root.focused-row-index) * 35px + list-scroll.content-y;
+    property <length> clamped-row-y: Math.max(128px, Math.min(128px + root.list-h - 34px, root.focused-row-rel-y));
     property <bool> effort-visible: root.focused-supports-reasoning && root.effort-options.length > 0 && root.focused-row-index >= 0;
     property <length> effort-y: Math.max(46px, Math.min(root.height - effort-card.height - 16px, root.primary-y + root.clamped-row-y - 16px));
 
@@ -1050,15 +1050,15 @@ export component SettingsModelPopover inherits Rectangle {
     primary-card := Rectangle {
         x: root.primary-x;
         y: root.primary-y;
-        width: 356px;
+        width: 324px;
         height: p-inner.preferred-height;
-        border-radius: 14px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px;
+        drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        drop-shadow-color: Theme.shadow-color-lg;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
@@ -1170,9 +1170,9 @@ export component SettingsModelPopover inherits Rectangle {
                     for m[idx] in root.models : Rectangle {
                         property <bool> is-provider: m.row-kind == "provider";
                         property <bool> is-focused: !is-provider && root.focused-row-index >= 0 && m.provider == root.focused-provider && m.id == root.focused-model-id;
-                        height: 38px;
+                        height: Theme.row-md;
                         vertical-stretch: 0;
-                        border-radius: 9px;
+                        border-radius: Theme.radius-md;
                         background: (row-ta.has-hover || is-focused) ? Theme.bg-surface-hover : (!is-provider && m.is-selected ? Theme.bg-surface-active : transparent);
 
                         row-ta := TouchArea {
@@ -1236,20 +1236,20 @@ export component SettingsModelPopover inherits Rectangle {
                         }
 
                         if !is-provider : HorizontalLayout {
-                            padding-left: 22px;
-                            padding-right: 8px;
-                            spacing: 6px;
+                            padding-left: m.provider-label == "" ? Theme.space-md : 22px;
+                            padding-right: Theme.space-md;
+                            spacing: Theme.space-sm;
                             Text {
                                 text: m.name;
-                                font-size: 13.5px;
-                                font-weight: m.is-selected ? 600 : 500;
+                                font-size: Theme.text-sm;
+                                font-weight: m.is-selected ? Theme.weight-semibold : Theme.weight-medium;
                                 color: Theme.text-primary;
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
                             Text {
                                 text: m.effort-label != "" ? m.effort-label : m.context-label;
-                                font-size: 12.5px;
+                                font-size: Theme.text-xs;
                                 color: Theme.text-muted;
                                 overflow: elide;
                                 vertical-alignment: center;
@@ -1332,15 +1332,15 @@ export component SettingsModelPopover inherits Rectangle {
         visible: root.effort-visible;
         x: Math.min(parent.width - self.width - 16px, root.primary-x + primary-card.width + 6px);
         y: root.effort-y;
-        width: 196px;
+        width: 176px;
         height: e-inner.preferred-height;
-        border-radius: 14px;
+        border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
-        border-width: 1px;
+        border-width: Theme.border-width;
         border-color: Theme.border-subtle;
-        drop-shadow-blur: 24px;
+        drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-offset-y: 6px;
-        drop-shadow-color: Theme.is-dark ? #00000072 : #0000001e;
+        drop-shadow-color: Theme.shadow-color-lg;
 
         TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }

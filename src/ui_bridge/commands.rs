@@ -1182,7 +1182,6 @@ pub(super) async fn dialog_action(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     cmd_tx: &mpsc::UnboundedSender<UiCommand>,
 ) {
     let Some(dialog) = state.lock().await.command_dialog.clone() else {
@@ -1252,7 +1251,7 @@ pub(super) async fn dialog_action(
             } else {
                 String::new()
             };
-            let _ = cmd_tx.send(UiCommand::OpenSettingsTab { tab: 5, provider });
+            let _ = cmd_tx.send(UiCommand::OpenSettingsTab { tab: 6, provider });
         }
         ("providers", "logout") => {
             let provider = id.to_string();
@@ -1271,9 +1270,7 @@ pub(super) async fn dialog_action(
                 ),
                 Err(e) => (e.to_string(), "error"),
             };
-            if matches!(dialog.kind.as_str(), "providers") {
-                let _ = toasts;
-            }
+            if matches!(dialog.kind.as_str(), "providers") {}
             show_command_output(ui, state, tr("Sign out", "退出登录"), text).await;
             let _ = kind;
             let _ = cmd_tx.send(UiCommand::RefreshCatalog);
@@ -1391,7 +1388,6 @@ pub(super) async fn execute(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     cmd_tx: &mpsc::UnboundedSender<UiCommand>,
 ) {
     match &cmd {
@@ -1417,7 +1413,7 @@ pub(super) async fn execute(
             let provider = provider.trim().to_string();
             let on_settings = state.lock().await.active_page == ActivePage::Settings;
             let result = pool.auth_logout(&provider).await;
-            let (text, kind) = match result {
+            let (text, is_err) = match result {
                 Ok(msg) => (
                     format!(
                         "{msg}\n{}",
@@ -1426,12 +1422,16 @@ pub(super) async fn execute(
                             "执行 /reload 以刷新服务商状态。"
                         )
                     ),
-                    "success",
+                    false,
                 ),
-                Err(e) => (e.to_string(), "error"),
+                Err(e) => (e.to_string(), true),
             };
             if on_settings {
-                push_toast(ui, toasts, text, kind).await;
+                if is_err {
+                    set_settings_error(ui, text).await;
+                } else {
+                    set_settings_error(ui, "").await;
+                }
             } else {
                 show_command_output(ui, state, tr("Sign out", "退出登录"), text).await;
             }
@@ -1488,7 +1488,6 @@ pub(super) async fn execute(
         worker,
         key,
     };
-    let toasts = toasts.clone();
     tokio::spawn(async move {
         let result = ctx.run(cmd).await;
         if switching && let Some(sv) = ctx.state.lock().await.sessions.get_mut(&ctx.key) {
@@ -1509,7 +1508,6 @@ pub(super) async fn execute(
             }
             Ok(None) => {}
         }
-        let _ = toasts;
     });
 }
 
@@ -1517,7 +1515,6 @@ pub(super) async fn refresh_extension(
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
     ui: &Weak<MainWindow>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     worker: &Arc<RpcWorker>,
     key: &str,
 ) {
@@ -1529,6 +1526,12 @@ pub(super) async fn refresh_extension(
         key: key.into(),
     };
     if let Err(e) = ctx.refresh(None).await {
-        push_toast(ui, toasts, e.to_string(), "error").await;
+        show_command_output(
+            ui,
+            state,
+            tr("Extension refresh failed", "扩展刷新失败"),
+            e.to_string(),
+        )
+        .await;
     }
 }

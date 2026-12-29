@@ -41,6 +41,8 @@ export component Composer inherits Rectangle {
     in property <[WidgetCardItem]> widgets-above;
     in property <[StatusKvItem]> broadcasts;
     in property <bool> status-popover-open: false;
+    in property <bool> has-expanded-status: false;
+    in property <bool> drop-active: false;
     in property <[WidgetCardItem]> widgets-below;
     in property <[CommandSuggestionItem]> command-suggestions;
     in property <bool> show-commands: false;
@@ -159,11 +161,11 @@ export component Composer inherits Rectangle {
         if root.command-output-open : Rectangle {
             border-radius: Theme.radius-md;
             background: Theme.bg-surface-elevated;
-            border-width: 1px;
+            border-width: Theme.border-width;
             border-color: Theme.border-strong;
             vertical-stretch: 0;
-            drop-shadow-blur: 16px;
-            drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
+            drop-shadow-blur: Theme.shadow-md-blur;
+            drop-shadow-color: Theme.shadow-color-md;
 
             VerticalLayout {
                 padding: 8px;
@@ -233,12 +235,12 @@ export component Composer inherits Rectangle {
             height: Math.min(264px, 56px + root.command-suggestions.length * 33px + 10px);
             border-radius: Theme.radius-md;
             background: Theme.bg-surface-elevated;
-            border-width: 1px;
+            border-width: Theme.border-width;
             border-color: Theme.border-subtle;
             vertical-stretch: 0;
             clip: true;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: Theme.is-dark ? #00000066 : #00000018;
+            drop-shadow-blur: Theme.shadow-md-blur;
+            drop-shadow-color: Theme.shadow-color-md;
 
             VerticalLayout {
                 spacing: 0px;
@@ -343,12 +345,12 @@ export component Composer inherits Rectangle {
         Rectangle {
             border-radius: root.minimal ? Theme.radius-lg : Theme.radius-xl;
             background: root.minimal ? Theme.bg-surface : Theme.bg-tray;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
+            border-width: Theme.border-width;
+            border-color: root.drop-active ? Theme.accent : Theme.border-subtle;
             vertical-stretch: 0;
-            drop-shadow-blur: root.minimal ? 0px : 20px;
+            drop-shadow-blur: root.minimal ? 0px : Theme.shadow-md-blur;
             drop-shadow-offset-y: root.minimal ? 0px : 4px;
-            drop-shadow-color: root.minimal ? transparent : (Theme.is-dark ? #00000066 : #0000001a);
+            drop-shadow-color: root.minimal ? transparent : Theme.shadow-color-md;
 
             VerticalLayout {
                 padding: root.minimal ? 0px : 5px;
@@ -357,6 +359,8 @@ export component Composer inherits Rectangle {
                 // Compact Info Strip Integrated Directly Above Input Card
                 if !root.minimal && (root.top-left-chips.length > 0 || root.top-right-chips.length > 0) : Rectangle {
                     height: 34px;
+                    min-width: 0px;
+                    clip: true;
                     vertical-stretch: 0;
                     background: transparent;
 
@@ -369,14 +373,19 @@ export component Composer inherits Rectangle {
                         // Left metadata chips: project, branch, tools, workers
                         VerticalLayout {
                             alignment: center;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
                             HorizontalLayout {
                                 spacing: 13px;
                                 alignment: start;
+                                min-width: 0px;
 
                                 for chip in root.top-left-chips : chip-box := Rectangle {
                                     property <bool> is-proj-switchable: chip.key == "project" && root.can-switch-project;
                                     property <string> chip-tip: is-proj-switchable ? @tr("Switch project") : (chip.key == "tools" ? @tr("Configure active tools") : "");
                                     height: 24px;
+                                    min-width: 0px;
+                                    clip: true;
                                     border-radius: 7px;
                                     background: ((is-proj-switchable && (root.project-popover-open || chip-ta.has-hover)) || (chip.key == "tools" && chip-ta.has-hover)) ? Theme.bg-surface-hover : transparent;
 
@@ -424,6 +433,8 @@ export component Composer inherits Rectangle {
                                         }
                                         Text {
                                             text: chip.text;
+                                            min-width: 0px;
+                                            overflow: elide;
                                             font-size: 12.5px;
                                             font-weight: is-proj-switchable ? 500 : 400;
                                             color: is-proj-switchable ? Theme.text-primary : Theme.text-secondary;
@@ -447,28 +458,29 @@ export component Composer inherits Rectangle {
                         // Right concise live telemetry, including extension broadcasts
                         VerticalLayout {
                             alignment: center;
+                            min-width: 0px;
+                            horizontal-stretch: 0;
                             status-right-ta := TouchArea {
                                 changed pressed => { Interaction.pointer-down = self.pressed; }
-                                mouse-cursor: pointer;
+                                enabled: root.has-expanded-status;
+                                mouse-cursor: root.has-expanded-status ? pointer : default;
                                 clicked => { root.toggle-status-popover(); }
                                 HorizontalLayout {
-                                    height: 24px;
-                                    spacing: 9px;
+                                    height: Theme.control-xs;
+                                    spacing: Theme.space-lg;
                                     alignment: end;
 
-                                    for chip[idx] in root.top-right-chips : HorizontalLayout {
-                                        spacing: 9px;
-                                        if idx > 0 : Text { text: "·"; font-size: 12.5px; color: Theme.text-muted; vertical-alignment: center; }
-                                        Text {
-                                            text: chip.text;
-                                            font-size: 12.5px;
-                                            color: chip.tone == "error" ? Theme.error : (chip.tone == "warning" ? Theme.warning : Theme.text-muted);
-                                            vertical-alignment: center;
-                                        }
+                                    for chip in root.top-right-chips : Text {
+                                        text: chip.text;
+                                        min-width: 0px;
+                                        overflow: elide;
+                                        font-size: Theme.text-xs;
+                                        color: chip.tone == "error" ? Theme.error : (chip.tone == "warning" ? Theme.warning : Theme.text-muted);
+                                        vertical-alignment: center;
                                     }
-                                    VerticalLayout {
+                                    if root.has-expanded-status : VerticalLayout {
                                         alignment: center;
-                                        Image { width: 11px; height: 11px; source: root.status-popover-open ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-up.svg"); colorize: Theme.text-muted; image-fit: contain; }
+                                        Image { width: Theme.icon-xs; height: Theme.icon-xs; source: root.status-popover-open ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-up.svg"); colorize: Theme.text-muted; image-fit: contain; }
                                     }
                                 }
                             }
@@ -492,22 +504,58 @@ export component Composer inherits Rectangle {
                         spacing: 6px;
 
                         // Attachments row
-                        if attachments.length > 0 : HorizontalLayout {
-                            height: 28px;
+                        if root.drop-active : HorizontalLayout {
+                            height: Theme.control-xs;
                             vertical-stretch: 0;
-                            spacing: 7px;
+                            spacing: Theme.space-sm;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: Theme.icon-xs;
+                                    height: Theme.icon-xs;
+                                    source: @image-url("../../assets/icons/paperclip.svg");
+                                    colorize: Theme.accent;
+                                    image-fit: contain;
+                                }
+                            }
+                            Text {
+                                text: @tr("Drop files or images to attach");
+                                font-size: Theme.text-xs;
+                                font-weight: Theme.weight-medium;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if attachments.length > 0 : HorizontalLayout {
+                            height: Theme.control-sm;
+                            vertical-stretch: 0;
+                            spacing: Theme.space-sm;
                             alignment: start;
                             for att in attachments : Rectangle {
-                                height: 28px;
-                                border-radius: 7px;
+                                height: Theme.control-sm;
+                                border-radius: Theme.radius-sm;
                                 background: Theme.bg-surface;
                                 HorizontalLayout {
-                                    padding-left: 9px;
-                                    padding-right: 4px;
-                                    spacing: 5px;
+                                    padding-left: Theme.space-md;
+                                    padding-right: Theme.space-xs;
+                                    spacing: Theme.space-xs;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: Theme.icon-xs;
+                                            height: Theme.icon-xs;
+                                            source: att.kind == "file"
+                                                ? @image-url("../../assets/icons/file.svg")
+                                                : @image-url("../../assets/icons/paperclip.svg");
+                                            colorize: Theme.text-muted;
+                                            image-fit: contain;
+                                        }
+                                    }
                                     Text {
                                         text: att.name;
-                                        font-size: 12.5px;
+                                        font-size: Theme.text-xs;
                                         color: Theme.text-primary;
                                         vertical-alignment: center;
                                     }
@@ -515,7 +563,7 @@ export component Composer inherits Rectangle {
                                         alignment: center;
                                         IconButton {
                                             size: 20px;
-                                            icon-size: 12px;
+                                            icon-size: Theme.icon-xs;
                                             icon: @image-url("../../assets/icons/x.svg");
                                             tooltip: @tr("Remove attachment");
                                             clicked => { root.remove-attachment(att.id); }
@@ -637,10 +685,10 @@ export component Composer inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     IconButton {
-                                        size: 32px;
-                                        icon-size: 16px;
+                                        size: Theme.control-md;
+                                        icon-size: Theme.icon-md;
                                         icon: @image-url("../../assets/icons/plus.svg");
-                                        tooltip: @tr("Attach image");
+                                        tooltip: @tr("Attach files or images");
                                         clicked => { root.attach-image(); }
                                     }
                                 }
@@ -777,7 +825,7 @@ export component Composer inherits Rectangle {
                                                 ? @image-url("../../assets/icons/square.svg")
                                                 : @image-url("../../assets/icons/arrow-up.svg");
                                             colorize: send-btn.show-stop
-                                                ? #ffffff
+                                                ? Theme.danger-fg
                                                 : (send-btn.has-content ? Theme.accent-fg : Theme.send-disabled-fg);
                                             image-fit: contain;
                                         }

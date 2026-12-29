@@ -131,6 +131,7 @@ export struct ChatTurnItem {
 export struct AttachmentChipItem {
     id: string,
     name: string,
+    kind: string, // "image" | "file"
 }
 
 export struct CommandSuggestionItem {
@@ -348,12 +349,6 @@ export struct TreeNodeItem {
 export struct TodoDisplayItem {
     text: string,
     done: bool,
-}
-
-export struct ToastItem {
-    id: string,
-    message: string,
-    kind: string,
 }
 
 export struct CommandDialogItem {

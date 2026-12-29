@@ -206,8 +206,8 @@ export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> tooltip: "";
     in property <bool> active: false;
-    in property <length> size: 30px;
-    in property <length> icon-size: 16px;
+    in property <length> size: Theme.control-sm;
+    in property <length> icon-size: Theme.icon-sm;
     in property <color> icon-color: active ? Theme.text-primary : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
     callback clicked;
 
@@ -215,7 +215,7 @@ export component IconButton inherits Rectangle {
     height: size;
     vertical-stretch: 0;
     horizontal-stretch: 0;
-    border-radius: Theme.radius-sm;
+    border-radius: Theme.radius-md;
     background: active ? Theme.bg-surface-active : (ta.has-hover ? Theme.bg-surface-hover : transparent);
     accessible-role: button;
     accessible-label: tooltip;
@@ -257,17 +257,17 @@ export component ActionButton inherits Rectangle {
     in property <bool> active: false;
     in property <bool> subtle: false;
     in property <bool> disabled: false;
-    in property <length> btn-height: 32px;
+    in property <length> btn-height: Theme.control-md;
     in property <length> font-size: Theme.text-sm;
-    in property <length> pad-h: 12px;
-    in property <length> icon-size: 15px;
+    in property <length> pad-h: Theme.space-lg;
+    in property <length> icon-size: Theme.icon-sm;
     in property <bool> full-width: false;
     callback clicked;
 
     height: btn-height;
     vertical-stretch: 0;
     horizontal-stretch: root.full-width ? 1 : 0;
-    border-radius: Theme.radius-sm;
+    border-radius: Theme.radius-md;
     background: {
         if (disabled) { return Theme.bg-surface; }
         if (primary) { return ta.has-hover ? Theme.accent-hover : Theme.accent-solid; }
@@ -276,14 +276,14 @@ export component ActionButton inherits Rectangle {
         if (subtle) { return ta.has-hover ? Theme.bg-surface-hover : transparent; }
         return ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-elevated;
     };
-    border-width: (primary || subtle || danger || active) ? 0px : 1px;
+    border-width: (primary || subtle || danger || active) ? 0px : Theme.border-width;
     border-color: Theme.border-subtle;
     opacity: disabled ? 0.6 : 1.0;
 
     HorizontalLayout {
         padding-left: pad-h;
         padding-right: pad-h;
-        spacing: 6px;
+        spacing: Theme.space-sm;
         alignment: center;
 
         if has-icon : VerticalLayout {
@@ -295,7 +295,7 @@ export component ActionButton inherits Rectangle {
                 colorize: {
                     if (disabled) { return Theme.text-muted; }
                     if (primary) { return Theme.accent-fg; }
-                    if (danger) { return ta.has-hover ? #ffffff : Theme.error; }
+                    if (danger) { return ta.has-hover ? Theme.danger-fg : Theme.error; }
                     if (active) { return Theme.text-primary; }
                     return Theme.text-secondary;
                 };
@@ -306,11 +306,11 @@ export component ActionButton inherits Rectangle {
         if label != "" : Text {
             text: root.label;
             font-size: root.font-size;
-            font-weight: (primary || active) ? 600 : 500;
+            font-weight: (primary || active) ? Theme.weight-semibold : Theme.weight-medium;
             color: {
                 if (disabled) { return Theme.text-muted; }
                 if (primary) { return Theme.accent-fg; }
-                if (danger) { return ta.has-hover ? #ffffff : Theme.error; }
+                if (danger) { return ta.has-hover ? Theme.danger-fg : Theme.error; }
                 if (active) { return Theme.text-primary; }
                 return Theme.text-primary;
             };
@@ -347,20 +347,20 @@ export component TagBadge inherits Rectangle {
     height: 22px;
     vertical-stretch: 0;
     horizontal-stretch: 0;
-    border-radius: 7px;
+    border-radius: Theme.radius-sm;
     background: Theme.tone-bg(root.tone);
 
     HorizontalLayout {
-        padding-left: has-icon ? 7px : 8px;
-        padding-right: 8px;
-        spacing: 5px;
+        padding-left: has-icon ? Theme.space-sm : Theme.space-md;
+        padding-right: Theme.space-md;
+        spacing: Theme.space-xs;
         alignment: center;
 
         if has-icon : VerticalLayout {
             alignment: center;
             Image {
-                width: 12px;
-                height: 12px;
+                width: Theme.icon-xs;
+                height: Theme.icon-xs;
                 source: root.icon;
                 colorize: Theme.tone-color(root.tone);
                 image-fit: contain;
@@ -369,8 +369,8 @@ export component TagBadge inherits Rectangle {
 
         Text {
             text: root.label;
-            font-size: 11px * Theme.font-scale;
-            font-weight: 500;
+            font-size: Theme.text-2xs;
+            font-weight: Theme.weight-medium;
             color: Theme.tone-color(root.tone);
             vertical-alignment: center;
         }
@@ -382,7 +382,7 @@ export component FlatInput inherits Rectangle {
     in property <string> placeholder: "";
     in property <image> icon;
     in property <bool> has-icon: false;
-    in property <length> input-height: 34px;
+    in property <length> input-height: Theme.control-md;
     in property <length> font-size: Theme.text-sm;
     callback edited(string);
     callback accepted(string);
@@ -392,22 +392,22 @@ export component FlatInput inherits Rectangle {
 
     height: input-height;
     vertical-stretch: 0;
-    border-radius: Theme.radius-sm;
+    border-radius: Theme.radius-md;
     background: Theme.bg-input;
-    border-width: 1px;
+    border-width: Theme.border-width;
     border-color: inp.has-focus ? Theme.border-strong : Theme.border-subtle;
     clip: true;
 
     HorizontalLayout {
-        padding-left: has-icon ? 10px : 11px;
-        padding-right: 11px;
-        spacing: 8px;
+        padding-left: has-icon ? Theme.space-md : Theme.space-lg;
+        padding-right: Theme.space-lg;
+        spacing: Theme.space-md;
 
         if has-icon : VerticalLayout {
             alignment: center;
             Image {
-                width: 14px;
-                height: 14px;
+                width: Theme.icon-sm;
+                height: Theme.icon-sm;
                 source: root.icon;
                 colorize: inp.has-focus ? Theme.text-primary : Theme.text-muted;
                 image-fit: contain;
@@ -466,9 +466,9 @@ export component ToggleSwitch inherits Rectangle {
     height: 22px;
     vertical-stretch: 0;
     horizontal-stretch: 0;
-    border-radius: 11px;
+    border-radius: Theme.radius-pill;
     background: checked ? Theme.accent-solid : Theme.bg-surface-active;
-    border-width: checked ? 0px : 1px;
+    border-width: checked ? 0px : Theme.border-width;
     border-color: Theme.border-strong;
 
     animate background { duration: 140ms; }
@@ -478,8 +478,8 @@ export component ToggleSwitch inherits Rectangle {
         y: 3px;
         width: 16px;
         height: 16px;
-        border-radius: 8px;
-        background: root.checked ? Theme.accent-fg : (Theme.is-dark ? #a1a1aa : #ffffff);
+        border-radius: Theme.radius-pill;
+        background: root.checked ? Theme.accent-fg : Theme.toggle-knob-off;
         animate x { duration: 140ms; easing: ease-out; }
     }
 
@@ -499,22 +499,22 @@ export component SectionCard inherits Rectangle {
 
     height: card-body.preferred-height;
     background: Theme.bg-surface-elevated;
-    border-radius: Theme.radius-md;
-    border-width: 1px;
+    border-radius: Theme.radius-lg;
+    border-width: Theme.border-width;
     border-color: Theme.border-subtle;
     vertical-stretch: 0;
 
     card-body := VerticalLayout {
-        padding: 18px;
-        spacing: 14px;
+        padding: Theme.space-xl;
+        spacing: Theme.space-lg;
         alignment: start;
 
         if title != "" : VerticalLayout {
-            spacing: 2px;
+            spacing: Theme.space-2xs;
             Text {
                 text: root.title;
                 font-size: Theme.text-base;
-                font-weight: 600;
+                font-weight: Theme.weight-semibold;
                 color: Theme.text-primary;
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -561,22 +561,22 @@ export component NavRowButton inherits Rectangle {
     in property <bool> collapsed: false;
     callback clicked;
 
-    height: 36px;
+    height: Theme.control-lg;
     vertical-stretch: 0;
-    border-radius: Theme.radius-sm;
+    border-radius: Theme.radius-md;
     background: active ? Theme.bg-surface-active : (ta.has-hover ? Theme.bg-surface-hover : transparent);
 
     HorizontalLayout {
-        padding-left: collapsed ? 0px : 12px;
-        padding-right: collapsed ? 0px : 12px;
-        spacing: 10px;
+        padding-left: collapsed ? 0px : Theme.space-lg;
+        padding-right: collapsed ? 0px : Theme.space-lg;
+        spacing: Theme.space-md;
         alignment: collapsed ? center : start;
 
         VerticalLayout {
             alignment: center;
             Image {
-                width: 16px;
-                height: 16px;
+                width: Theme.icon-md;
+                height: Theme.icon-md;
                 source: root.icon;
                 colorize: active ? Theme.text-primary : Theme.text-secondary;
                 image-fit: contain;
@@ -585,8 +585,9 @@ export component NavRowButton inherits Rectangle {
         if !collapsed : Text {
             text: root.label;
             font-size: Theme.text-sm;
-            font-weight: active ? 500 : 400;
+            font-weight: active ? Theme.weight-medium : Theme.weight-regular;
             color: active ? Theme.text-primary : Theme.text-secondary;
+            overflow: elide;
             vertical-alignment: center;
         }
     }
@@ -620,24 +621,24 @@ export component TooltipOverlay inherits Rectangle {
 
         x: Math.max(8px, Math.min(root.width - self.width - 8px, desired-x));
         y: (below-y + self.height <= root.height - 8px) ? below-y : Math.max(8px, above-y);
-        width: tip-lbl.preferred-width + 18px;
+        width: tip-lbl.preferred-width + Theme.space-xl;
         height: 26px;
-        border-radius: 7px;
-        background: Theme.is-dark ? #27272c : #18181b;
-        border-width: 1px;
-        border-color: Theme.is-dark ? #3f3f46 : #27272a;
-        drop-shadow-blur: 10px;
+        border-radius: Theme.radius-sm;
+        background: Theme.bg-tooltip;
+        border-width: Theme.border-width;
+        border-color: Theme.border-tooltip;
+        drop-shadow-blur: Theme.shadow-sm-blur;
         drop-shadow-offset-y: 2px;
-        drop-shadow-color: Theme.is-dark ? #00000066 : #00000028;
+        drop-shadow-color: Theme.shadow-color-md;
 
         tip-lbl := Text {
-            x: 9px;
+            x: Theme.space-md;
             y: 0px;
             height: parent.height;
             text: TooltipHub.text;
-            font-size: 12px;
-            font-weight: 500;
-            color: #f4f4f5;
+            font-size: Theme.text-xs;
+            font-weight: Theme.weight-medium;
+            color: Theme.text-tooltip;
             vertical-alignment: center;
         }
     }
@@ -701,21 +702,21 @@ export component FlatSelect inherits Rectangle {
     in property <string> kind: "";
     in property <[string]> options;
     in-out property <string> current-value: "";
-    in property <length> select-height: 34px;
+    in property <length> select-height: Theme.control-md;
     in property <length> font-size: Theme.text-sm;
     callback selected(string);
 
     height: select-height;
     vertical-stretch: 0;
-    border-radius: Theme.radius-sm;
+    border-radius: Theme.radius-md;
     background: ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
-    border-width: 1px;
+    border-width: Theme.border-width;
     border-color: ta.has-hover ? Theme.border-strong : Theme.border-subtle;
 
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 9px;
-        spacing: 8px;
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-md;
+        spacing: Theme.space-md;
         alignment: space-between;
 
         Text {
@@ -730,8 +731,8 @@ export component FlatSelect inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Image {
-                width: 13px;
-                height: 13px;
+                width: Theme.icon-xs;
+                height: Theme.icon-xs;
                 source: @image-url("../../assets/icons/chevron-down.svg");
                 colorize: Theme.text-muted;
                 image-fit: contain;
@@ -755,13 +756,13 @@ export component FlatSelect inherits Rectangle {
         Rectangle {
             width: 100%;
             height: 100%;
-            border-radius: 10px;
+            border-radius: Theme.radius-lg;
             background: Theme.bg-surface-elevated;
-            border-width: 1px;
+            border-width: Theme.border-width;
             border-color: Theme.border-strong;
-            drop-shadow-blur: 18px;
+            drop-shadow-blur: Theme.shadow-md-blur;
             drop-shadow-offset-y: 4px;
-            drop-shadow-color: Theme.is-dark ? #00000072 : #0000001a;
+            drop-shadow-color: Theme.shadow-color-lg;
 
             ScrollView {
                 x: 1px;
@@ -770,15 +771,15 @@ export component FlatSelect inherits Rectangle {
                 height: parent.height - 2px;
 
                 VerticalLayout {
-                    padding: 4px;
-                    spacing: 2px;
+                    padding: Theme.space-xs;
+                    spacing: Theme.space-2xs;
                     alignment: start;
 
                     for opt in root.options : Rectangle {
                         property <bool> is-cur: opt == root.current-value;
-                        height: 32px;
+                        height: Theme.control-md;
                         vertical-stretch: 0;
-                        border-radius: 6px;
+                        border-radius: Theme.radius-sm;
                         background: is-cur
                             ? Theme.bg-surface-active
                             : (opt-ta.has-hover ? Theme.bg-surface-hover : transparent);
@@ -834,11 +835,11 @@ export component FlatTextArea inherits Rectangle {
     in property <string> placeholder: "";
     in property <bool> monospace: true;
     in property <bool> submit-shortcut: false;
-    in property <length> font-size: 13.5px;
+    in property <length> font-size: Theme.text-sm;
 
     background: Theme.bg-input;
-    border-radius: Theme.radius-sm;
-    border-width: 1px;
+    border-radius: Theme.radius-md;
+    border-width: Theme.border-width;
     border-color: inp.has-focus ? Theme.border-strong : Theme.border-subtle;
     clip: true;
 
@@ -849,7 +850,7 @@ export component FlatTextArea inherits Rectangle {
         height: parent.height - 2px;
 
         VerticalLayout {
-            padding: 12px;
+            padding: Theme.space-lg;
             alignment: start;
 
             if root.text == "" && root.placeholder != "" : Text {
@@ -888,5 +889,87 @@ export component FlatTextArea inherits Rectangle {
         mouse-cursor: pointer;
         changed pressed => { Interaction.pointer-down = self.pressed; }
         clicked => { inp.focus(); }
+    }
+}
+
+export component EmptyStateHint inherits Rectangle {
+    in property <string> text: "";
+    vertical-stretch: 0;
+    height: inner.preferred-height;
+    background: transparent;
+
+    inner := HorizontalLayout {
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-lg;
+        padding-top: Theme.space-md;
+        padding-bottom: Theme.space-md;
+        alignment: start;
+
+        Text {
+            text: root.text;
+            font-size: Theme.text-sm;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+    }
+}
+
+export component SurfaceDivider inherits Rectangle {
+    height: Theme.border-width;
+    vertical-stretch: 0;
+    background: Theme.border-subtle;
+}
+
+export component SettingRow inherits HorizontalLayout {
+    in property <string> label: "";
+    in property <string> description: "";
+    height: Theme.control-lg;
+    spacing: Theme.space-lg;
+    alignment: space-between;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-2xs;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        Text {
+            text: root.label;
+            font-size: Theme.text-sm;
+            color: Theme.text-primary;
+            overflow: elide;
+        }
+        if root.description != "" : Text {
+            text: root.description;
+            font-size: Theme.text-2xs;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+    }
+
+    @children
+}
+
+export component DockCard inherits Rectangle {
+    height: body.preferred-height;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-lg;
+    background: Theme.bg-surface-elevated;
+    border-width: Theme.border-width;
+    border-color: Theme.border-subtle;
+    drop-shadow-blur: Theme.shadow-md-blur;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.shadow-color-md;
+
+    TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+    }
+
+    body := VerticalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-md;
+        alignment: start;
+        @children
     }
 }

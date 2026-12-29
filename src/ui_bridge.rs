@@ -24,14 +24,14 @@ use crate::{
     ExtensionDialogState, LiveActivityItem, MainWindow, MarkdownBlockItem, MarkdownListRow,
     ModelOptionItem, ProjectFolderItem, ProjectGroupItem, ProjectPickerOption, QuotaWindowItem,
     SessionListItem, SettingToggleItem, StatusBarModuleItem, StatusChipItem, StatusEntryItem,
-    StatusKvItem, StringEntryItem, TableRowItem, ThinkingLevelOptionItem, ToastItem,
-    TodoDisplayItem, ToolCallViewItem, TreeNodeItem, TreeProcessItem, TurnSegmentItem,
-    WidgetCardItem, WorkEntryItem,
+    StatusKvItem, StringEntryItem, TableRowItem, ThinkingLevelOptionItem, TodoDisplayItem,
+    ToolCallViewItem, TreeNodeItem, TreeProcessItem, TurnSegmentItem, WidgetCardItem,
+    WorkEntryItem,
 };
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
-    FolderPickResult, copy_to_clipboard, load_image_attachment, open_external_url,
-    open_system_target, pick_folders_dialog_localized, pick_image_files_dialog_localized,
+    FolderPickResult, LoadedAttachment, copy_to_clipboard, load_file_attachment, open_external_url,
+    open_system_target, pick_attachment_files_dialog_localized, pick_folders_dialog_localized,
     pick_session_file_dialog_localized, resolve_bridge_extension, resolve_pi_binary,
     send_system_notification,
 };
@@ -42,9 +42,9 @@ use pi_desktop::protocol::{
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
     ActivePage, AppState, ChatMessageState, CommandDialogItemData, CommandDialogState,
-    CommandOutput, EffortMapEntry, PendingAttachment, SessionViewState, ToolCallState, WidgetState,
-    format_duration_human, format_duration_short, format_thinking_preview, format_turn_time,
-    summarize_tool_calls_localized,
+    CommandOutput, EffortMapEntry, PendingAttachment, PendingAttachmentKind, SessionViewState,
+    ToolCallState, WidgetState, format_duration_human, format_duration_short,
+    format_thinking_preview, format_turn_time, summarize_tool_calls_localized,
 };
 use pi_desktop::status_bar::{
     STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, format_compact_tokens, parse_ansi_text,
@@ -103,6 +103,7 @@ pub enum UiCommand {
     ClearModelFocus,
     SelectModelWithEffort(String, String, String, bool),
     AttachImage,
+    AttachPaths(Vec<PathBuf>),
     RemoveAttachment(String),
     ToggleThinking(String),
     ToggleWorkSegment(String, bool),
@@ -267,15 +268,8 @@ pub enum UiCommand {
     ExtDialogCancel(String, String),
     InputModalSubmit(String),
     InputModalClose,
-    DismissToast(String),
+    ClearSettingsError,
     Shutdown,
-}
-
-struct ToastRecord {
-    id: String,
-    message: String,
-    kind: String,
-    created: Instant,
 }
 
 const KNOWN_BUILTIN_TOOLS: &[(&str, &str, &str)] = &[
@@ -385,14 +379,12 @@ pub fn start_controller(ui: &MainWindow) -> mpsc::UnboundedSender<UiCommand> {
             ));
 
             let state = Arc::new(Mutex::new(AppState::default()));
-            let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::new(Mutex::new(Vec::new()));
             let input_mode: Arc<Mutex<Option<InputModalMode>>> = Arc::new(Mutex::new(None));
 
             run_event_loop(
                 ui_weak,
                 pool,
                 state,
-                toasts,
                 input_mode,
                 cmd_tx_clone,
                 cmd_rx,
@@ -544,7 +536,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_ext_dialog_cancel, k, id => UiCommand::ExtDialogCancel(k.to_string(), id.to_string()));
     bind!(on_input_modal_submit, v => UiCommand::InputModalSubmit(v.to_string()));
     bind!(on_input_modal_close, => UiCommand::InputModalClose);
-    bind!(on_dismiss_toast, id => UiCommand::DismissToast(id.to_string()));
+    bind!(on_clear_settings_error, => UiCommand::ClearSettingsError);
 
     // Multi-field settings save callbacks read directly from UI properties
     {
@@ -703,49 +695,12 @@ fn session_notification(st: &AppState, sv: &SessionViewState) -> (String, String
     (title, body)
 }
 
-async fn push_toast(
-    ui: &Weak<MainWindow>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
-    message: impl Into<String>,
-    kind: &str,
-) {
-    let msg = message.into();
-    if msg.trim().is_empty() {
-        return;
-    }
-    let id = Uuid::new_v4().to_string();
-    {
-        let mut guard = toasts.lock().await;
-        guard.push(ToastRecord {
-            id,
-            message: msg,
-            kind: kind.to_string(),
-            created: Instant::now(),
-        });
-        if guard.len() > 5 {
-            guard.remove(0);
-        }
-    }
-    sync_toasts(ui, toasts).await;
-}
-
-async fn sync_toasts(ui: &Weak<MainWindow>, toasts: &Arc<Mutex<Vec<ToastRecord>>>) {
-    let items: Vec<ToastItem> = toasts
-        .lock()
-        .await
-        .iter()
-        .map(|t| ToastItem {
-            id: SharedString::from(t.id.clone()),
-            message: SharedString::from(t.message.clone()),
-            kind: SharedString::from(t.kind.clone()),
-        })
-        .collect();
-    let _ = slint::invoke_from_event_loop({
-        let ui = ui.clone();
-        move || {
-            if let Some(u) = ui.upgrade() {
-                u.set_toasts(ModelRc::from(Rc::new(VecModel::from(items))));
-            }
+async fn set_settings_error(ui: &Weak<MainWindow>, message: impl Into<String>) {
+    let msg = SharedString::from(message.into());
+    let ui = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(u) = ui.upgrade() {
+            u.set_settings_error(msg);
         }
     });
 }
@@ -847,7 +802,6 @@ async fn run_event_loop(
     ui: Weak<MainWindow>,
     pool: Arc<SessionPool>,
     state: Arc<Mutex<AppState>>,
-    toasts: Arc<Mutex<Vec<ToastRecord>>>,
     input_mode: Arc<Mutex<Option<InputModalMode>>>,
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
@@ -858,7 +812,6 @@ async fn run_event_loop(
         let ui_b = ui.clone();
         let pool_b = pool.clone();
         let state_b = state.clone();
-        let toasts_b = toasts.clone();
         let cmd_tx_b = cmd_tx.clone();
         tokio::spawn(async move {
             match pool_b.fetch_config(None).await {
@@ -891,13 +844,10 @@ async fn run_event_loop(
                 }
                 Err(e) => {
                     warn!("Initial config-get failed: {e}");
-                    push_toast(
-                        &ui_b,
-                        &toasts_b,
-                        format!("{}: {e}", tr("Bridge startup warning", "桥接扩展启动警告")),
-                        "warning",
-                    )
-                    .await;
+                    send_system_notification(
+                        tr("Bridge warning", "桥接警告"),
+                        &(format!("{}: {e}", tr("Bridge startup warning", "桥接扩展启动警告"))),
+                    );
                 }
             }
 
@@ -958,7 +908,6 @@ async fn run_event_loop(
     let mut dirty_footer = false;
     let mut dirty_sidebar = false;
     let mut flush_interval = tokio::time::interval(Duration::from_millis(32));
-    let mut toast_interval = tokio::time::interval(Duration::from_secs(2));
     let mut session_list_interval = tokio::time::interval(Duration::from_secs(3));
     session_list_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let _ = session_list_interval.tick().await;
@@ -1104,7 +1053,7 @@ async fn run_event_loop(
                         }
                     }
                     PoolEvent::ExtensionUi { session_key, request } => {
-                        handle_extension_ui(&ui, &pool, &state, &toasts, session_key, request).await;
+                        handle_extension_ui(&ui, &pool, &state, session_key, request).await;
                         dirty_footer = true;
                         dirty_sidebar = true;
                     }
@@ -1125,9 +1074,6 @@ async fn run_event_loop(
                                     dirty_footer = true;
                                     drop(st);
                                     sync_widgets(&ui, &state).await;
-                                    if interrupted {
-                                        push_toast(&ui, &toasts, tr("Session interrupted. Reopen it to reconnect.", "会话已中断，请重新打开会话以连接。"), "warning").await;
-                                    }
                                 }
                             }
                         }
@@ -1164,7 +1110,6 @@ async fn run_event_loop(
                     &ui,
                     &pool,
                     &state,
-                    &toasts,
                     &input_mode,
                     &cmd_tx,
                 ).await;
@@ -1185,17 +1130,6 @@ async fn run_event_loop(
                         dirty_sidebar = false;
                         sync_sidebar(&ui, &state).await;
                     }
-                }
-            }
-            _ = toast_interval.tick() => {
-                let changed = {
-                    let mut guard = toasts.lock().await;
-                    let before = guard.len();
-                    guard.retain(|t| t.created.elapsed() < Duration::from_secs(5));
-                    guard.len() != before
-                };
-                if changed {
-                    sync_toasts(&ui, &toasts).await;
                 }
             }
             _ = session_list_interval.tick() => {
@@ -1258,7 +1192,7 @@ async fn run_event_loop(
                 }
             }
             _ = file_watch_interval.tick() => {
-                harness::reload_idle(&ui, &pool, &state, &toasts).await;
+                harness::reload_idle(&ui, &pool, &state).await;
                 let mut to_reload: Vec<(String, String, String)> = Vec::new();
                 {
                     let mut st = state.lock().await;
@@ -1348,7 +1282,6 @@ async fn handle_extension_ui(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     session_key: String,
     req: ExtensionUiRequest,
 ) {
@@ -1412,7 +1345,6 @@ async fn handle_extension_ui(
                 "Pi Desktop"
             };
             send_system_notification(title, &msg);
-            push_toast(ui, toasts, msg, kind).await;
         }
         "setStatus" => {
             if let Some(key) = req.status_key {
@@ -1657,7 +1589,6 @@ async fn handle_ui_command(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     input_mode: &Arc<Mutex<Option<InputModalMode>>>,
     cmd_tx: &mpsc::UnboundedSender<UiCommand>,
 ) {
@@ -1779,7 +1710,7 @@ async fn handle_ui_command(
             commands::open_dialog(&kind, &arg, ui, pool, state).await;
         }
         UiCommand::CommandDialogAction(id, action) => {
-            commands::dialog_action(&id, &action, ui, pool, state, toasts, cmd_tx).await;
+            commands::dialog_action(&id, &action, ui, pool, state, cmd_tx).await;
         }
         UiCommand::CommandDialogSaveText(text) => {
             commands::dialog_save_text(&text, ui, pool, state).await;
@@ -1791,7 +1722,7 @@ async fn handle_ui_command(
         UiCommand::SelectWorkspaceSort(sort) => {
             if pi_desktop::projects::valid_sort(&sort) {
                 state.lock().await.workspace_sort = sort;
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
             }
         }
         UiCommand::OpenProject(parent) => {
@@ -1977,7 +1908,7 @@ async fn handle_ui_command(
                 changed
             };
             if projects_changed {
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
             }
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
@@ -1985,7 +1916,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 pool_c.remove_worker(&old_key).await;
                 match pool_c
@@ -2010,13 +1940,10 @@ async fn handle_ui_command(
                         }
                     }
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败")),
-                            "error",
-                        )
-                        .await;
+                        send_system_notification(
+                            tr("Startup failed", "启动失败"),
+                            &(format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败"))),
+                        );
                     }
                 }
             });
@@ -2103,7 +2030,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .ensure_session_worker(&key, PathBuf::from(&conv_dir), None)
@@ -2127,13 +2053,10 @@ async fn handle_ui_command(
                         }
                     }
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败")),
-                            "error",
-                        )
-                        .await;
+                        send_system_notification(
+                            tr("Startup failed", "启动失败"),
+                            &(format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败"))),
+                        );
                     }
                 }
             });
@@ -2184,7 +2107,7 @@ async fn handle_ui_command(
                 (key, effective_cwd, expanded_changed)
             };
             if expanded_changed {
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
             }
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
@@ -2192,7 +2115,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .ensure_session_worker(&key, PathBuf::from(&cwd), None)
@@ -2216,13 +2138,10 @@ async fn handle_ui_command(
                         }
                     }
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败")),
-                            "error",
-                        )
-                        .await;
+                        send_system_notification(
+                            tr("Startup failed", "启动失败"),
+                            &(format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败"))),
+                        );
                     }
                 }
             });
@@ -2240,13 +2159,10 @@ async fn handle_ui_command(
                 }
             }
             if folders.is_empty() {
-                push_toast(
-                    ui,
-                    toasts,
-                    tr("Cannot open folder", "无法打开文件夹"),
-                    "error",
-                )
-                .await;
+                send_system_notification(
+                    tr("Project", "项目"),
+                    &(tr("Cannot open folder", "无法打开文件夹")),
+                );
                 return;
             }
             let (main_cwd, settings_active) = {
@@ -2257,16 +2173,13 @@ async fn handle_ui_command(
                     .collect();
                 if valid.is_empty() {
                     drop(st);
-                    push_toast(
-                        ui,
-                        toasts,
-                        tr(
+                    send_system_notification(
+                        tr("Project", "项目"),
+                        &(tr(
                             "Standalone conversations folder cannot be opened as a project",
                             "独立对话目录不能作为项目打开",
-                        ),
-                        "warning",
-                    )
-                    .await;
+                        )),
+                    );
                     return;
                 }
                 let result = match parent {
@@ -2283,16 +2196,13 @@ async fn handle_ui_command(
                         }
                         if !attached {
                             drop(st);
-                            push_toast(
-                                ui,
-                                toasts,
-                                tr(
+                            send_system_notification(
+                                tr("Project", "项目"),
+                                &(tr(
                                     "Choose an ungrouped folder outside this project",
                                     "请选择尚未加入此项目的独立文件夹",
-                                ),
-                                "warning",
-                            )
-                            .await;
+                                )),
+                            );
                             return;
                         }
                         (None, matches!(st.active_page, ActivePage::ProjectSettings))
@@ -2317,7 +2227,7 @@ async fn handle_ui_command(
                 st.refresh_project_workspaces();
                 result
             };
-            save_projects(ui, pool, state, toasts).await;
+            save_projects(ui, pool, state).await;
             if settings_active {
                 sync_project_settings(ui, state).await;
             }
@@ -2346,7 +2256,7 @@ async fn handle_ui_command(
                     st.active_page = ActivePage::Conversations;
                 }
                 drop(st);
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
                 if leave_settings {
                     sync_all(ui, state).await;
                 }
@@ -2368,7 +2278,7 @@ async fn handle_ui_command(
             }
             let settings_active = matches!(st.active_page, ActivePage::ProjectSettings);
             drop(st);
-            save_projects(ui, pool, state, toasts).await;
+            save_projects(ui, pool, state).await;
             if settings_active {
                 sync_project_settings(ui, state).await;
             }
@@ -2489,7 +2399,6 @@ async fn handle_ui_command(
                     let pool_c = pool.clone();
                     let state_c = state.clone();
                     let ui_c = ui.clone();
-                    let toasts_c = toasts.clone();
                     tokio::spawn(async move {
                         let sp = session_path.map(PathBuf::from);
                         match pool_c
@@ -2529,16 +2438,13 @@ async fn handle_ui_command(
                             }
                             Err(e) => {
                                 error!("Failed to open session {key}: {e}");
-                                push_toast(
-                                    &ui_c,
-                                    &toasts_c,
-                                    format!(
+                                send_system_notification(
+                                    tr("Session", "会话"),
+                                    &(format!(
                                         "{}: {e}",
                                         tr("Failed to open session", "打开会话失败")
-                                    ),
-                                    "error",
-                                )
-                                .await;
+                                    )),
+                                );
                             }
                         }
                     });
@@ -2553,7 +2459,6 @@ async fn handle_ui_command(
                     let pool_c = pool.clone();
                     let state_c = state.clone();
                     let ui_c = ui.clone();
-                    let toasts_c = toasts.clone();
                     let key_c = key.clone();
                     let prev = prev_key.clone();
                     let load_seq_c = load_seq;
@@ -2667,16 +2572,13 @@ async fn handle_ui_command(
                                     }
                                     Err(e) => {
                                         error!("Failed to handshake session {key_c}: {e}");
-                                        push_toast(
-                                            &ui_c,
-                                            &toasts_c,
-                                            format!(
+                                        send_system_notification(
+                                            tr("Session", "会话"),
+                                            &(format!(
                                                 "{}: {e}",
                                                 tr("Failed to open session", "打开会话失败")
-                                            ),
-                                            "error",
-                                        )
-                                        .await;
+                                            )),
+                                        );
                                         if let Some(seq) = load_seq_c {
                                             clear_chat_loading_with_seq(&ui_c, &state_c, seq).await;
                                         }
@@ -2685,16 +2587,13 @@ async fn handle_ui_command(
                             }
                             Err(e) => {
                                 error!("Failed to open session {key_c}: {e}");
-                                push_toast(
-                                    &ui_c,
-                                    &toasts_c,
-                                    format!(
+                                send_system_notification(
+                                    tr("Session", "会话"),
+                                    &(format!(
                                         "{}: {e}",
                                         tr("Failed to open session", "打开会话失败")
-                                    ),
-                                    "error",
-                                )
-                                .await;
+                                    )),
+                                );
                                 if let Some(seq) = load_seq_c {
                                     clear_chat_loading_with_seq(&ui_c, &state_c, seq).await;
                                 }
@@ -2726,7 +2625,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             let cmd_tx_c = cmd_tx.clone();
             tokio::spawn(async move {
                 pool_c.remove_worker(&path).await;
@@ -2778,22 +2676,12 @@ async fn handle_ui_command(
                             }
                         }
                         sync_all(&ui_c, &state_c).await;
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            tr("Conversation deleted", "已删除对话"),
-                            "info",
-                        )
-                        .await;
                     }
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Delete failed", "删除失败")),
-                            "error",
-                        )
-                        .await;
+                        send_system_notification(
+                            tr("Delete failed", "删除失败"),
+                            &(format!("{}: {e}", tr("Delete failed", "删除失败"))),
+                        );
                     }
                 }
             });
@@ -2845,7 +2733,7 @@ async fn handle_ui_command(
                 .await;
                 return;
             };
-            let (text, attachments, is_streaming, had_sent, extension) = {
+            let (text, attachments, is_streaming, had_sent, extension, session_cwd) = {
                 let mut st = state.lock().await;
                 let Some(sv) = st.active_session_mut() else {
                     return;
@@ -2873,6 +2761,7 @@ async fn handle_ui_command(
                     sv.is_streaming,
                     had_sent,
                     extension,
+                    sv.cwd.clone(),
                 );
                 st.command_output = None;
                 extracted
@@ -2895,7 +2784,7 @@ async fn handle_ui_command(
                 }
             };
             if expand_changed {
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
             }
             sync_sidebar(ui, state).await;
             sync_active_chat(ui, state, false).await;
@@ -2920,7 +2809,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let ui_c = ui.clone();
             let state_c = state.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 // Handle !cmd / !!cmd bash shortcuts
                 if let Some(shell_cmd) = text.strip_prefix("!!") {
@@ -2945,13 +2833,24 @@ async fn handle_ui_command(
                     }
                 }
 
-                let mut payload = commands::prompt_payload(&text, &behavior, is_streaming);
+                let file_prefix = format_file_attachments_prefix(&attachments, &session_cwd);
+                let prompt_text = if file_prefix.is_empty() {
+                    text.clone()
+                } else if text.is_empty() {
+                    file_prefix
+                } else {
+                    format!("{file_prefix}\n\n{text}")
+                };
+                let mut payload = commands::prompt_payload(&prompt_text, &behavior, is_streaming);
 
-                if !attachments.is_empty() {
-                    let imgs: Vec<Value> = attachments
-                        .iter()
-                        .filter_map(|a| serde_json::to_value(&a.attachment).ok())
-                        .collect();
+                let imgs: Vec<Value> = attachments
+                    .iter()
+                    .filter_map(|a| match &a.kind {
+                        PendingAttachmentKind::Image(img) => serde_json::to_value(img).ok(),
+                        PendingAttachmentKind::File { .. } => None,
+                    })
+                    .collect();
+                if !imgs.is_empty() {
                     payload["images"] = Value::Array(imgs);
                 }
 
@@ -2994,7 +2893,8 @@ async fn handle_ui_command(
                             )
                             .await;
                         } else {
-                            push_toast(&ui_c, &toasts_c, message, "error").await;
+                            show_command_output(&ui_c, &state_c, tr("Error", "错误"), message)
+                                .await;
                         }
                     }
                     Err(e) => {
@@ -3008,14 +2908,12 @@ async fn handle_ui_command(
                             )
                             .await;
                         } else {
-                            push_toast(&ui_c, &toasts_c, message, "error").await;
+                            show_command_output(&ui_c, &state_c, tr("Error", "错误"), message)
+                                .await;
                         }
                     }
                     Ok(_) if extension => {
-                        commands::refresh_extension(
-                            &pool_c, &state_c, &ui_c, &toasts_c, &worker, &key,
-                        )
-                        .await;
+                        commands::refresh_extension(&pool_c, &state_c, &ui_c, &worker, &key).await;
                     }
                     Ok(_) => {}
                 }
@@ -3038,7 +2936,7 @@ async fn handle_ui_command(
             };
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
-                let toasts_c = toasts.clone();
+                let state_c = state.clone();
                 tokio::spawn(async move {
                     // Abort acknowledgement is not an agent_settled event.
                     if !w
@@ -3046,11 +2944,11 @@ async fn handle_ui_command(
                         .await
                         .is_ok_and(|r| r.success)
                     {
-                        push_toast(
+                        show_command_output(
                             &ui_c,
-                            &toasts_c,
+                            &state_c,
+                            tr("Error", "错误"),
                             tr("Could not stop session", "无法停止会话"),
-                            "error",
                         )
                         .await;
                     }
@@ -3331,7 +3229,6 @@ async fn handle_ui_command(
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
                 let state_c = state.clone();
-                let toasts_c = toasts.clone();
                 tokio::spawn(async move {
                     let is_orchestrator = provider == "pi-harness" && model_id == "orchestrator";
                     if !same_model {
@@ -3362,7 +3259,7 @@ async fn handle_ui_command(
                                     )
                                     .await;
                                 } else {
-                                    push_toast(&ui_c, &toasts_c, message, "error").await;
+                                    show_command_output(&ui_c, &state_c, tr("Error", "错误"), message).await;
                                 }
                                 return;
                             }
@@ -3378,7 +3275,7 @@ async fn handle_ui_command(
                                     )
                                     .await;
                                 } else {
-                                    push_toast(&ui_c, &toasts_c, message, "error").await;
+                                    show_command_output(&ui_c, &state_c, tr("Error", "错误"), message).await;
                                 }
                                 return;
                             }
@@ -3407,14 +3304,14 @@ async fn handle_ui_command(
                                 )
                                 .await;
                             } else {
-                                push_toast(
+                                show_command_output(
                                     &ui_c,
-                                    &toasts_c,
+                                    &state_c,
+                                    tr("Error", "错误"),
                                     format!(
                                         "{}: {e}",
                                         tr("Could not adjust planning effort", "无法调整规划强度")
                                     ),
-                                    "error",
                                 )
                                 .await;
                             }
@@ -3476,74 +3373,26 @@ async fn handle_ui_command(
             }
         }
         UiCommand::AttachImage => {
-            let target_key = state.lock().await.active_session_key.clone();
             let ui_c = ui.clone();
             let state_c = state.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
-                let Some(target_key) = target_key else {
-                    return;
-                };
-                let paths = pick_image_files_dialog_localized(
-                    tr("Attach Images", "添加图片"),
+                let paths = pick_attachment_files_dialog_localized(
+                    tr("Attach Files or Images", "添加文件或图片"),
+                    tr("All files", "所有文件"),
                     tr("Images", "图片"),
                 )
                 .await;
-                if paths.is_empty() {
-                    return;
+                if !paths.is_empty() {
+                    attach_paths_to_active_session(paths, &ui_c, &state_c).await;
                 }
-                let mut added = Vec::new();
-                for p in paths {
-                    match load_image_attachment(&p) {
-                        Ok((name, attachment)) => {
-                            added.push(PendingAttachment {
-                                id: Uuid::new_v4().to_string(),
-                                name,
-                                attachment,
-                            });
-                        }
-                        Err(e) => {
-                            push_toast(
-                                &ui_c,
-                                &toasts_c,
-                                format!("{}: {e}", tr("Image load failed", "图片加载失败")),
-                                "error",
-                            )
-                            .await;
-                        }
-                    }
-                }
-                if !added.is_empty() {
-                    let update_chips: Option<Vec<AttachmentChipItem>> = {
-                        let mut st = state_c.lock().await;
-                        let is_active =
-                            st.active_session_key.as_deref() == Some(target_key.as_str());
-                        if let Some(sv) = st.sessions.get_mut(&target_key) {
-                            sv.attachments.extend(added);
-                            if is_active {
-                                Some(
-                                    sv.attachments
-                                        .iter()
-                                        .map(|a| AttachmentChipItem {
-                                            id: SharedString::from(a.id.clone()),
-                                            name: SharedString::from(a.name.clone()),
-                                        })
-                                        .collect(),
-                                )
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(chips) = update_chips {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(u) = ui_c.upgrade() {
-                                u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
-                            }
-                        });
-                    }
+            });
+        }
+        UiCommand::AttachPaths(paths) => {
+            let ui_c = ui.clone();
+            let state_c = state.clone();
+            tokio::spawn(async move {
+                if !paths.is_empty() {
+                    attach_paths_to_active_session(paths, &ui_c, &state_c).await;
                 }
             });
         }
@@ -3557,6 +3406,7 @@ async fn handle_ui_command(
                         .map(|a| AttachmentChipItem {
                             id: SharedString::from(a.id.clone()),
                             name: SharedString::from(a.name.clone()),
+                            kind: SharedString::from(a.kind_str()),
                         })
                         .collect()
                 } else {
@@ -3612,21 +3462,13 @@ async fn handle_ui_command(
             sync_active_chat(ui, state, false).await;
         }
         UiCommand::CopyText(text) => match copy_to_clipboard(&text) {
-            Ok(()) => {
-                push_toast(
-                    ui,
-                    toasts,
-                    tr("Copied to clipboard", "已复制到剪贴板"),
-                    "success",
-                )
-                .await
-            }
+            Ok(()) => {}
             Err(e) => {
-                push_toast(
+                show_command_output(
                     ui,
-                    toasts,
+                    state,
+                    tr("Copy", "复制"),
                     format!("{}: {e}", tr("Copy failed", "复制失败")),
-                    "error",
                 )
                 .await
             }
@@ -3786,7 +3628,7 @@ async fn handle_ui_command(
         | UiCommand::ShareSession
         | UiCommand::BugReport(_)
         | UiCommand::LogoutProvider(_) => {
-            commands::execute(cmd, ui, pool, state, toasts, cmd_tx).await;
+            commands::execute(cmd, ui, pool, state, cmd_tx).await;
         }
         UiCommand::TreeNavigate(target_id) => {
             let _ = slint::invoke_from_event_loop({
@@ -3811,14 +3653,14 @@ async fn handle_ui_command(
                     };
                     if sv.is_streaming || sv.is_compacting || sv.switching_session {
                         drop(st);
-                        push_toast(
+                        show_command_output(
                             ui,
-                            toasts,
+                            state,
+                            tr("Session tree", "会话树"),
                             tr(
                                 "Wait for the session to become idle",
                                 "请等待会话空闲后再切换节点",
                             ),
-                            "warning",
                         )
                         .await;
                         return;
@@ -3940,7 +3782,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c.fetch_config(Some(&effective_cwd)).await {
                     Ok(cfg) => {
@@ -3957,14 +3798,12 @@ async fn handle_ui_command(
                         }
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!(
                                 "{}: {e}",
                                 tr("Failed to load project settings", "加载项目设置失败")
                             ),
-                            "error",
                         )
                         .await;
                     }
@@ -4052,7 +3891,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 let cwd_opt = if cwd.is_empty() {
                     None
@@ -4107,16 +3945,13 @@ async fn handle_ui_command(
                                     }
                                 }
                             });
-                            push_toast(
-                                &ui_c,
-                                &toasts_c,
-                                format!(
+                            send_system_notification(
+                                tr("Analytics", "统计"),
+                                &(format!(
                                     "{}: {e}",
                                     tr("Analytics refresh failed", "刷新统计数据失败")
-                                ),
-                                "warning",
-                            )
-                            .await;
+                                )),
+                            );
                         }
                     }
                 }
@@ -4163,7 +3998,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config("desktop", json!({ "theme": mode }), false, cwd.as_deref())
@@ -4175,11 +4009,9 @@ async fn handle_ui_command(
                         st.sync_desktop_config();
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -4422,11 +4254,13 @@ async fn handle_ui_command(
             );
             if is_auto {
                 patch_map.insert("defaultThinkingLevel".to_string(), Value::Null);
+            } else if provider.trim() == "pi-harness" && model_id.trim() == "orchestrator" {
+                patch_map.insert("defaultThinkingLevel".to_string(), Value::Null);
             } else if !level.trim().is_empty() {
                 let lvl = level.trim();
                 patch_map.insert(
                     "defaultThinkingLevel".to_string(),
-                    if target == "project" && lvl == "inherit" {
+                    if lvl == "inherit" {
                         Value::Null
                     } else {
                         Value::String(lvl.to_string())
@@ -4455,7 +4289,6 @@ async fn handle_ui_command(
                     ui,
                     pool,
                     state,
-                    toasts,
                     scope == "project",
                     json!({"models":{"roles":{(role):id},"efforts":{(role):effort}}}),
                 )
@@ -4470,13 +4303,12 @@ async fn handle_ui_command(
                     }
                     st.project_settings_effective_cwd()
                 };
-                save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
+                save_project_settings_patch(ui, pool, state, cwd, patch, "").await;
             } else {
                 let cwd = state.lock().await.active_cwd();
                 let pool_c = pool.clone();
                 let state_c = state.clone();
                 let ui_s = ui.clone();
-                let toasts_c = toasts.clone();
                 tokio::spawn(async move {
                     match pool_c
                         .save_config("globalSettings", patch, false, cwd.as_deref())
@@ -4487,14 +4319,13 @@ async fn handle_ui_command(
                             st.config = cfg;
                             st.sync_desktop_config();
                             drop(st);
+                            set_settings_error(&ui_s, "").await;
                             sync_settings(&ui_s, &state_c).await;
                         }
                         Err(e) => {
-                            push_toast(
+                            set_settings_error(
                                 &ui_s,
-                                &toasts_c,
                                 format!("{}: {e}", tr("Save failed", "保存失败")),
-                                "error",
                             )
                             .await;
                         }
@@ -4557,7 +4388,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 pool_c.set_max_idle_workers(max_idle_num as usize).await;
                 pool_c
@@ -4570,13 +4400,8 @@ async fn handle_ui_command(
                     .await
                 {
                     warn!("desktop config save failed: {e}");
-                    push_toast(
-                        &ui_c,
-                        &toasts_c,
-                        format!("{}: {e}", tr("Save failed", "保存失败")),
-                        "error",
-                    )
-                    .await;
+                    set_settings_error(&ui_c, format!("{}: {e}", tr("Save failed", "保存失败")))
+                        .await;
                 }
                 match pool_c
                     .save_config("globalSettings", settings_patch, false, cwd.as_deref())
@@ -4587,15 +4412,14 @@ async fn handle_ui_command(
                         st.config = cfg;
                         st.sync_desktop_config();
                         drop(st);
+                        set_settings_error(&ui_c, "").await;
                         sync_all(&ui_c, &state_c).await;
                         sync_settings(&ui_c, &state_c).await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -4633,7 +4457,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config("globalSettings", patch, false, cwd.as_deref())
@@ -4641,14 +4464,13 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => {
                         state_c.lock().await.config = cfg;
+                        set_settings_error(&ui_c, "").await;
                         sync_settings(&ui_c, &state_c).await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -4656,6 +4478,17 @@ async fn handle_ui_command(
             });
         }
         UiCommand::SettingsToggleTool(tool_name, enabled) => {
+            if matches!(tool_name.as_str(), "ask" | "todo") {
+                harness::save(
+                    ui,
+                    pool,
+                    state,
+                    false,
+                    json!({ "tools": { (tool_name): enabled } }),
+                )
+                .await;
+                return;
+            }
             let (active_key, cwd, next_tools) = {
                 let mut st = state.lock().await;
                 let mut tools: Vec<String> = st
@@ -4745,7 +4578,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config(
@@ -4758,24 +4590,13 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => {
                         state_c.lock().await.config = cfg;
+                        set_settings_error(&ui_c, "").await;
                         sync_settings(&ui_c, &state_c).await;
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            tr(
-                                "Extension updated (click Reload)",
-                                "扩展已更新（请点击重载）",
-                            ),
-                            "info",
-                        )
-                        .await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Update failed", "更新失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -4783,16 +4604,16 @@ async fn handle_ui_command(
             });
         }
         UiCommand::SettingsAddPackage(pkg) => {
-            update_string_array_setting(ui, pool, state, toasts, "packages", Some(pkg), None).await;
+            update_string_array_setting(ui, pool, state, "packages", Some(pkg), None).await;
         }
         UiCommand::SettingsRemovePackage(pkg) => {
-            update_string_array_setting(ui, pool, state, toasts, "packages", None, Some(pkg)).await;
+            update_string_array_setting(ui, pool, state, "packages", None, Some(pkg)).await;
         }
         UiCommand::SettingsAddExtPath(p) => {
-            update_string_array_setting(ui, pool, state, toasts, "extensions", Some(p), None).await;
+            update_string_array_setting(ui, pool, state, "extensions", Some(p), None).await;
         }
         UiCommand::SettingsRemoveExtPath(p) => {
-            update_string_array_setting(ui, pool, state, toasts, "extensions", None, Some(p)).await;
+            update_string_array_setting(ui, pool, state, "extensions", None, Some(p)).await;
         }
         UiCommand::RefreshCatalog => {
             let _ = slint::invoke_from_event_loop({
@@ -4806,7 +4627,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             let active_key = state.lock().await.active_session_key.clone();
             tokio::spawn(async move {
                 match pool_c.fetch_models_catalog_for(active_key.as_deref()).await {
@@ -4828,14 +4648,12 @@ async fn handle_ui_command(
                         }
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!(
                                 "{}: {e}",
                                 tr("Failed to load models catalog", "加载模型目录失败")
                             ),
-                            "error",
                         )
                         .await;
                     }
@@ -4905,13 +4723,7 @@ async fn handle_ui_command(
         } => {
             let pid = id.trim().to_string();
             if pid.is_empty() {
-                push_toast(
-                    ui,
-                    toasts,
-                    tr("Provider ID is required", "请填写服务商 ID"),
-                    "error",
-                )
-                .await;
+                set_settings_error(ui, tr("Provider ID is required", "请填写服务商 ID")).await;
                 return;
             }
             let had_literal = state.lock().await.editing_provider_had_literal_key;
@@ -4937,7 +4749,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "upsertProvider", "provider": prov_payload }),
                 tr("Provider saved", "服务商已保存"),
                 false,
@@ -4976,7 +4787,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "deleteProvider", "providerId": pid }),
                 if is_custom {
                     tr("Provider deleted", "已删除服务商")
@@ -4996,7 +4806,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "setModelEnabled", "provider": provider, "id": id, "enabled": enabled }),
                 "",
                 false,
@@ -5008,7 +4817,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "setProviderEnabled", "provider": provider, "enabled": enabled }),
                 if enabled {
                     tr("All provider models enabled", "已启用该服务商的全部模型")
@@ -5245,14 +5053,12 @@ async fn handle_ui_command(
             let pid = provider.trim().to_string();
             let mid = id.trim().to_string();
             if pid.is_empty() || mid.is_empty() {
-                push_toast(
+                set_settings_error(
                     ui,
-                    toasts,
                     tr(
                         "Provider ID and Model ID are required",
                         "请填写服务商 ID 和模型 ID",
                     ),
-                    "error",
                 )
                 .await;
                 return;
@@ -5313,7 +5119,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "upsertModel", "model": model_payload }),
                 tr("Model configuration saved", "模型配置已保存"),
                 true,
@@ -5325,7 +5130,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "resetModelOverride", "provider": provider, "id": id }),
                 tr("Model override reset", "已重置模型覆盖"),
                 true,
@@ -5337,7 +5141,6 @@ async fn handle_ui_command(
                 ui,
                 pool,
                 state,
-                toasts,
                 json!({ "action": "deleteModel", "provider": provider, "id": id }),
                 tr("Custom model deleted", "已删除自定义模型"),
                 true,
@@ -5372,7 +5175,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config(
@@ -5385,13 +5187,8 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => state_c.lock().await.config = cfg,
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
-                        )
-                        .await
+                        set_settings_error(&ui_c, format!("{}: {e}", tr("Save failed", "保存失败")))
+                            .await
                     }
                 }
             });
@@ -5407,7 +5204,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config(
@@ -5420,13 +5216,8 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => state_c.lock().await.config = cfg,
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
-                        )
-                        .await
+                        set_settings_error(&ui_c, format!("{}: {e}", tr("Save failed", "保存失败")))
+                            .await
                     }
                 }
             });
@@ -5443,7 +5234,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config(
@@ -5456,13 +5246,8 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => state_c.lock().await.config = cfg,
                     Err(e) => {
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
-                        )
-                        .await
+                        set_settings_error(&ui_c, format!("{}: {e}", tr("Save failed", "保存失败")))
+                            .await
                     }
                 }
             });
@@ -5488,7 +5273,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config(
@@ -5504,11 +5288,9 @@ async fn handle_ui_command(
                         sync_footer(&ui_c, &state_c).await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -5517,11 +5299,9 @@ async fn handle_ui_command(
         }
         UiCommand::SettingsReloadRuntime => {
             let Some(key) = state.lock().await.active_session_key.clone() else {
-                push_toast(
+                set_settings_error(
                     ui,
-                    toasts,
                     tr("No active session to reload", "当前没有可重载的活动会话"),
-                    "warning",
                 )
                 .await;
                 return;
@@ -5529,7 +5309,6 @@ async fn handle_ui_command(
             if let Some(w) = pool.get_worker(&key).await {
                 let ui_c = ui.clone();
                 let state_c = state.clone();
-                let toasts_c = toasts.clone();
                 let pool_c = pool.clone();
                 tokio::spawn(async move {
                     match w
@@ -5547,20 +5326,11 @@ async fn handle_ui_command(
                                 }
                             }
                             sync_all(&ui_c, &state_c).await;
-                            push_toast(
-                                &ui_c,
-                                &toasts_c,
-                                tr("Pi runtime reloaded", "Pi 运行时已重载"),
-                                "success",
-                            )
-                            .await;
                         }
                         Err(e) => {
-                            push_toast(
+                            set_settings_error(
                                 &ui_c,
-                                &toasts_c,
                                 format!("{}: {e}", tr("Reload failed", "重载失败")),
-                                "error",
                             )
                             .await;
                         }
@@ -5601,7 +5371,7 @@ async fn handle_ui_command(
                 }
             };
             if removed {
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
                 sync_project_settings(ui, state).await;
             }
         }
@@ -5618,7 +5388,7 @@ async fn handle_ui_command(
                 }
             };
             if deleted {
-                save_projects(ui, pool, state, toasts).await;
+                save_projects(ui, pool, state).await;
                 sync_all(ui, state).await;
             }
         }
@@ -5633,35 +5403,16 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c.set_trust(&cwd, &decision).await {
                     Ok(()) => {
                         state_c.lock().await.project_config.trust_decision = Some(decision.clone());
-                        let label = match decision.as_str() {
-                            "trusted" => tr("Trusted", "已信任"),
-                            "untrusted" => tr("Untrusted", "不信任"),
-                            "ask" => tr("Ask", "每次询问"),
-                            other => other,
-                        };
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            if crate::chinese_ui() {
-                                format!("项目信任状态已设为 {label}")
-                            } else {
-                                format!("Project trust set to {label}")
-                            },
-                            "success",
-                        )
-                        .await;
+                        set_settings_error(&ui_c, "").await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Trust update failed", "更新信任状态失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -5714,7 +5465,7 @@ async fn handle_ui_command(
                 "steeringMode": if steering_mode == "inherit" { Value::Null } else { Value::String(steering_mode) },
                 "followUpMode": if follow_up_mode == "inherit" { Value::Null } else { Value::String(follow_up_mode) },
             });
-            save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
+            save_project_settings_patch(ui, pool, state, cwd, patch, "").await;
         }
         UiCommand::ProjectSettingsSaveContext {
             compaction_enabled,
@@ -5743,44 +5494,37 @@ async fn handle_ui_command(
                 },
                 "transport": if transport == "inherit" { Value::Null } else { Value::String(transport) },
             });
-            save_project_settings_patch(ui, pool, state, toasts, cwd, patch, "").await;
+            save_project_settings_patch(ui, pool, state, cwd, patch, "").await;
         }
         UiCommand::ProjectSettingsAddPackage(pkg) => {
-            update_project_string_array(ui, pool, state, toasts, "packages", Some(pkg), None).await;
+            update_project_string_array(ui, pool, state, "packages", Some(pkg), None).await;
         }
         UiCommand::ProjectSettingsRemovePackage(pkg) => {
-            update_project_string_array(ui, pool, state, toasts, "packages", None, Some(pkg)).await;
+            update_project_string_array(ui, pool, state, "packages", None, Some(pkg)).await;
         }
         UiCommand::ProjectSettingsAddExtPath(p) => {
-            update_project_string_array(ui, pool, state, toasts, "extensions", Some(p), None).await;
+            update_project_string_array(ui, pool, state, "extensions", Some(p), None).await;
         }
         UiCommand::ProjectSettingsRemoveExtPath(p) => {
-            update_project_string_array(ui, pool, state, toasts, "extensions", None, Some(p)).await;
+            update_project_string_array(ui, pool, state, "extensions", None, Some(p)).await;
         }
         UiCommand::ProjectSettingsSaveMcpJson(raw_json) => {
             let parsed: Value = match serde_json::from_str::<Value>(&raw_json) {
                 Ok(v) if v.is_object() => v,
                 Ok(_) => {
-                    push_toast(
+                    set_settings_error(
                         ui,
-                        toasts,
                         tr(
                             "mcp.json must be a JSON object",
                             "mcp.json 必须是 JSON 对象",
                         ),
-                        "error",
                     )
                     .await;
                     return;
                 }
                 Err(e) => {
-                    push_toast(
-                        ui,
-                        toasts,
-                        format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效")),
-                        "error",
-                    )
-                    .await;
+                    set_settings_error(ui, format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效")))
+                        .await;
                     return;
                 }
             };
@@ -5794,7 +5538,6 @@ async fn handle_ui_command(
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c
                     .save_config("projectMcp", parsed, true, Some(&cwd))
@@ -5803,20 +5546,11 @@ async fn handle_ui_command(
                     Ok(cfg) => {
                         state_c.lock().await.project_config = cfg;
                         sync_project_settings(&ui_c, &state_c).await;
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            tr(".pi/mcp.json saved", "已保存 .pi/mcp.json"),
-                            "success",
-                        )
-                        .await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -5826,9 +5560,9 @@ async fn handle_ui_command(
         UiCommand::Workbench(request) => request.dispatch(ui.clone(), state.clone(), pool.clone()),
         UiCommand::HarnessSave(project, key, text) => match harness::patch(project, &key, &text) {
             Ok(patch) => {
-                harness::save(ui, pool, state, toasts, project, patch).await;
+                harness::save(ui, pool, state, project, patch).await;
             }
-            Err(message) => push_toast(&ui, &toasts, message, "error").await,
+            Err(message) => set_settings_error(&ui, message).await,
         },
         UiCommand::ExtDialogValue(key, id, val) => {
             resolve_active_dialog(ui, pool, state, key, id, DialogReply::Value(val)).await;
@@ -5886,7 +5620,6 @@ async fn handle_ui_command(
                         let ui_c = ui.clone();
                         let state_c = state.clone();
                         let pool_c = pool.clone();
-                        let toasts_c = toasts.clone();
                         tokio::spawn(async move {
                             let worker = match pool_c.get_worker(&session_key).await {
                                 Some(w) => Ok(w),
@@ -5911,16 +5644,13 @@ async fn handle_ui_command(
                             let w = match worker {
                                 Ok(w) => w,
                                 Err(e) => {
-                                    push_toast(
-                                        &ui_c,
-                                        &toasts_c,
-                                        format!(
+                                    send_system_notification(
+                                        tr("Rename failed", "重命名失败"),
+                                        &(format!(
                                             "{}: {e}",
                                             tr("Failed to rename conversation", "重命名对话失败")
-                                        ),
-                                        "error",
-                                    )
-                                    .await;
+                                        )),
+                                    );
                                     return;
                                 }
                             };
@@ -5954,19 +5684,19 @@ async fn handle_ui_command(
                                             tr("Failed to rename conversation", "重命名对话失败")
                                         )
                                     };
-                                    push_toast(&ui_c, &toasts_c, msg, "error").await;
+                                    send_system_notification(
+                                        tr("Rename failed", "重命名失败"),
+                                        &(msg),
+                                    );
                                 }
                                 Err(e) => {
-                                    push_toast(
-                                        &ui_c,
-                                        &toasts_c,
-                                        format!(
+                                    send_system_notification(
+                                        tr("Rename failed", "重命名失败"),
+                                        &(format!(
                                             "{}: {e}",
                                             tr("Failed to rename conversation", "重命名对话失败")
-                                        ),
-                                        "error",
-                                    )
-                                    .await;
+                                        )),
+                                    );
                                 }
                             }
                         });
@@ -5986,9 +5716,8 @@ async fn handle_ui_command(
                 }
             });
         }
-        UiCommand::DismissToast(id) => {
-            toasts.lock().await.retain(|t| t.id != id);
-            sync_toasts(ui, toasts).await;
+        UiCommand::ClearSettingsError => {
+            set_settings_error(ui, "").await;
         }
         UiCommand::DismissCommandOutput => {
             state.lock().await.command_output = None;
@@ -6008,52 +5737,36 @@ async fn handle_ui_command(
             let parsed: Value = match serde_json::from_str::<Value>(&raw_json) {
                 Ok(v) if v.is_object() => v,
                 Ok(_) => {
-                    push_toast(
+                    set_settings_error(
                         ui,
-                        toasts,
                         tr(
                             "mcp.json must be a JSON object",
                             "mcp.json 必须是 JSON 对象",
                         ),
-                        "error",
                     )
                     .await;
                     return;
                 }
                 Err(e) => {
-                    push_toast(
-                        ui,
-                        toasts,
-                        format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效")),
-                        "error",
-                    )
-                    .await;
+                    set_settings_error(ui, format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效")))
+                        .await;
                     return;
                 }
             };
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
-            let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 match pool_c.save_config("globalMcp", parsed, true, None).await {
                     Ok(cfg) => {
                         state_c.lock().await.config = cfg;
+                        set_settings_error(&ui_c, "").await;
                         sync_settings(&ui_c, &state_c).await;
-                        push_toast(
-                            &ui_c,
-                            &toasts_c,
-                            tr("Global mcp.json saved", "已保存全局 mcp.json"),
-                            "success",
-                        )
-                        .await;
                     }
                     Err(e) => {
-                        push_toast(
+                        set_settings_error(
                             &ui_c,
-                            &toasts_c,
                             format!("{}: {e}", tr("Save failed", "保存失败")),
-                            "error",
                         )
                         .await;
                     }
@@ -6136,7 +5849,6 @@ async fn update_string_array_setting(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     field: &str,
     add: Option<String>,
     remove: Option<String>,
@@ -6169,7 +5881,6 @@ async fn update_string_array_setting(
     let pool_c = pool.clone();
     let state_c = state.clone();
     let ui_c = ui.clone();
-    let toasts_c = toasts.clone();
     tokio::spawn(async move {
         match pool_c
             .save_config("globalSettings", patch, false, cwd.as_deref())
@@ -6178,22 +5889,10 @@ async fn update_string_array_setting(
             Ok(cfg) => {
                 state_c.lock().await.config = cfg;
                 sync_settings(&ui_c, &state_c).await;
-                push_toast(
-                    &ui_c,
-                    &toasts_c,
-                    tr("Saved (click Reload to apply)", "已保存（请点击重载生效）"),
-                    "info",
-                )
-                .await;
             }
             Err(e) => {
-                push_toast(
-                    &ui_c,
-                    &toasts_c,
-                    format!("{}: {e}", tr("Update failed", "更新失败")),
-                    "error",
-                )
-                .await;
+                set_settings_error(&ui_c, format!("{}: {e}", tr("Update failed", "更新失败")))
+                    .await;
             }
         }
     });
@@ -6203,15 +5902,13 @@ async fn save_project_settings_patch(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     cwd: String,
     patch: Value,
-    ok_msg: &'static str,
+    _ok_msg: &'static str,
 ) {
     let pool_c = pool.clone();
     let state_c = state.clone();
     let ui_c = ui.clone();
-    let toasts_c = toasts.clone();
     tokio::spawn(async move {
         match pool_c
             .save_config("projectSettings", patch, false, Some(&cwd))
@@ -6227,20 +5924,12 @@ async fn save_project_settings_patch(
                     same
                 };
                 if is_same {
+                    set_settings_error(&ui_c, "").await;
                     sync_project_settings(&ui_c, &state_c).await;
-                }
-                if !ok_msg.is_empty() {
-                    push_toast(&ui_c, &toasts_c, ok_msg, "success").await;
                 }
             }
             Err(e) => {
-                push_toast(
-                    &ui_c,
-                    &toasts_c,
-                    format!("{}: {e}", tr("Save failed", "保存失败")),
-                    "error",
-                )
-                .await;
+                set_settings_error(&ui_c, format!("{}: {e}", tr("Save failed", "保存失败"))).await;
             }
         }
     });
@@ -6250,7 +5939,6 @@ async fn update_project_string_array(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     field: &str,
     add: Option<String>,
     remove: Option<String>,
@@ -6286,7 +5974,6 @@ async fn update_project_string_array(
         ui,
         pool,
         state,
-        toasts,
         cwd,
         json!({ field: list }),
         tr("Saved (click Reload to apply)", "已保存（请点击重载生效）"),
@@ -7153,7 +6840,6 @@ mod window_tests {
             &pool,
             &state,
             &Arc::default(),
-            &Arc::default(),
             &tx,
         )
         .await;
@@ -7188,10 +6874,9 @@ mod window_tests {
         st.active_session_key = Some("original".into());
         let state = Arc::new(Mutex::new(st));
         let ui = Weak::<MainWindow>::default();
-        let toasts = Arc::default();
         let input = Arc::default();
         let (tx, _commands) = mpsc::unbounded_channel();
-        let dispatch = |cmd| handle_ui_command(cmd, &ui, &pool, &state, &toasts, &input, &tx);
+        let dispatch = |cmd| handle_ui_command(cmd, &ui, &pool, &state, &input, &tx);
 
         tokio::time::timeout(Duration::from_secs(2), async {
             dispatch(UiCommand::SendPrompt(String::new())).await;
@@ -7581,6 +7266,12 @@ fn default_model_display_labels(
     if provider_id.trim().is_empty() && model_id.trim().is_empty() {
         return (empty_label.to_string(), String::new());
     }
+    if provider_id == "pi-harness" && model_id == "orchestrator" {
+        return (
+            tr("Orchestrator", "编排器").to_string(),
+            "pi-harness".to_string(),
+        );
+    }
     let mut prov_label = provider_id.to_string();
     let mut display_name: Option<String> = None;
     if let Some(p) = st
@@ -7738,6 +7429,31 @@ fn build_settings_model_options(st: &AppState, target: &str, query: &str) -> Vec
     });
 
     let mut rows = Vec::new();
+    let roles_mode = st.config.harness["config"]["models"]["mode"] == "roles";
+    let is_orch_selected = sel_provider == "pi-harness" && sel_id == "orchestrator";
+    if matches!(target, "global" | "project") && (roles_mode || is_orch_selected) {
+        let orch_name = tr("Orchestrator", "编排器");
+        let orch_matches = q.is_empty()
+            || "orchestrator".contains(&q)
+            || "pi-harness".contains(&q)
+            || orch_name.to_lowercase().contains(&q);
+        if orch_matches {
+            rows.push(ModelOptionItem {
+                row_kind: SharedString::from("model"),
+                provider: SharedString::from("pi-harness"),
+                provider_label: SharedString::from(""),
+                provider_expanded: true,
+                provider_model_count: 0,
+                id: SharedString::from("orchestrator"),
+                name: SharedString::from(orch_name),
+                effort_label: SharedString::from(""),
+                context_label: SharedString::from(tr("Roles", "角色")),
+                supports_reasoning: false,
+                supports_images: true,
+                is_selected: is_orch_selected,
+            });
+        }
+    }
     for pid in provider_order {
         let Some(models) = grouped.get(&pid) else {
             continue;
@@ -8264,16 +7980,14 @@ async fn run_models_mutation(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     payload: Value,
-    ok_msg: &'static str,
+    _ok_msg: &'static str,
     close_model_editor: bool,
 ) {
     let active_key = state.lock().await.active_session_key.clone();
     let pool_c = pool.clone();
     let state_c = state.clone();
     let ui_c = ui.clone();
-    let toasts_c = toasts.clone();
     tokio::spawn(async move {
         match pool_c.mutate_models(payload).await {
             Ok(res) => {
@@ -8319,16 +8033,12 @@ async fn run_models_mutation(
                         sv.available_models = models;
                     }
                 }
-                if !ok_msg.is_empty() {
-                    push_toast(&ui_c, &toasts_c, ok_msg, "success").await;
-                }
+                set_settings_error(&ui_c, "").await;
             }
             Err(e) => {
-                push_toast(
+                set_settings_error(
                     &ui_c,
-                    &toasts_c,
                     format!("{}: {e}", tr("Model update failed", "更新模型失败")),
-                    "error",
                 )
                 .await;
             }
@@ -9500,11 +9210,10 @@ async fn save_projects(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
 ) {
     state.lock().await.projects_dirty = true;
     sync_sidebar(ui, state).await;
-    let (ui, pool, state, toasts) = (ui.clone(), pool.clone(), state.clone(), toasts.clone());
+    let (pool, state) = (pool.clone(), state.clone());
     tokio::spawn(async move {
         // Read the latest snapshot *after* taking the writer lock so rapid clicks cannot reorder saves.
         static WRITER: Mutex<()> = Mutex::const_new(());
@@ -9514,13 +9223,10 @@ async fn save_projects(
             json!({"projects": st.projects, "workspaceSort": st.workspace_sort})
         };
         if let Err(e) = pool.save_config("desktop", patch, false, None).await {
-            push_toast(
-                &ui,
-                &toasts,
-                format!("{}: {e}", tr("Cannot save projects", "无法保存项目设置")),
-                "error",
-            )
-            .await;
+            send_system_notification(
+                tr("Projects", "项目"),
+                &(format!("{}: {e}", tr("Cannot save projects", "无法保存项目设置"))),
+            );
         }
     });
 }
@@ -11305,7 +11011,83 @@ fn collect_quotas(st: &AppState) -> Vec<pi_desktop::protocol::QuotaWindow> {
             }
         }
     }
-    selected.into_values().collect()
+    let mut result: Vec<pi_desktop::protocol::QuotaWindow> = selected.into_values().collect();
+    result.sort_by(|a, b| {
+        a.provider
+            .to_lowercase()
+            .cmp(&b.provider.to_lowercase())
+            .then_with(|| quota_window_sort_key(a).cmp(&quota_window_sort_key(b)))
+    });
+    result
+}
+
+fn parse_quota_duration_seconds(text: &str) -> Option<u64> {
+    let s = text.trim().to_lowercase();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let Ok(num) = s[start..i].parse::<u64>() else {
+            continue;
+        };
+        if num == 0 {
+            continue;
+        }
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let unit_start = j;
+        while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+            j += 1;
+        }
+        let unit = &s[unit_start..j];
+        let mult = match unit {
+            "m" | "min" | "mins" | "minute" | "minutes" => 60,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600,
+            "d" | "day" | "days" => 86_400,
+            "w" | "wk" | "wks" | "week" | "weeks" => 604_800,
+            "mo" | "mon" | "month" | "months" => 2_592_000,
+            _ => continue,
+        };
+        // Avoid matching trailing digits inside unrelated words like "v2m"
+        if start > 0 && bytes[start - 1].is_ascii_alphabetic() {
+            continue;
+        }
+        return Some(num.saturating_mul(mult));
+    }
+    None
+}
+
+fn quota_window_sort_key(q: &pi_desktop::protocol::QuotaWindow) -> (u8, u64, u8, u8, String) {
+    if let Some(secs) = parse_quota_duration_seconds(&q.window) {
+        return (
+            0,
+            secs,
+            0,
+            if q.reset_at > 0 { 0 } else { 1 },
+            q.window.to_lowercase(),
+        );
+    }
+    let rank = match q.window.trim().to_lowercase().as_str() {
+        "primary" => 0,
+        "secondary" => 1,
+        _ => 2,
+    };
+    (
+        1,
+        0,
+        rank,
+        if q.reset_at > 0 { 0 } else { 1 },
+        q.window.to_lowercase(),
+    )
 }
 
 async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
@@ -11614,9 +11396,10 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             })
             .cloned()
             .collect();
+        let bar_keys: HashSet<&str> = rendered.right.iter().map(|c| c.key.as_str()).collect();
         let visible_entries: Vec<StatusEntrySnap> = right_entries
             .iter()
-            .filter(|e| e.mode != "hidden")
+            .filter(|e| e.mode != "hidden" && !bar_keys.contains(e.key.as_str()))
             .cloned()
             .collect();
         let context_mode = st
@@ -12271,7 +12054,9 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .collect();
     if let Some(sv) = st.active_session() {
         for t in &sv.telemetry.all_tools {
-            if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _, _)| *k == t.name) {
+            if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _, _)| *k == t.name)
+                && !matches!(t.name.as_str(), "ask" | "todo")
+            {
                 tool_toggles.push(SettingToggleItem {
                     key: SharedString::from(t.name.clone()),
                     label: SharedString::from(t.name.clone()),
@@ -12279,6 +12064,20 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     enabled: active_tools_set.contains(&t.name),
                 });
             }
+        }
+    }
+    let harness_tools = &st.config.harness["config"]["tools"];
+    for (k, en, zh) in [
+        ("ask", "Ask for clarification", "澄清提问"),
+        ("todo", "Task list", "任务清单"),
+    ] {
+        if !tool_toggles.iter().any(|t| t.key.as_str() == k) {
+            tool_toggles.push(SettingToggleItem {
+                key: SharedString::from(k),
+                label: SharedString::from(k),
+                description: SharedString::from(tr(en, zh)),
+                enabled: harness_tools[k].as_bool().unwrap_or(false),
+            });
         }
     }
 
@@ -12890,10 +12689,10 @@ async fn sync_composer_from_active(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppS
     let (draft, att_items) = {
         let st = state.lock().await;
         if let Some(sv) = st.active_session() {
-            let atts: Vec<(String, String)> = sv
+            let atts: Vec<(String, String, &'static str)> = sv
                 .attachments
                 .iter()
-                .map(|a| (a.id.clone(), a.name.clone()))
+                .map(|a| (a.id.clone(), a.name.clone(), a.kind_str()))
                 .collect();
             (sv.draft_text.clone(), atts)
         } else {
@@ -12908,15 +12707,150 @@ async fn sync_composer_from_active(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppS
                 u.set_show_commands(false);
                 let chips: Vec<AttachmentChipItem> = att_items
                     .into_iter()
-                    .map(|(id, name)| AttachmentChipItem {
+                    .map(|(id, name, kind)| AttachmentChipItem {
                         id: SharedString::from(id),
                         name: SharedString::from(name),
+                        kind: SharedString::from(kind),
                     })
                     .collect();
                 u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
             }
         }
     });
+}
+
+fn format_attachment_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn format_file_attachments_prefix(attachments: &[PendingAttachment], cwd: &str) -> String {
+    let cwd_trimmed = cwd.trim();
+    let cwd_canon = (!cwd_trimmed.is_empty())
+        .then(|| std::fs::canonicalize(cwd_trimmed).unwrap_or_else(|_| PathBuf::from(cwd_trimmed)));
+    let mut blocks = Vec::new();
+    for att in attachments {
+        let PendingAttachmentKind::File {
+            path,
+            size,
+            text_content,
+        } = &att.kind
+        else {
+            continue;
+        };
+        let size_label = format_attachment_size(*size);
+        let rel_inside_cwd = cwd_canon.as_ref().and_then(|root| {
+            path.strip_prefix(root)
+                .ok()
+                .or_else(|| path.strip_prefix(PathBuf::from(cwd_trimmed)).ok())
+        });
+        if let Some(rel) = rel_inside_cwd {
+            let rel_unix = rel.to_string_lossy().replace('\\', "/");
+            blocks.push(format!("[Attached file: {rel_unix} ({size_label})]"));
+        } else if let Some(content) = text_content {
+            let abs = path.to_string_lossy();
+            blocks.push(format!(
+                "<attached_file path=\"{abs}\" size=\"{size}\">\n{content}\n</attached_file>"
+            ));
+        } else {
+            let abs = path.to_string_lossy();
+            blocks.push(format!("[Attached file: {abs} ({size_label})]"));
+        }
+    }
+    blocks.join("\n\n")
+}
+
+async fn attach_paths_to_active_session(
+    paths: Vec<PathBuf>,
+    ui_c: &Weak<MainWindow>,
+    state_c: &Arc<Mutex<AppState>>,
+) {
+    let Some(target_key) = state_c.lock().await.active_session_key.clone() else {
+        return;
+    };
+    let mut added = Vec::new();
+    let mut errors = Vec::new();
+    for p in paths {
+        match load_file_attachment(&p) {
+            Ok(LoadedAttachment::Image { name, attachment }) => {
+                added.push(PendingAttachment {
+                    id: Uuid::new_v4().to_string(),
+                    name,
+                    kind: PendingAttachmentKind::Image(attachment),
+                });
+            }
+            Ok(LoadedAttachment::File {
+                name,
+                path,
+                size,
+                text_content,
+            }) => {
+                added.push(PendingAttachment {
+                    id: Uuid::new_v4().to_string(),
+                    name,
+                    kind: PendingAttachmentKind::File {
+                        path,
+                        size,
+                        text_content,
+                    },
+                });
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e}", p.display()));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        show_command_output(
+            ui_c,
+            state_c,
+            tr("Attachment", "附件"),
+            format!(
+                "{}\n{}",
+                tr("Some files could not be attached:", "部分文件无法添加："),
+                errors.join("\n")
+            ),
+        )
+        .await;
+    }
+    if !added.is_empty() {
+        let update_chips: Option<Vec<AttachmentChipItem>> = {
+            let mut st = state_c.lock().await;
+            let is_active = st.active_session_key.as_deref() == Some(target_key.as_str());
+            if let Some(sv) = st.sessions.get_mut(&target_key) {
+                sv.attachments.extend(added);
+                if is_active {
+                    Some(
+                        sv.attachments
+                            .iter()
+                            .map(|a| AttachmentChipItem {
+                                id: SharedString::from(a.id.clone()),
+                                name: SharedString::from(a.name.clone()),
+                                kind: SharedString::from(a.kind_str()),
+                            })
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(chips) = update_chips {
+            let ui_c = ui_c.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = ui_c.upgrade() {
+                    u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -13009,7 +12943,6 @@ mod ui_change_tests {
         st.projects.0.insert(cwd.clone(), project);
         let state = Arc::new(Mutex::new(st));
         let ui = Weak::<MainWindow>::default();
-        let toasts = Arc::default();
         let input = Arc::default();
         let (tx, _commands) = mpsc::unbounded_channel();
         handle_ui_command(
@@ -13017,7 +12950,6 @@ mod ui_change_tests {
             &ui,
             &pool,
             &state,
-            &toasts,
             &input,
             &tx,
         )
@@ -13114,5 +13046,129 @@ mod ui_change_tests {
         let after = render();
         assert_ne!(before, after, "right click should open the message menu");
         ui.hide().unwrap();
+    }
+
+    #[test]
+    fn quota_window_sorting_orders_by_duration_and_primary_first() {
+        use pi_desktop::protocol::QuotaWindow;
+        let mk = |provider: &str, window: &str, reset_at: i64| QuotaWindow {
+            provider: provider.into(),
+            window: window.into(),
+            remaining: 0.5,
+            reset_at,
+            source: "HTTP".into(),
+            origin: String::new(),
+            timestamp: 100,
+        };
+        let mut windows = vec![
+            mk("acme", "30d", 10),
+            mk("acme", "secondary", 10),
+            mk("acme", "24h", 10),
+            mk("acme", "7d", 10),
+            mk("acme", "primary", 10),
+            mk("acme", "5h", 10),
+        ];
+        windows.sort_by(|a, b| quota_window_sort_key(a).cmp(&quota_window_sort_key(b)));
+        let order: Vec<&str> = windows.iter().map(|w| w.window.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["5h", "24h", "7d", "30d", "primary", "secondary"]
+        );
+    }
+
+    #[test]
+    fn settings_model_options_pin_orchestrator_in_roles_mode() {
+        let mut st = AppState::default();
+        st.config.harness = json!({
+            "config": {
+                "models": { "mode": "roles" }
+            }
+        });
+        let rows = build_settings_model_options(&st, "global", "");
+        assert_eq!(
+            rows.first().map(|r| r.provider.as_str()),
+            Some("pi-harness")
+        );
+        assert_eq!(rows.first().map(|r| r.id.as_str()), Some("orchestrator"));
+        let proj_rows = build_settings_model_options(&st, "project", "");
+        assert_eq!(
+            proj_rows.first().map(|r| r.provider.as_str()),
+            Some("pi-harness")
+        );
+
+        let (label, prov) =
+            default_model_display_labels(&st, "pi-harness", "orchestrator", "(automatic)");
+        assert_eq!(prov, "pi-harness");
+        assert!(label == "Orchestrator" || label == "编排器");
+
+        st.config.harness = json!({
+            "config": {
+                "models": { "mode": "off" }
+            }
+        });
+        let off_rows = build_settings_model_options(&st, "global", "");
+        assert!(!off_rows.iter().any(|r| r.provider == "pi-harness"));
+    }
+
+    #[test]
+    fn file_attachment_prompt_formatting_handles_relative_inline_and_binary() {
+        let temp =
+            std::env::temp_dir().join(format!("pi-fmt-attach-test-{}", uuid::Uuid::new_v4()));
+        let ws = temp.join("ws");
+        let outside = temp.join("outside");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let in_ws = ws.join("src").join("lib.rs");
+        let out_txt = outside.join("notes.txt");
+        let out_bin = outside.join("blob.bin");
+        std::fs::write(&in_ws, "fn a() {}").unwrap();
+        std::fs::write(&out_txt, "external notes").unwrap();
+        std::fs::write(&out_bin, [0u8, 1, 2]).unwrap();
+        let in_ws_c = std::fs::canonicalize(&in_ws).unwrap();
+        let out_txt_c = std::fs::canonicalize(&out_txt).unwrap();
+        let out_bin_c = std::fs::canonicalize(&out_bin).unwrap();
+
+        let atts = vec![
+            PendingAttachment {
+                id: "1".into(),
+                name: "lib.rs".into(),
+                kind: PendingAttachmentKind::File {
+                    path: in_ws_c,
+                    size: 9,
+                    text_content: Some("fn a() {}".into()),
+                },
+            },
+            PendingAttachment {
+                id: "2".into(),
+                name: "notes.txt".into(),
+                kind: PendingAttachmentKind::File {
+                    path: out_txt_c.clone(),
+                    size: 14,
+                    text_content: Some("external notes".into()),
+                },
+            },
+            PendingAttachment {
+                id: "3".into(),
+                name: "blob.bin".into(),
+                kind: PendingAttachmentKind::File {
+                    path: out_bin_c.clone(),
+                    size: 3,
+                    text_content: None,
+                },
+            },
+        ];
+
+        let prefix = format_file_attachments_prefix(&atts, &ws.to_string_lossy());
+        assert!(prefix.contains("[Attached file: src/lib.rs (9 B)]"));
+        assert!(prefix.contains(&format!(
+            "<attached_file path=\"{}\" size=\"14\">\nexternal notes\n</attached_file>",
+            out_txt_c.to_string_lossy()
+        )));
+        assert!(prefix.contains(&format!(
+            "[Attached file: {} (3 B)]",
+            out_bin_c.to_string_lossy()
+        )));
+
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

@@ -127,6 +127,38 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     ui.window()
         .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    {
+        use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+        let weak_dnd = ui.as_weak();
+        let tx_dnd = cmd_tx.clone();
+        ui.window().on_winit_window_event(move |_winit_win, event| {
+            match event {
+                WindowEvent::HoveredFile(_) => {
+                    if let Some(u) = weak_dnd.upgrade()
+                        && u.get_active_page() == 0
+                    {
+                        u.set_composer_drop_active(true);
+                    }
+                }
+                WindowEvent::HoveredFileCancelled => {
+                    if let Some(u) = weak_dnd.upgrade() {
+                        u.set_composer_drop_active(false);
+                    }
+                }
+                WindowEvent::DroppedFile(path) => {
+                    if let Some(u) = weak_dnd.upgrade() {
+                        u.set_composer_drop_active(false);
+                        if u.get_active_page() == 0 {
+                            let _ =
+                                tx_dnd.send(ui_bridge::UiCommand::AttachPaths(vec![path.clone()]));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+    }
 
     if let Some(listener) = instance_listener.take() {
         let weak = ui.as_weak();
@@ -2687,7 +2719,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("workbench_settings_workspace.ppm"),
     )
     .expect("workspace settings preview");
-    ui.set_settings_tab(6);
+    ui.set_settings_tab(7);
     render_frame_ppm(
         &window,
         width as usize,
@@ -2716,7 +2748,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     )
     .expect("analytics quota preview");
     ui.set_active_page(2);
-    ui.set_settings_tab(5);
+    ui.set_settings_tab(6);
     ui.set_model_editor_open(false);
     render_frame_ppm(
         &window,

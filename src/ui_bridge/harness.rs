@@ -43,12 +43,8 @@ pub(super) fn settings_with_providers(
             tr("File checkpoints in session tree", "会话树文件检查点"),
             "",
         ),
-        (
-            "tools.ask",
-            tr("Ask for clarification · ask", "澄清提问 · ask"),
-            "",
-        ),
-        ("tools.todo", tr("Task list · todo", "任务清单 · todo"), ""),
+        ("tools.ask", "ask", ""),
+        ("tools.todo", "todo", ""),
         ("permissions.enabled", tr("Tool approvals", "工具审批"), ""),
         (
             "customize.enabled",
@@ -740,7 +736,6 @@ pub(super) async fn save(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
     project: bool,
     patch: Value,
 ) {
@@ -752,7 +747,7 @@ pub(super) async fn save(
             st.active_cwd()
         }
     };
-    let (ui, pool, state, toasts) = (ui.clone(), pool.clone(), state.clone(), toasts.clone());
+    let (ui, pool, state) = (ui.clone(), pool.clone(), state.clone());
     tokio::spawn(async move {
         static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _guard = WRITES.lock().await;
@@ -778,16 +773,15 @@ pub(super) async fn save(
                 }
             }
             drop(st);
+            set_settings_error(&ui, "").await;
         } else {
             drop(st);
-            push_toast(
+            set_settings_error(
                 &ui,
-                &toasts,
                 tr(
                     "Could not save extension settings. Check values and config file.",
                     "无法保存扩展设置，请检查参数与配置文件。",
                 ),
-                "error",
             )
             .await;
         }
@@ -804,7 +798,6 @@ pub(super) async fn reload_idle(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
-    toasts: &Arc<Mutex<Vec<ToastRecord>>>,
 ) {
     let mut st = state.lock().await;
     let mut keys = vec![];
@@ -824,7 +817,7 @@ pub(super) async fn reload_idle(
         let Some(worker) = pool.get_worker(&key).await else {
             continue;
         };
-        let (ui, pool, state, toasts) = (ui.clone(), pool.clone(), state.clone(), toasts.clone());
+        let (ui, pool, state) = (ui.clone(), pool.clone(), state.clone());
         tokio::spawn(async move {
             let result: anyhow::Result<_> = async {
                 worker
@@ -846,13 +839,10 @@ pub(super) async fn reload_idle(
                 }
                 sync_footer(&ui, &state).await;
             } else {
-                push_toast(
-                    &ui,
-                    &toasts,
+                send_system_notification(
+                    tr("Extension reload", "扩展重载"),
                     tr("Reload extensions with /reload", "请使用 /reload 重载扩展"),
-                    "warning",
-                )
-                .await;
+                );
             }
         });
     }

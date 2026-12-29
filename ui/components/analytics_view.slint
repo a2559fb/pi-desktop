@@ -16,24 +16,24 @@ component KpiCard inherits Rectangle {
     vertical-stretch: 0;
 
     VerticalLayout {
-        padding: 18px;
-        spacing: 6px;
+        padding: Theme.space-xl;
+        spacing: Theme.space-sm;
         Text {
             text: root.label;
-            font-size: 12px;
-            font-weight: 600;
+            font-size: Theme.text-xs;
+            font-weight: Theme.weight-semibold;
             letter-spacing: 0.5px;
             color: Theme.text-muted;
         }
         Text {
             text: root.value;
-            font-size: 26px * Theme.font-scale;
-            font-weight: 700;
+            font-size: Theme.text-kpi;
+            font-weight: Theme.weight-bold;
             color: root.tone == "default" ? Theme.text-primary : Theme.tone-color(root.tone);
         }
         if root.sub != "" : Text {
             text: root.sub;
-            font-size: 13px;
+            font-size: Theme.text-sm;
             color: Theme.text-secondary;
             overflow: elide;
         }
@@ -99,7 +99,7 @@ export component AnalyticsView inherits Rectangle {
                     }
                     Text {
                         text: @tr("Aggregated from local Pi session logs by pi-desktop-bridge");
-                        font-size: 13px;
+                        font-size: Theme.text-sm;
                         color: Theme.text-muted;
                     }
                 }

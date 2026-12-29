@@ -47,7 +47,7 @@ export component RoleModelButton inherits Rectangle {
     callback pick(string, length, length, length);
     in property <length> parent-width: 600px;
     width: Math.min(380px, root.parent-width * 0.60);
-    height: 38px; border-radius: 8px; border-width: 1px; border-color: Theme.border-subtle; background: ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
+    height: Theme.control-md; border-radius: Theme.radius-md; border-width: Theme.border-width; border-color: Theme.border-subtle; background: ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
     ta := TouchArea { mouse-cursor: pointer; changed pressed => { Interaction.pointer-down = self.pressed; } clicked => { root.pick(root.role.action, root.absolute-position.x, root.absolute-position.y + root.height, root.absolute-position.y); } }
     HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 6px; Text { text: root.role.value; min-width: 0px; overflow: elide; horizontal-stretch: 1; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; } Text { text: root.role.detail; color: Theme.text-secondary; font-size: Theme.text-sm; vertical-alignment: center; } Image { width: 14px; source: @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; } }
 }
@@ -129,11 +129,11 @@ export component HarnessConversationCards inherits VerticalLayout {
     private property <bool> show-experimental: false;
     spacing: 16px;
     SectionCard {
-        title: @tr("Conversation assistance"); subtitle: @tr("No additional model calls unless the relevant option is enabled.");
+        title: @tr("Models & Collaboration"); subtitle: @tr("No additional model calls unless the relevant option is enabled.");
         CapabilityToggle { label: @tr("Side question"); description: @tr("Read-only conversation context, separate from the main transcript"); enabled: root.data.side-enabled; toggled(v) => { root.save("models.side", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("Branch memory"); description: @tr("Save, search, revise and forget notes on the native branch"); enabled: root.data.memory-enabled; toggled(v) => { root.save("memory.enabled", v ? "true" : "false"); } }
         if root.data.memory-enabled : CapabilityToggle { label: @tr("Recall saved notes"); description: @tr("Inject up to three relevant saved notes temporarily, never write them back"); enabled: root.data.recall-enabled; toggled(v) => { root.save("memory.autoRecall", v ? "true" : "false"); } }
-        CapabilityToggle { label: @tr("Automatic conversation title"); description: @tr("Name the conversation after the first reply"); enabled: root.data.title-enabled; toggled(v) => { root.save("models.title", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Automatic conversation title"); description: @tr("Name the conversation from the first user message"); enabled: root.data.title-enabled; toggled(v) => { root.save("models.title", v ? "true" : "false"); } }
         HorizontalLayout {
             Text { text: @tr("Delegation mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
             FlatSelect { width: 180px; options: ["off", "roles", "adaptive"]; current-value: root.data.mode; selected(v) => { root.save("models.mode", v); } }
@@ -277,19 +277,7 @@ export component HarnessConversationCards inherits VerticalLayout {
 export component HarnessToolCards inherits VerticalLayout {
     in property <HarnessSettings> data;
     callback save(string, string);
-    spacing: 16px;
-    SectionCard {
-        title: @tr("Agent tools and approvals"); subtitle: @tr("Pi tool boundaries, not an operating-system sandbox.");
-        CapabilityToggle { label: @tr("Clarification · ask"); description: @tr("Always allow a custom text answer in the composer-area popover"); enabled: root.data.ask-enabled; toggled(v) => { root.save("tools.ask", v ? "true" : "false"); } }
-        CapabilityToggle { label: @tr("Task list · todo"); description: @tr("Show a collapsible progress list at the bottom of the conversation"); enabled: root.data.todo-enabled; toggled(v) => { root.save("tools.todo", v ? "true" : "false"); } }
-        CapabilityToggle { label: @tr("Tool approvals"); enabled: root.data.permissions-enabled; toggled(v) => { root.save("permissions.enabled", v ? "true" : "false"); } }
-        if root.data.permissions-enabled : VerticalLayout {
-            for rule in root.data.rules : HorizontalLayout {
-            Text { text: rule.label; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; kind: rule.action == "permissions.default" ? "" : "rule"; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
-            }
-        }
-    }
+    spacing: Theme.space-xl;
     SectionCard {
         title: @tr("Prompts and skills"); subtitle: @tr("Use one absolute path or skill name per line.");
         CapabilityToggle { label: @tr("Enable customization"); enabled: root.data.customize-enabled; toggled(v) => { root.save("customize.enabled", v ? "true" : "false"); } }
@@ -304,9 +292,28 @@ export component HarnessToolCards inherits VerticalLayout {
             {id:"customize.promptPaths", label:@tr("Prompt template paths"), value:root.data.templates},
             {id:"customize.disabledSkills", label:@tr("Excluded skill names"), value:root.data.disabled}
         ] : VerticalLayout {
-            spacing: 6px;
+            spacing: Theme.space-sm;
             Text { text: field.label; color: Theme.text-secondary; font-size: Theme.text-sm; }
             FlatTextArea { height: field.id == "customize.prompt" ? 112px : 72px; text: field.value; monospace: field.id != "customize.prompt"; committed(v) => { if v != field.value { root.save(field.id, v); } } }
+            }
+        }
+    }
+}
+
+export component HarnessPermissionsCard inherits VerticalLayout {
+    in property <HarnessSettings> data;
+    callback save(string, string);
+    spacing: Theme.space-xl;
+    SectionCard {
+        title: @tr("Tool permissions");
+        subtitle: @tr("Configure approval policies at Pi's tool call boundary (not an operating-system sandbox). Fine-grained path and rule configuration is planned for a future update.");
+        CapabilityToggle { label: @tr("Tool approvals"); enabled: root.data.permissions-enabled; toggled(v) => { root.save("permissions.enabled", v ? "true" : "false"); } }
+        if root.data.permissions-enabled : VerticalLayout {
+            spacing: Theme.space-sm;
+            for rule in root.data.rules : HorizontalLayout {
+                height: Theme.control-lg;
+                Text { text: rule.label; font-size: Theme.text-sm; font-family: rule.action == "permissions.default" ? "" : Theme.font-mono; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                FlatSelect { width: 180px; kind: rule.action == "permissions.default" ? "" : "rule"; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
             }
         }
     }

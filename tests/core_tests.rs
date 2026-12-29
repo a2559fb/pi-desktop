@@ -593,3 +593,148 @@ fn quota_status_broadcast_contract_is_strict_and_scoped() {
     assert!(!valid_quota_url("file:///tmp/quota"));
     assert!(!valid_quota_url("https://api.example.test/\n"));
 }
+
+#[test]
+fn design_system_tokens_no_inline_shadows_or_chrome_hex() {
+    fn collect_slint(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_slint(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("slint") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let theme = root.join("theme.slint");
+    let mut files = Vec::new();
+    collect_slint(&root, &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let banned_hex = [
+        "#d93025", "#202025", "#efefef", "#27272c", "#3f3f46", "#f4f4f5",
+    ];
+    let mut violations = Vec::new();
+    for file in files {
+        if file == theme {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("read slint file");
+        let lower = text.to_ascii_lowercase();
+        for (idx, line) in lower.lines().enumerate() {
+            if let Some(rest) = line.split("drop-shadow-color:").nth(1)
+                && rest.trim_start().starts_with('#')
+            {
+                violations.push(format!(
+                    "{}:{} inline drop-shadow-color hex",
+                    file.display(),
+                    idx + 1
+                ));
+            }
+            for hex in banned_hex {
+                if line.contains(hex) {
+                    violations.push(format!(
+                        "{}:{} duplicated chrome hex {hex}",
+                        file.display(),
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Design system hygiene violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn file_attachment_loader_validates_types_and_blocks_secrets() {
+    use pi_desktop::platform::{
+        LoadedAttachment, is_sensitive_attachment_path, load_file_attachment,
+    };
+
+    let temp = std::env::temp_dir().join(format!("pi-attach-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(temp.join(".ssh")).unwrap();
+    std::fs::create_dir_all(temp.join("subdir")).unwrap();
+
+    // Sensitive path rejections
+    for rel in [
+        ".env",
+        ".env.local",
+        "auth.json",
+        "id_rsa",
+        "id_ed25519",
+        "secret.pem",
+        "private.key",
+        ".ssh/config",
+    ] {
+        let p = temp.join(rel);
+        std::fs::write(&p, "secret").unwrap();
+        assert!(
+            is_sensitive_attachment_path(&p),
+            "expected sensitive: {rel}"
+        );
+        assert!(load_file_attachment(&p).is_err(), "expected error: {rel}");
+    }
+
+    // Directory rejection
+    assert!(load_file_attachment(&temp.join("subdir")).is_err());
+
+    // Image file
+    let img_path = temp.join("shot.png");
+    std::fs::write(&img_path, [0x89u8, 0x50, 0x4e, 0x47]).unwrap();
+    match load_file_attachment(&img_path).unwrap() {
+        LoadedAttachment::Image { name, attachment } => {
+            assert_eq!(name, "shot.png");
+            assert_eq!(attachment.mime_type, "image/png");
+        }
+        other => panic!("expected image, got {other:?}"),
+    }
+
+    // Small UTF-8 text file
+    let txt_path = temp.join("note.md");
+    std::fs::write(&txt_path, "hello world").unwrap();
+    match load_file_attachment(&txt_path).unwrap() {
+        LoadedAttachment::File {
+            name,
+            size,
+            text_content,
+            ..
+        } => {
+            assert_eq!(name, "note.md");
+            assert_eq!(size, 11);
+            assert_eq!(text_content.as_deref(), Some("hello world"));
+        }
+        other => panic!("expected text file, got {other:?}"),
+    }
+
+    // Binary file (contains NUL) -> text_content is None
+    let bin_path = temp.join("blob.bin");
+    std::fs::write(&bin_path, [1u8, 0, 2, 3]).unwrap();
+    match load_file_attachment(&bin_path).unwrap() {
+        LoadedAttachment::File { text_content, .. } => assert!(text_content.is_none()),
+        other => panic!("expected binary file, got {other:?}"),
+    }
+
+    // Oversized UTF-8 file (> 32 KiB) -> text_content is None
+    let big_path = temp.join("big.txt");
+    std::fs::write(&big_path, "a".repeat(33 * 1024)).unwrap();
+    match load_file_attachment(&big_path).unwrap() {
+        LoadedAttachment::File {
+            size, text_content, ..
+        } => {
+            assert_eq!(size as usize, 33 * 1024);
+            assert!(text_content.is_none());
+        }
+        other => panic!("expected large file, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&temp);
+}

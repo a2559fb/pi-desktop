@@ -121,14 +121,12 @@ async fn command_errors_use_card_not_toast() {
         vec![],
         tx,
     ));
-    let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::default();
     let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
     handle_ui_command(
         UiCommand::SendPrompt("default".into()),
         &Weak::default(),
         &pool,
         &state,
-        &toasts,
         &Arc::default(),
         &cmd_tx,
     )
@@ -137,7 +135,6 @@ async fn command_errors_use_card_not_toast() {
     let output = st.command_output.as_ref().expect("output card state");
     assert!(!output.text.is_empty());
     assert_eq!(st.sessions["test"].draft_text, "/missing");
-    assert!(toasts.lock().await.is_empty());
 }
 
 #[test]
@@ -181,14 +178,12 @@ async fn bug_report_uses_output_card_without_worker() {
         vec![],
         tx,
     ));
-    let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::default();
     let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
     execute(
         UiCommand::BugReport("describe the issue".into()),
         &Weak::default(),
         &pool,
         &state,
-        &toasts,
         &cmd_tx,
     )
     .await;
@@ -196,7 +191,6 @@ async fn bug_report_uses_output_card_without_worker() {
     let output = st.command_output.as_ref().expect("bug report card");
     assert!(output.text.contains("describe the issue"));
     assert!(output.text.contains("/tmp/project"));
-    assert!(toasts.lock().await.is_empty());
 }
 
 #[tokio::test]
@@ -519,7 +513,6 @@ async fn live_commands_and_branch_identity() {
         worker: worker.clone(),
         key: key.clone(),
     };
-    let toasts = Arc::default();
     let input = Arc::default();
     let (cmd_tx, _rx) = mpsc::unbounded_channel();
     let send = || {
@@ -528,7 +521,6 @@ async fn live_commands_and_branch_identity() {
             &ctx.ui,
             &pool,
             &ctx.state,
-            &toasts,
             &input,
             &cmd_tx,
         )
@@ -563,7 +555,6 @@ async fn live_commands_and_branch_identity() {
         assert_eq!(st.active_page, ActivePage::Conversations);
         assert_eq!(st.sessions[&key].draft_text, "");
     }
-    assert!(toasts.lock().await.is_empty());
     ctx.state.lock().await.command_dialog = None;
     ctx.run(UiCommand::ReloadRuntime).await.unwrap();
     assert!(
