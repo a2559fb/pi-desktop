@@ -107,7 +107,7 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
       if (ctx.mode !== "rpc") return;
       sendResponse(ctx, reqId, {
         pong: true,
-        bridgeVersion: "0.1.0",
+        bridgeVersion: "0.2.0",
         cwd: ctx.cwd,
         pid: process.pid,
         telemetry: telemetry.snapshot(pi, ctx),
