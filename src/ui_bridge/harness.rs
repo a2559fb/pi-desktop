@@ -89,6 +89,13 @@ pub(super) fn settings_with_providers(
         }
     }
     let mode = global["models"]["mode"].as_str().unwrap_or("off");
+    if mode == "adaptive" && !cfg.harness_error {
+        tabs.push(WorkbenchRow {
+            label: tr("Adaptive runtime", "自适应运行时").into(),
+            action: "adaptive".into(),
+            ..Default::default()
+        });
+    }
     let mut roles = vec![];
     for (role, label) in [
         ("plan", tr("Planning", "规划")),
@@ -147,6 +154,31 @@ pub(super) fn settings_with_providers(
             "harness_resources",
             "branch_search",
         ]);
+        if mode == "adaptive" {
+            names.extend([
+                "list_models",
+                "get_resources",
+                "consult_model",
+                "spawn_agent",
+                "wait_agents",
+                "inspect_agent",
+                "cancel_agent",
+                "send_message",
+                "set_next_effort",
+                "handoff",
+                "memory_search",
+                "memory_read",
+                "memory_write",
+                "memory_revise",
+                "memory_aggregate",
+                "history_search",
+                "history_read",
+                "list_peers",
+                "wait_messages",
+                "review_diff",
+                "run_frame",
+            ]);
+        }
         if let Some(obj) = policy["rules"].as_object() {
             names.extend(obj.keys().map(String::as_str));
         }
@@ -206,6 +238,52 @@ pub(super) fn settings_with_providers(
         .collect::<Vec<_>>();
     let quota_apis = serde_json::to_string_pretty(global.get("quotaApis").unwrap_or(&json!([])))
         .unwrap_or_else(|_| "[]".to_string());
+    let adaptive = &global["models"]["adaptive"];
+    let a_str = |key: &str, fallback: &str| {
+        adaptive
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+            .into()
+    };
+    let a_bool = |key: &str, fallback: bool| {
+        adaptive
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(fallback)
+    };
+    let a_u64 = |key: &str, fallback: u64| {
+        adaptive
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or(fallback)
+            .to_string()
+            .into()
+    };
+    let a_f64 = |key: &str, fallback: f64| {
+        let v = adaptive
+            .get(key)
+            .and_then(Value::as_f64)
+            .unwrap_or(fallback);
+        if v == 0.0 {
+            "0".into()
+        } else {
+            format!("{v}").into()
+        }
+    };
+    let allowed_src = if project {
+        &layer["models"]["adaptive"]["allowedResources"]
+    } else {
+        &adaptive["allowedResources"]
+    };
+    let adaptive_allowed_resources = allowed_src
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into();
     HarnessSettings {
         invalid: cfg.harness_error,
         switches: model(switches),
@@ -243,6 +321,35 @@ pub(super) fn settings_with_providers(
         disabled: lines("disabledSkills"),
         quota_providers: model(quota_toggles),
         quota_apis: quota_apis.into(),
+        adaptive_compute_exposure: a_str("computeExposure", "full"),
+        adaptive_resource_descriptions: a_str("resourceDescriptions", "full"),
+        adaptive_max_concurrency: a_u64("maxConcurrency", 4),
+        adaptive_max_requests: a_u64("maxRequests", 64),
+        adaptive_max_agents: a_u64("maxAgents", 16),
+        adaptive_default_timeout_ms: a_u64("defaultTimeoutMs", 120_000),
+        adaptive_max_timeout_ms: a_u64("maxTimeoutMs", 600_000),
+        adaptive_max_tokens: a_u64("maxTokens", 0),
+        adaptive_max_cost_usd: a_f64("maxCostUsd", 0.0),
+        adaptive_deadline_ms: a_u64("deadlineMs", 0),
+        adaptive_allowed_resources,
+        adaptive_subagent_workspace: a_str("subagentWorkspace", "readonly"),
+        adaptive_recovery_limit: a_u64("recoveryLimit", 1),
+        adaptive_workspace_guard: a_bool("workspaceGuard", false),
+        adaptive_handoff_seal_children: a_bool("handoffSealChildren", false),
+        adaptive_post_upgrade_lock: a_bool("postUpgradeLock", false),
+        adaptive_telemetry_enabled: a_bool("telemetryEnabled", true),
+        adaptive_index_observations: a_bool("indexObservations", true),
+        adaptive_verification_evidence: a_str("verificationEvidence", "off"),
+        adaptive_memory_mode: a_str("memoryMode", "full"),
+        adaptive_journal_mode: a_str("journalMode", "off"),
+        adaptive_project_history_index: a_bool("projectHistoryIndex", false),
+        adaptive_memory_disclosure: a_str("memoryDisclosure", "off"),
+        adaptive_memory_inplace_supersession: a_str("memoryInplaceSupersession", "off"),
+        adaptive_recall_delivery: a_str("recallDelivery", "message"),
+        adaptive_archival_hint: a_bool("archivalHint", false),
+        adaptive_pre_delivery_review: a_str("preDeliveryReview", "off"),
+        adaptive_inference_frames: a_bool("inferenceFrames", false),
+        adaptive_peer_communication: a_str("peerCommunication", "off"),
         ..Default::default()
     }
 }
@@ -260,7 +367,125 @@ pub(super) fn role<'a>(st: &'a AppState, target: &str) -> Option<(&'a str, &'a s
     ))
 }
 
+fn parse_adaptive_int(text: &str, min: u64, max: u64, field: &str) -> Result<Value, String> {
+    let val = text
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid models.adaptive.{field}"))?;
+    if val < min || val > max {
+        return Err(format!(
+            "models.adaptive.{field} must be between {min} and {max}"
+        ));
+    }
+    Ok(json!(val))
+}
+
+fn parse_adaptive_float(text: &str, field: &str) -> Result<Value, String> {
+    let val = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("Invalid models.adaptive.{field}"))?;
+    if !val.is_finite() || val < 0.0 {
+        return Err(format!(
+            "models.adaptive.{field} must be a non-negative number"
+        ));
+    }
+    Ok(json!(val))
+}
+
+fn parse_adaptive_enum(text: &str, allowed: &[&str], field: &str) -> Result<Value, String> {
+    if !allowed.contains(&text) {
+        return Err(format!("Invalid models.adaptive.{field}"));
+    }
+    Ok(json!(text))
+}
+
+fn valid_resource_id(item: &str) -> bool {
+    let mut parts = item.splitn(2, '/');
+    let (Some(provider), Some(model)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    !provider.is_empty()
+        && !model.is_empty()
+        && !provider.chars().any(char::is_whitespace)
+        && !model.chars().any(char::is_whitespace)
+}
+
 pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, String> {
+    if let Some(field) = key.strip_prefix("models.adaptive.") {
+        if project && field != "allowedResources" {
+            return Err("Only allowedResources may be overridden per project".to_string());
+        }
+        let val = match field {
+            "allowedResources" => {
+                let items: Vec<&str> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                for item in &items {
+                    if !valid_resource_id(item) {
+                        return Err(format!("Invalid resource id in allowedResources: {item}"));
+                    }
+                }
+                if project && items.is_empty() {
+                    Value::Null
+                } else {
+                    json!(items)
+                }
+            }
+            "computeExposure" => parse_adaptive_enum(text, &["full", "compact"], field)?,
+            "resourceDescriptions" => parse_adaptive_enum(text, &["full", "minimal"], field)?,
+            "subagentWorkspace" => {
+                parse_adaptive_enum(text, &["readonly", "isolated", "shared"], field)?
+            }
+            "verificationEvidence" => parse_adaptive_enum(text, &["off", "summary"], field)?,
+            "memoryMode" => parse_adaptive_enum(
+                text,
+                &["off", "knowledge", "observations", "full", "auto_recall"],
+                field,
+            )?,
+            "journalMode" => parse_adaptive_enum(text, &["off", "refs", "indexed"], field)?,
+            "memoryDisclosure" => {
+                parse_adaptive_enum(text, &["off", "counts", "recall", "entity_counts"], field)?
+            }
+            "memoryInplaceSupersession" => {
+                parse_adaptive_enum(text, &["off", "mark_only", "replace_value"], field)?
+            }
+            "recallDelivery" => parse_adaptive_enum(text, &["system", "message"], field)?,
+            "preDeliveryReview" => parse_adaptive_enum(text, &["off", "tool_only", "gate"], field)?,
+            "peerCommunication" => parse_adaptive_enum(
+                text,
+                &[
+                    "off",
+                    "terminal_only",
+                    "bidirectional",
+                    "root_star",
+                    "all_directed",
+                ],
+                field,
+            )?,
+            "maxConcurrency" => parse_adaptive_int(text, 1, 16, field)?,
+            "maxRequests" => parse_adaptive_int(text, 1, 500, field)?,
+            "maxAgents" => parse_adaptive_int(text, 1, 100, field)?,
+            "defaultTimeoutMs" => parse_adaptive_int(text, 5_000, 600_000, field)?,
+            "maxTimeoutMs" => parse_adaptive_int(text, 5_000, 1_800_000, field)?,
+            "maxTokens" => parse_adaptive_int(text, 0, 9_007_199_254_740_991, field)?,
+            "deadlineMs" => parse_adaptive_int(text, 0, 86_400_000, field)?,
+            "recoveryLimit" => parse_adaptive_int(text, 0, 5, field)?,
+            "maxCostUsd" => parse_adaptive_float(text, field)?,
+            "workspaceGuard"
+            | "handoffSealChildren"
+            | "postUpgradeLock"
+            | "telemetryEnabled"
+            | "indexObservations"
+            | "projectHistoryIndex"
+            | "archivalHint"
+            | "inferenceFrames" => json!(text == "true"),
+            _ => return Err(format!("Unknown adaptive setting: {field}")),
+        };
+        return Ok(json!({"models": {"adaptive": {(field): val}}}));
+    }
     if key == "quotaApis" && !project {
         let value: Value = serde_json::from_str(text)
             .map_err(|_| "Custom quota APIs must be a valid JSON array".to_string())?;
@@ -587,5 +812,42 @@ mod tests {
             .map(|item| item.key.to_string())
             .collect();
         assert_eq!(keys, vec!["custom", "openai-codex", "openrouter"]);
+    }
+
+    #[test]
+    fn adaptive_patch_validates_global_and_project_scope() {
+        let p = patch(false, "models.adaptive.maxConcurrency", "6").unwrap();
+        assert_eq!(p, json!({"models": {"adaptive": {"maxConcurrency": 6}}}));
+        assert!(patch(false, "models.adaptive.maxConcurrency", "0").is_err());
+        assert!(patch(false, "models.adaptive.subagentWorkspace", "unsafe").is_err());
+        assert!(patch(true, "models.adaptive.maxConcurrency", "2").is_err());
+        let proj = patch(true, "models.adaptive.allowedResources", "openai/gpt-4.1\n").unwrap();
+        assert_eq!(
+            proj,
+            json!({"models": {"adaptive": {"allowedResources": ["openai/gpt-4.1"]}}})
+        );
+        let cleared = patch(true, "models.adaptive.allowedResources", "   ").unwrap();
+        assert_eq!(
+            cleared,
+            json!({"models": {"adaptive": {"allowedResources": null}}})
+        );
+    }
+
+    #[test]
+    fn adaptive_tab_and_tools_appear_only_in_adaptive_mode() {
+        let cfg = BridgeConfigData {
+            harness: json!({
+                "config": {
+                    "models": { "mode": "adaptive" },
+                    "permissions": { "enabled": true, "default": "ask", "rules": {} },
+                },
+                "local": {},
+            }),
+            ..Default::default()
+        };
+        let s = settings_with_providers(&cfg, false, &[]);
+        assert!(s.tabs.iter().any(|t| t.action == "adaptive"));
+        assert!(s.rules.iter().any(|r| r.label == "spawn_agent"));
+        assert!(s.rules.iter().any(|r| r.label == "history_search"));
     }
 }

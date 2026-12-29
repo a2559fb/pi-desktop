@@ -9,7 +9,7 @@
 | 支持不同成本和能力的模型 | 固定角色用 Orchestrator 虚拟模型以规划和执行为主，小任务由规划模型直接完成，复杂任务按需切换模式且 review 使用规划模型，可按进展多轮改进；自主选型由主模型选择；subagent 独立于模式提供 | 默认不发额外请求；不保存第二份模型目录或凭据；subagent 与辅助模型不能自行使用工具 |
 | 保持 Pi 的最小核心 | 扩展使用公开事件、工具、命令和用户配置；桌面只编排交互 | 不修改 Pi 核心，不要求安装第三方扩展，关闭模块不注册相应的工具 |
 
-`adaptive-pi` 的小样本实验中，减少强模型用量并不必然减少团队总用量，短超时下的多步委派也可能在交付前耗尽预算。因此自主模式只提供资源查询和单次咨询，不自动分派任务、派生可写子进程或声称节省费用。比较两种模式时需要固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。分支记忆采用检索与写入分离的方式，避免默认让模型归纳并持久化未经确认的结论。
+`adaptive-pi` 的实证实验表明，减少强模型用量并不必然降低团队总用量，隐藏默认超时会导致大量重试，而默认向模型返回原始用量字段也会显著膨胀上下文。因此 `adaptive` 模式在保持默认关闭且与 `roles` Orchestrator 互斥的前提下，提供自包含的[自适应运行时](../extensions/pi-desktop-bridge/src/harness/adaptive/index.ts)：显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`、剥离工具返回中的 `rawUsage`、对未知用量采取保守阻塞而非按零估算、按项目外部存储 SQLite FTS5 记忆与 JSONL 轨迹（不污染业务仓库），并将尚未获得稳定正向收益的实验机制默认关闭。比较不同模式时仍需固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。
 
 ## 入口与配置
 
@@ -67,7 +67,13 @@ Orchestrator 在同一智能体、同一分支内通过 `switch_mode({mode})` �
 
 自动重试沿用失败请求的模型、角色与强度；中断、错误或未完成的工具轮次后，只有明确的继续/恢复类短指令才恢复原角色并提交中断前已成功的模式切换，新的独立请求仍从 plan 开始。正常完成的用户轮次也从 plan 开始；分支切换丢弃运行时缓存，继续未完成轮次时读取当前分支保存的阶段。手动切到单模型会立即移除 `switch_mode`、调度提示与临时强度，即使发生在同一工具轮次中也按普通单模型运行；再切回 Orchestrator 时从全新 plan 开始，不继承旧阶段或临时强度，该重置状态写入会话分支，重载后仍保持全新规划。
 
-实验性 `adaptive` 模式模型选择器没有特殊选项，所有可用模型都拥有 `harness_resources`、`harness_consult` 与 `subagent`；一次运行的 consult 次数仍由 `maxCalls` 限制，失败也计次。`subagent` 在全部模式与状态独立提供，不消耗该计数，不设置默认 Token 或时间限制，角色配置只影响候选优先级；内置旁路与标题辅助请求并发最多两个，旁路超时 120 秒，标题超时 20 秒；subagent 不受该并发与时限约束。
+`adaptive` 模式不在模型选择器中添加虚拟模型；启用后跳过旧版 `subagent`、`harness_resources` 与 `harness_consult`，改为安装自包含的 `adaptive-pi` 运行时，并在右侧工作台注册「自适应运行时」标签页（支持健康重置、历史索引重建与运行中子智能体取消）及 `/adaptive` 命令：
+
+- **资源与预算**：实时同步 `modelRegistry`（过滤 `pi-virtual`）与订阅额度，维护降级/离线冷却、延迟分位数（p50/p90）与 `effort` 钳制审计；默认按非缓存 Token（`input + output + cacheWrite`）计量，未知用量不按零估算，硬限额下采取保守阻塞。`get_resources` 与 `spawn_agent` 显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`；工具返回值统一剥离 `rawUsage`。
+- **控制权与子智能体**：`handoff` 通过单主控状态机、CAS 版本号与不可变检查点转移控制权，支持事务性回滚及去重的自动回退。`spawn_agent` 支持 `readonly`、`isolated`（外部 Git 隔离工作树，需项目受信任且路径安全）与 `shared` 模式，上限由全局 `subagentWorkspace` 决定；禁用 `bash`/`powershell` 与 `allowNetwork=true`，运行至超时 60% 时注入软收尾提示。
+- **验证与外部记忆**：持久化状态统一锚定在 `<PI_CODING_AGENT_DIR>/pi-adaptive/projects/<storageKey>` 下，检测业务仓库内路径与符号链接并安全回退至 `:memory:` SQLite；记录脱敏后的 `ActionReceipt`、验证台账与宿主侧证据状态，默认启用 SQLite FTS5 记忆（含中文二元词分词、写入权限分级、硬删除传播及敏感信息脱敏）。
+- **项目覆盖与默认关闭开关**：项目级 `pi-harness.json` 仅允许收窄 `models.adaptive.allowedResources`（与全局列表取交集），不能放宽预算、工作区权限或安全策略；`workspaceGuard`、`handoffSealChildren`、`postUpgradeLock`、`verificationEvidence`、`journalMode`、`projectHistoryIndex`（O+G+J 均衡 BM25 索引）、`memoryDisclosure`、`memoryInplaceSupersession`、`archivalHint`、`preDeliveryReview`、`inferenceFrames` 与 `peerCommunication` 默认关闭。
+- 旁路问答与首条回复自动命名仍可独立开启，使用各自辅助调用路径并计入用量；`off` 与 `roles` 模式保持原有无工具 `subagent` 与 Orchestrator 编排器行为。
 
 任务清单区域位于对话底部输入框上方，使用复选框和任务文本展示，标题为 `Todo (N)`，仅支持用户折叠/展开；清除与重建由模型调用 `todo` 工具完成。
 
@@ -84,4 +90,4 @@ Orchestrator 在同一智能体、同一分支内通过 `switch_mode({mode})` �
 
 ## 验证
 
-[模块测试](../extensions/pi-desktop-bridge/test/harness.test.mjs)覆盖配置、权限、作用域、冲突、记忆、模型路由、subagent、文件/Git 操作与统计；[RPC 契约测试](../extensions/pi-desktop-bridge/test/bridge.test.mjs)使用临时用户目录、真实 Pi 进程和回环地址上的模拟模型服务，验证重载、工具写入、分叉、恢复、标题、旁路与用量。该测试不验证外部服务商的计价或模型质量。界面另需验证窄窗口、深浅色、长确认正文滚动、会话切换和弹窗乱序回复。
+[模块测试](../extensions/pi-desktop-bridge/test/harness.test.mjs)覆盖配置、权限、作用域、冲突、记忆、模型路由、subagent、文件/Git 操作与统计；[自适应运行时测试](../extensions/pi-desktop-bridge/test/adaptive.test.mjs)覆盖配置收窄、外部路径防污染、资源健康与额度、非缓存预算与任务信封、工具契约与 `rawUsage` 剥离、事务性交接、工作区守卫与验证台账、SQLite FTS5/中文二元词记忆、项目历史索引（O+G+J）以及工作台/遥测快照；[RPC 契约测试](../extensions/pi-desktop-bridge/test/bridge.test.mjs)使用临时用户目录、真实 Pi 进程和回环地址上的模拟模型服务，验证重载、工具写入、分叉、恢复、标题、旁路与用量。上述测试不验证外部服务商的计价或模型质量。界面另需验证窄窗口、深浅色、长确认正文滚动、会话切换和弹窗乱序回复。

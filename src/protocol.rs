@@ -531,6 +531,132 @@ pub struct OrchestrationDispatch {
     pub plan: Option<OrchestrationPlan>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdaptiveAgentSummary {
+    #[serde(default, rename = "agentId")]
+    pub agent_id: String,
+    #[serde(default, rename = "resourceId")]
+    pub resource_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default, rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(default, rename = "endedAt")]
+    pub ended_at: Option<u64>,
+    #[serde(default, rename = "requestClaims")]
+    pub request_claims: u64,
+    #[serde(default, rename = "unknownUsageRequests")]
+    pub unknown_usage_requests: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdaptiveBudgetSummary {
+    #[serde(default)]
+    pub active: u64,
+    #[serde(default, rename = "maxConcurrency")]
+    pub max_concurrency: u64,
+    #[serde(default, rename = "requestsUsed")]
+    pub requests_used: u64,
+    #[serde(default, rename = "maxRequests")]
+    pub max_requests: u64,
+    #[serde(default, rename = "agentsSpawned")]
+    pub agents_spawned: u64,
+    #[serde(default, rename = "maxAgents")]
+    pub max_agents: u64,
+    #[serde(default, rename = "nonCachedTokensSettled")]
+    pub non_cached_tokens_settled: u64,
+    #[serde(default, rename = "maxTokens")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, rename = "costSettled")]
+    pub cost_settled: f64,
+    #[serde(default, rename = "maxCostUsd")]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default, rename = "defaultTimeoutMs")]
+    pub default_timeout_ms: u64,
+    #[serde(default, rename = "unknownTokenSettlements")]
+    pub unknown_token_settlements: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdaptiveEnvelopeSummary {
+    #[serde(default, rename = "remainingMs")]
+    pub remaining_ms: Option<u64>,
+    #[serde(default, rename = "deadlineAt")]
+    pub deadline_at: Option<u64>,
+    #[serde(default)]
+    pub requests: u64,
+    #[serde(default, rename = "maxRequests")]
+    pub max_requests: Option<u64>,
+    #[serde(default, rename = "nonCachedTokens")]
+    pub non_cached_tokens: u64,
+    #[serde(default, rename = "maxNonCachedTokens")]
+    pub max_non_cached_tokens: Option<u64>,
+    #[serde(default, rename = "costUsd")]
+    pub cost_usd: f64,
+    #[serde(default, rename = "maxCostUsd")]
+    pub max_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdaptiveVerificationSummary {
+    #[serde(default, rename = "totalChecks")]
+    pub total_checks: u64,
+    #[serde(default, rename = "latestOutcome")]
+    pub latest_outcome: Option<String>,
+    #[serde(default, rename = "latestValidity")]
+    pub latest_validity: Option<String>,
+    #[serde(default, rename = "latestCriterion")]
+    pub latest_criterion: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdaptiveMemorySummary {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default, rename = "recordCount")]
+    pub record_count: u64,
+    #[serde(default, rename = "observationCount")]
+    pub observation_count: u64,
+    #[serde(default, rename = "evaluationCount")]
+    pub evaluation_count: u64,
+    #[serde(default, rename = "journalCount")]
+    pub journal_count: u64,
+    #[serde(default, rename = "safePaths")]
+    pub safe_paths: bool,
+    #[serde(default, rename = "historyIndexSegments")]
+    pub history_index_segments: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdaptiveTelemetry {
+    #[serde(default, rename = "activeController")]
+    pub active_controller: Option<String>,
+    #[serde(default, rename = "controlVersion")]
+    pub control_version: u64,
+    #[serde(default, rename = "pendingReturnPolicy")]
+    pub pending_return_policy: Option<String>,
+    #[serde(default, rename = "pendingReturnTo")]
+    pub pending_return_to: Option<String>,
+    #[serde(default, rename = "resourcesAvailable")]
+    pub resources_available: u64,
+    #[serde(default, rename = "resourcesDegraded")]
+    pub resources_degraded: u64,
+    #[serde(default, rename = "resourcesOffline")]
+    pub resources_offline: u64,
+    #[serde(default)]
+    pub budget: AdaptiveBudgetSummary,
+    #[serde(default)]
+    pub envelope: Option<AdaptiveEnvelopeSummary>,
+    #[serde(default, rename = "runningAgents")]
+    pub running_agents: Vec<AdaptiveAgentSummary>,
+    #[serde(default)]
+    pub verification: AdaptiveVerificationSummary,
+    #[serde(default)]
+    pub memory: AdaptiveMemorySummary,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BridgeTelemetry {
     #[serde(default)]
@@ -547,6 +673,8 @@ pub struct BridgeTelemetry {
     pub route: Option<String>,
     #[serde(default)]
     pub orchestration: Option<OrchestrationDispatch>,
+    #[serde(default)]
+    pub adaptive: Option<AdaptiveTelemetry>,
     #[serde(default)]
     pub quotas: Vec<QuotaWindow>,
     #[serde(default, rename = "activeTools")]

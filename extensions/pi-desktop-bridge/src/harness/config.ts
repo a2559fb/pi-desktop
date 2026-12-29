@@ -6,6 +6,12 @@ import type { ModelOptions } from "./models.ts";
 import type { PermissionOptions } from "./permissions.ts";
 import type { CustomOptions } from "./customize.ts";
 import { validateQuotaApis, type QuotaApiConfig } from "./quota.ts";
+import {
+  adaptiveDefaults,
+  intersectAllowedResources,
+  narrowAdaptiveProjectOverrides,
+  parseAdaptiveOptions,
+} from "./adaptive/types.ts";
 
 export interface HarnessOptions {
   tools: { ask: boolean; todo: boolean };
@@ -28,7 +34,7 @@ export const defaults: HarnessOptions = {
   quotaProviders: {},
   quotaApis: [],
   memory: { enabled: false, autoRecall: false },
-  models: { mode: "off", efforts: {}, roles: { plan: "", executor: "", review: "", explorer: "", side: "", title: "" }, side: false, title: false, maxCalls: 4 },
+  models: { mode: "off", efforts: {}, roles: { plan: "", executor: "", review: "", explorer: "", side: "", title: "" }, side: false, title: false, maxCalls: 4, adaptive: structuredClone(adaptiveDefaults) },
   permissions: { enabled: false, default: "ask", rules: { read: "allow", ls: "allow", ask: "allow", todo: "allow" } },
   customize: { enabled: false, prompt: "", skillPaths: [], promptPaths: [], disabledSkills: [], compaction: "native" },
 };
@@ -69,6 +75,7 @@ export function parseHarness(raw: unknown): HarnessOptions {
   const { models, customize, permissions } = config;
   if (!["off", "roles", "adaptive"].includes(models.mode)) invalid("models.mode");
   if (!Number.isInteger(models.maxCalls) || models.maxCalls < 1 || models.maxCalls > 50) invalid("models.maxCalls");
+  models.adaptive = parseAdaptiveOptions(models.adaptive);
   if (Object.values(models.roles).some(v => typeof v !== "string" || (v && !/^[^/\s]+\/\S+$/.test(v)))) invalid("models.roles");
   if (typeof (models.efforts as Record<string, unknown>).code === "string" && !(models.efforts as Record<string, unknown>).executor) {
     (models.efforts as Record<string, string>).executor = (models.efforts as Record<string, string>).code;
@@ -100,6 +107,10 @@ function overrides(value: unknown): Dict {
       const source = value.models[key];
       if (object(source)) models[key] = Object.fromEntries(Object.entries(source).filter(([role]) => Object.hasOwn(defaults.models.roles, role) || (key === "roles" && role === "code")));
     }
+    if (Object.hasOwn(value.models, "adaptive")) {
+      const narrowed = narrowAdaptiveProjectOverrides(value.models.adaptive);
+      if (Object.keys(narrowed).length > 0) models.adaptive = narrowed;
+    }
     result.models = models;
   }
   const roles = (result.models as {roles?: Record<string, string>} | undefined)?.roles;
@@ -119,6 +130,13 @@ export function harnessLayers(cwd?: string, raw = rawConfig()) {
   const local = rawLocal;
   const config = parseHarness(global);
   const effective = parseHarness(mergePreservingUnknown(global, local));
+  const localAdaptive = (local.models as { adaptive?: { allowedResources?: unknown } } | undefined)?.adaptive;
+  if (Array.isArray(localAdaptive?.allowedResources) && config.models.adaptive && effective.models.adaptive) {
+    effective.models.adaptive.allowedResources = intersectAllowedResources(
+      config.models.adaptive.allowedResources,
+      effective.models.adaptive.allowedResources,
+    );
+  }
   return { config, local, effective };
 }
 
@@ -126,7 +144,7 @@ export function readHarness(): HarnessOptions { return harnessLayers(process.cwd
 
 function mergeSettings(prior: Dict, patch: Dict) {
   // Even on first save, null means remove an override, not a literal value.
-  const base = mergePreservingUnknown({ models: { roles: {}, efforts: {} }, customize: {}, permissions: {rules:{}} }, prior);
+  const base = mergePreservingUnknown({ models: { roles: {}, efforts: {}, adaptive: {} }, customize: {}, permissions: {rules:{}} }, prior);
   return mergePreservingUnknown(base, patch);
 }
 

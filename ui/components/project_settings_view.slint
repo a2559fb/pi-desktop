@@ -229,7 +229,7 @@ export component ProjectSettingsView inherits Rectangle {
                 }
             }
 
-            if root.harness.custom || root.harness.roles.length > 0 : HarnessCards {
+            if root.harness.custom || root.harness.roles.length > 0 || root.harness.mode == "adaptive" : HarnessCards {
                 project: true; data: root.harness;
                 save(k, v) => { root.harness-save(k, v); }
                 pick(role, x, top, bottom) => { root.harness-pick(role, x, top, bottom); }
