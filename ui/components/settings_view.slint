@@ -32,6 +32,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> default-project-trust: "ask";
     in-out property <string> max-idle-workers: "6";
     in-out property <string> pi-path: "";
+    in-out property <string> model-name-style: "name";
 
     // Tools & Context
     in property <[SettingToggleItem]> tool-toggles;
@@ -198,6 +199,17 @@ export component SettingsView inherits Rectangle {
                                 VerticalLayout { alignment: center; ActionButton { label: @tr("System"); active: root.theme-mode == "system"; clicked => { root.theme-mode = "system"; root.theme-selected("system"); } } }
                                 VerticalLayout { alignment: center; ActionButton { label: @tr("Light"); active: root.theme-mode == "light"; clicked => { root.theme-mode = "light"; root.theme-selected("light"); } } }
                                 VerticalLayout { alignment: center; ActionButton { label: @tr("Dark"); active: root.theme-mode == "dark"; clicked => { root.theme-mode = "dark"; root.theme-selected("dark"); } } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: 38px;
+                            alignment: space-between;
+                            Text { text: @tr("Model name display"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout { alignment: center; ActionButton { label: @tr("Display name"); active: root.model-name-style == "name"; clicked => { root.model-name-style = "name"; root.save-general(); } } }
+                                VerticalLayout { alignment: center; ActionButton { label: @tr("Model ID"); active: root.model-name-style == "id"; clicked => { root.model-name-style = "id"; root.save-general(); } } }
                             }
                         }
 

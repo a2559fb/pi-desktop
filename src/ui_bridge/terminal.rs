@@ -197,9 +197,11 @@ fn shell_command() -> CommandBuilder {
                 "bash" => {
                     cmd.arg("--noprofile");
                     cmd.arg("--norc");
+                    cmd.arg("-i");
                 }
                 "zsh" => {
                     cmd.arg("-f");
+                    cmd.arg("-i");
                 }
                 _ => {}
             }
@@ -207,6 +209,32 @@ fn shell_command() -> CommandBuilder {
         }
     }
     CommandBuilder::new_default_prog()
+}
+
+fn shell_prompt(shell: &str) -> &'static str {
+    // zsh treats a bare `%` as a prompt escape. `%%` is a literal percent;
+    // bash, sh and other POSIX shells must receive the unescaped form.
+    if std::path::Path::new(shell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("zsh")
+    {
+        "%% "
+    } else {
+        "% "
+    }
+}
+
+fn configure_prompt(cmd: &mut CommandBuilder) {
+    #[cfg(unix)]
+    let prompt = std::env::var("SHELL")
+        .ok()
+        .map(|shell| shell_prompt(&shell))
+        .unwrap_or("% ");
+    #[cfg(not(unix))]
+    let prompt = "% ";
+    cmd.env("PS1", prompt);
+    cmd.env("PROMPT", prompt);
 }
 
 fn run(
@@ -226,8 +254,7 @@ fn run(
     let mut cmd = shell_command();
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
-    cmd.env("PS1", "% ");
-    cmd.env("PROMPT", "% ");
+    configure_prompt(&mut cmd);
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
     let mut child = pair.slave.spawn_command(cmd)?;
@@ -497,8 +524,7 @@ mod tests {
         let mut cmd = shell_command();
         cmd.cwd(&dir);
         cmd.env("TERM", "xterm-256color");
-        cmd.env("PS1", "% ");
-        cmd.env("PROMPT", "% ");
+        configure_prompt(&mut cmd);
         let mut shell = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
         let mut input = pair.master.take_writer().unwrap();
@@ -512,6 +538,20 @@ mod tests {
                 }
             }
         });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut prompt = Vec::new();
+        while Instant::now() < deadline && !String::from_utf8_lossy(&prompt).contains("% ") {
+            if let Ok(part) = rx.recv_timeout(Duration::from_millis(100)) {
+                prompt.extend(part);
+            }
+        }
+        let mut screen = Parser::new(24, 80, 0);
+        screen.process(&prompt);
+        assert!(
+            screen.screen().contents().contains("% "),
+            "interactive shell should display a prompt, got {:?}",
+            screen.screen().contents()
+        );
         input.write_all(b"printf 'shell-ok\n'\n").unwrap();
         input.flush().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -530,6 +570,58 @@ mod tests {
         drop(pair.master);
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[cfg(unix)]
+    #[test]
+    fn compact_shell_prompt_reaches_terminal_frame() {
+        let dir = std::env::temp_dir().join(format!("pi-shell-frame-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = channel::sync_channel(256);
+        let alive = Arc::new(AtomicBool::new(true));
+        let cache = Arc::new(StdMutex::new(Vec::new()));
+        let thread_alive = alive.clone();
+        let thread_cache = cache.clone();
+        let input = tx.clone();
+        let cwd = dir.to_string_lossy().into_owned();
+        let handle = thread::spawn(move || {
+            run(
+                &Weak::default(),
+                "test",
+                "1",
+                &cwd,
+                size(80, 24),
+                tx,
+                rx,
+                &thread_alive,
+                thread_cache,
+            )
+        });
+        let wait_for_frame = |suffix: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let mut rows = vec![String::new(); 24];
+                for run in cache.lock().unwrap().iter() {
+                    rows[run.row as usize].push_str(&run.text);
+                }
+                let contents = rows.join("\n").trim_end_matches('\n').to_owned();
+                if contents.ends_with(suffix) || Instant::now() >= deadline {
+                    return contents;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        };
+        let initial = wait_for_frame("% ");
+        // The output marker must not also occur in the echoed command.
+        let command = "printf 'frame-%s\\n' ok\n";
+        let sent = input.send(Event::Input("key".into(), command.into(), 0, 0));
+        let after = wait_for_frame("frame-ok\n% ");
+        let _ = input.send(Event::End);
+        handle.join().unwrap().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        sent.unwrap();
+        assert!(initial.ends_with("% "), "initial frame: {initial:?}");
+        assert!(after.ends_with("frame-ok\n% "), "after command: {after:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn interactive_pty_preserves_shell_and_handles_resize_and_interrupt() {

@@ -388,36 +388,43 @@ export component Workbench inherits Rectangle {
                     chat-ready(seq) => {}
                 }
                 if root.busy : HorizontalLayout { padding-left: 8px; padding-bottom: 4px; Text { text: @tr("Answering from the visible conversation…"); color: Theme.text-muted; font-size: Theme.text-sm; } }
-                Composer {
-                    minimal: true;
-                    background-color: Theme.bg-surface-elevated;
-                    placeholder: @tr("Ask about the visible conversation…");
-                    text: root.question;
-                    has-session: true;
-                    show-context: false;
-                    is-streaming: root.busy;
-                    model-label: "";
-                    thinking-display: ""; model-supports-reasoning: false;
-                    model-popover-open: false; context-popover-open: false;
-                    can-switch-project: false; project-popover-open: false;
-                    context-percent: 0.0; context-tone: "muted";
-                    status-popover-open: false;
-                    text-changed(t) => { root.question = t; }
-                    send-prompt(p) => { root.send(); }
-                    abort-run => {}
-                    clear-queue => {}
-                    toggle-model-popover => {}
-                    toggle-context-popover => {}
-                    toggle-status-popover => {}
-                    toggle-project-popover => {}
-                    attach-image => {}
-                    remove-attachment(id) => {}
-                    dismiss-command-output => {}
-                    copy-command-output(t) => {}
-                    continue-list(text, pos) => { return { text: text, cursor: -1 }; }
-                    editor-resized(growth) => {}
-                    open-tools-settings => {}
-                }
+            }
+        }
+        // A compact rounded composer with equal outer margins on every side.
+        if root.tab == "side" : Rectangle {
+            vertical-stretch: 0;
+            height: side-composer.height + 12px;
+            background: Theme.bg-surface-elevated;
+            side-composer := Composer {
+                x: 12px; y: 0px; width: parent.width - 24px;
+                minimal: true;
+                background-color: Theme.bg-surface-elevated;
+                placeholder: @tr("Ask about the visible conversation…");
+                text: root.question;
+                has-session: true;
+                show-context: false;
+                is-streaming: root.busy;
+                model-label: "";
+                thinking-display: ""; model-supports-reasoning: false;
+                model-popover-open: false; context-popover-open: false;
+                can-switch-project: false; project-popover-open: false;
+                context-percent: 0.0; context-tone: "muted";
+                status-popover-open: false;
+                text-changed(t) => { root.question = t; }
+                send-prompt(p) => { root.send(); }
+                abort-run => {}
+                clear-queue => {}
+                toggle-model-popover => {}
+                toggle-context-popover => {}
+                toggle-status-popover => {}
+                toggle-project-popover => {}
+                attach-image => {}
+                remove-attachment(id) => {}
+                dismiss-command-output => {}
+                copy-command-output(t) => {}
+                continue-list(text, pos) => { return { text: text, cursor: -1 }; }
+                editor-resized(growth) => {}
+                open-tools-settings => {}
             }
         }
         }

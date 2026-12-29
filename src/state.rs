@@ -90,6 +90,88 @@ pub struct StreamingBlock {
 pub const INITIAL_VISIBLE_TURNS: usize = 8;
 pub const LOAD_OLDER_BATCH_TURNS: usize = 8;
 
+fn entry_timestamp_ms(entry: &Value) -> Option<i64> {
+    entry
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis())
+}
+
+/// Rebuild the active branch in append order from the complete session tree.
+/// Unlike `get_messages`, this retains messages before compaction and emits
+/// compaction markers as standalone UI records.
+pub fn messages_from_entries(data: &Value) -> Option<Vec<Value>> {
+    let entries = data.get("entries")?.as_array()?;
+    let by_id: HashMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|entry| Some((entry.get("id")?.as_str()?, entry)))
+        .collect();
+    let mut branch = Vec::new();
+    let mut current = data
+        .get("leafId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    while let Some(entry) = by_id.get(current) {
+        branch.push(*entry);
+        current = entry
+            .get("parentId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+    }
+    branch.reverse();
+    let mut messages = Vec::new();
+    for entry in branch {
+        let timestamp = entry_timestamp_ms(entry);
+        match entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
+            "message" => {
+                if let Some(message) = entry.get("message") {
+                    messages.push(message.clone());
+                }
+            }
+            "compaction" => {
+                let mut message = serde_json::json!({
+                    "role": "compactionSummary",
+                    "summary": entry.get("summary").cloned().unwrap_or(Value::String(String::new())),
+                    "tokensBefore": entry.get("tokensBefore").cloned().unwrap_or(Value::from(0)),
+                });
+                if let Some(ts) = timestamp {
+                    message["timestamp"] = Value::from(ts);
+                }
+                messages.push(message);
+            }
+            "branch_summary" => {
+                let mut message = serde_json::json!({
+                    "role": "branchSummary",
+                    "summary": entry.get("summary").cloned().unwrap_or(Value::String(String::new())),
+                });
+                if let Some(ts) = timestamp {
+                    message["timestamp"] = Value::from(ts);
+                }
+                messages.push(message);
+            }
+            "custom_message" if entry.get("display").and_then(Value::as_bool) == Some(true) => {
+                let mut message = serde_json::json!({
+                    "role": "custom",
+                    "customType": entry.get("customType").cloned().unwrap_or(Value::String("custom".into())),
+                    "display": true,
+                    "content": entry.get("content").cloned().unwrap_or(Value::String(String::new())),
+                });
+                if let Some(ts) = timestamp {
+                    message["timestamp"] = Value::from(ts);
+                }
+                messages.push(message);
+            }
+            _ => {}
+        }
+    }
+    Some(messages)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionViewState {
     pub session_key: String,
@@ -330,7 +412,7 @@ impl SessionViewState {
                     });
                 }
                 "compactionSummary" => {
-                    let _summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let summary = msg.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                     let before = msg
                         .get("tokensBefore")
                         .and_then(|v| v.as_u64())
@@ -338,7 +420,7 @@ impl SessionViewState {
                     self.messages.push(ChatMessageState {
                         id: format!("msg-{idx}"),
                         role: "compaction".to_string(),
-                        text: String::new(),
+                        text: summary.to_string(),
                         thinking: String::new(),
                         thinking_summary: String::new(),
                         thinking_redacted: false,
@@ -359,7 +441,7 @@ impl SessionViewState {
                         is_error: false,
                         error_message: String::new(),
                         meta_line: if before > 0 {
-                            format!("{before} tokens summarized")
+                            format!("{} tok", crate::status_bar::format_compact_tokens(before))
                         } else {
                             String::new()
                         },
@@ -947,7 +1029,7 @@ impl SessionViewState {
             "compaction_end" => {
                 self.is_compacting = false;
                 if let Some(res) = event.get("result") {
-                    let _summary = res.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                    let summary = res.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                     let before = res
                         .get("tokensBefore")
                         .and_then(|v| v.as_u64())
@@ -955,7 +1037,7 @@ impl SessionViewState {
                     self.messages.push(ChatMessageState {
                         id: format!("compact-{}", self.messages.len()),
                         role: "compaction".to_string(),
-                        text: String::new(),
+                        text: summary.to_string(),
                         thinking: String::new(),
                         thinking_summary: String::new(),
                         thinking_redacted: false,
@@ -975,7 +1057,11 @@ impl SessionViewState {
                         is_streaming: false,
                         is_error: false,
                         error_message: String::new(),
-                        meta_line: format!("{before} tokens summarized"),
+                        meta_line: if before > 0 {
+                            format!("{} tok", crate::status_bar::format_compact_tokens(before))
+                        } else {
+                            String::new()
+                        },
                         image_count: 0,
                         entry_id: None,
                         orchestrated: false,
@@ -1560,7 +1646,8 @@ pub struct AppState {
     pub editing_provider_had_literal_key: bool,
     pub adding_custom_provider: bool,
     pub provider_models_filter: String,
-    pub theme_mode: String, // "system" | "dark" | "light"
+    pub theme_mode: String,       // "system" | "dark" | "light"
+    pub model_name_style: String, // "name" | "id"
     pub sessions_list: Vec<BridgeSessionSummary>,
     pub branches: HashMap<String, String>,
     pub active_session_key: Option<String>,
@@ -1607,6 +1694,7 @@ impl Default for AppState {
             adding_custom_provider: false,
             provider_models_filter: String::new(),
             theme_mode: "system".to_string(),
+            model_name_style: "name".to_string(),
             sessions_list: Vec::new(),
             branches: HashMap::new(),
             projects: Default::default(),
@@ -1742,6 +1830,70 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    /// Resolve a model label consistently across pickers, composer, turn metadata
+    /// and settings. The persisted preference switches between display name and ID.
+    pub fn model_label(
+        &self,
+        provider: Option<&str>,
+        id: &str,
+        display_name: Option<&str>,
+    ) -> String {
+        if id.is_empty() {
+            return String::new();
+        }
+        if self.model_name_style == "id" {
+            return id.to_string();
+        }
+        if let Some(name) = display_name.filter(|name| !name.trim().is_empty()) {
+            return name.to_string();
+        }
+        for p in &self.models_catalog.providers {
+            if provider.is_some_and(|wanted| wanted != p.id) {
+                continue;
+            }
+            if let Some(m) = p.models.iter().find(|m| m.id == id) {
+                if !m.name.trim().is_empty() {
+                    return m.name.clone();
+                }
+                return m.id.clone();
+            }
+        }
+        for sv in self.sessions.values() {
+            if let Some(m) = sv
+                .available_models
+                .iter()
+                .find(|m| m.id == id && provider.is_none_or(|wanted| wanted == m.provider))
+            {
+                return m.display_name().to_string();
+            }
+        }
+        id.to_string()
+    }
+
+    /// Resolve telemetry/model message references (`provider/id` or bare ID).
+    pub fn model_label_for_ref(&self, raw: &str) -> String {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return String::new();
+        }
+        if let Some((provider, id)) = raw.split_once('/') {
+            if self
+                .models_catalog
+                .providers
+                .iter()
+                .any(|p| p.id == provider)
+                || self.sessions.values().any(|sv| {
+                    sv.available_models
+                        .iter()
+                        .any(|m| m.provider == provider && m.id == id)
+                })
+            {
+                return self.model_label(Some(provider), id, None);
+            }
+        }
+        self.model_label(None, raw, None)
+    }
+
     pub fn sync_desktop_config(&mut self) {
         if let Some(sb_val) = self.config.desktop.get("statusBar") {
             self.status_bar_config = StatusBarConfig::from_json_value(sb_val);
@@ -1751,6 +1903,17 @@ impl AppState {
         if let Some(theme) = self.config.desktop.get("theme").and_then(|v| v.as_str()) {
             self.theme_mode = theme.to_string();
         }
+        self.model_name_style = if self
+            .config
+            .desktop
+            .get("modelNameStyle")
+            .and_then(|v| v.as_str())
+            == Some("id")
+        {
+            "id".to_string()
+        } else {
+            "name".to_string()
+        };
         if !self.projects_dirty
             && let Some(sort) = self
                 .config

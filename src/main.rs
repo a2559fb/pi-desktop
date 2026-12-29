@@ -440,7 +440,7 @@ fn populate_preview_data(ui: &MainWindow) {
             ..Default::default()
         },
     ];
-    let standalone_conversations = vec![
+    let mut standalone_conversations = vec![
         SessionListItem {
             key: "c1".into(),
             path: "/tmp/c1.jsonl".into(),
@@ -464,6 +464,19 @@ fn populate_preview_data(ui: &MainWindow) {
             is_ephemeral: false,
         },
     ];
+    for n in 3..=7 {
+        standalone_conversations.push(SessionListItem {
+            key: format!("c{n}").into(),
+            path: format!("/tmp/c{n}.jsonl").into(),
+            cwd: "/tmp/pi-desktop-conversations".into(),
+            title: format!("Standalone conversation {n}").into(),
+            time_label: format!("{n}d").into(),
+            is_active: false,
+            is_streaming: false,
+            has_dialog: false,
+            is_ephemeral: false,
+        });
+    }
     ui.set_standalone_conversations(ModelRc::from(Rc::new(VecModel::from(
         standalone_conversations,
     ))));
@@ -954,7 +967,7 @@ fn populate_preview_data(ui: &MainWindow) {
             provider_expanded: true,
             provider_model_count: 0,
             id: "orchestrator".into(),
-            name: "Orchestrator · Planning".into(),
+            name: "Orchestrator".into(),
             effort_label: "".into(),
             context_label: "fixture/plan · high".into(),
             supports_reasoning: true,
@@ -1937,6 +1950,19 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
             &out_dir.join(format!("workbench_{tab}.ppm")),
         )
         .expect("workbench preview");
+        if tab == "side" {
+            ui.set_theme_mode("dark".into());
+            ui.set_workbench_busy(true);
+            render_frame_ppm(
+                &window,
+                width as usize,
+                height as usize,
+                &out_dir.join("workbench_side_busy_dark.ppm"),
+            )
+            .expect("busy side question preview");
+            ui.set_workbench_busy(false);
+            ui.set_theme_mode("light".into());
+        }
     }
     ui.set_workbench_tab("git".into());
     ui.set_workbench_output("c14f076 · feat: 优化侧栏 Git 提交与时间线".into());
@@ -2087,40 +2113,55 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         let process_items = vec![
             TreeProcessItem {
                 kind: "thinking".into(),
+                entry_id: "".into(),
                 title: "思考".into(),
-                summary: "".into(),
+                summary: "先核对主对话中的折叠方式，再调整会话树".into(),
                 detail: "先核对主对话中的折叠方式，再调整会话树：消息正文保持可见，思考与工具调用合并为一行过程摘要。".into(),
+                detail_long: true,
                 is_error: false,
+                checkpoint: false,
             },
             TreeProcessItem {
                 kind: "tool".into(),
+                entry_id: "result-read".into(),
                 title: "read".into(),
                 summary: "ui/components/modals.slint".into(),
                 detail: "参数\n{\n  \"path\": \"ui/components/modals.slint\"\n}\n\n输出\n已读取会话树组件。".into(),
+                detail_long: true,
                 is_error: false,
+                checkpoint: false,
             },
             TreeProcessItem {
                 kind: "tool".into(),
+                entry_id: "result-bash".into(),
                 title: "bash".into(),
                 summary: "cargo test --offline".into(),
                 detail: "参数\n{\n  \"command\": \"cargo test --offline\"\n}\n\n输出\ntest result: ok. 124 passed; 0 failed".into(),
+                detail_long: true,
                 is_error: false,
+                checkpoint: false,
             },
         ];
         let process_only_items = vec![
             TreeProcessItem {
                 kind: "thinking".into(),
+                entry_id: "".into(),
                 title: "思考".into(),
-                summary: "".into(),
+                summary: "确认仅有思考或工具调用、没有正文的模型节点仍然保留".into(),
                 detail: "确认仅有思考或工具调用、没有正文的模型节点仍然保留。".into(),
+                detail_long: false,
                 is_error: false,
+                checkpoint: false,
             },
             TreeProcessItem {
                 kind: "tool".into(),
+                entry_id: "result-status".into(),
                 title: "bash".into(),
                 summary: "git status -sb".into(),
                 detail: "参数\n{\n  \"command\": \"git status -sb\"\n}\n\n输出\n## dev/v0.2.0...origin/dev/v0.2.0".into(),
+                detail_long: true,
                 is_error: false,
+                checkpoint: false,
             },
         ];
         let mut rows = vec![
@@ -2132,28 +2173,39 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                 ..Default::default()
             },
             TreeNodeItem {
-                role: "assistant".into(),
-                label: "已调整会话树的折叠逻辑：模型输出保持可见，思考与工具调用合并为一行过程摘要，默认收起。".into(),
-                kind: "message".into(),
-                depth: 1,
+                role: "过程".into(),
+                kind: "group".into(),
                 expanded,
-                process_summary: "过程 · 思考 · read · bash".into(),
-                process_items: ModelRc::from(Rc::new(VecModel::from(process_items))),
-                ..Default::default()
-            },
-            TreeNodeItem {
-                role: "文件".into(),
-                label: "检查点 · 2".into(),
-                kind: "checkpoint".into(),
-                depth: 2,
-                checkpoint: true,
-                ..Default::default()
-            },
-            TreeNodeItem {
-                role: "记忆".into(),
-                label: "分支记忆".into(),
-                kind: "memory".into(),
-                depth: 3,
+                process_summary: "过程 · 6 项".into(),
+                process_items: ModelRc::from(Rc::new(VecModel::from(vec![
+                    TreeProcessItem {
+                        kind: "thinking".into(),
+                        entry_id: "assistant-process".into(),
+                        title: "assistant".into(),
+                        summary: "过程 · 思考 · read · bash".into(),
+                        ..Default::default()
+                    },
+                    process_items[0].clone(),
+                    process_items[1].clone(),
+                    process_items[2].clone(),
+                    TreeProcessItem {
+                        kind: "entry".into(),
+                        entry_id: "checkpoint".into(),
+                        title: "文件".into(),
+                        summary: "检查点 · 2".into(),
+                        detail: "检查点 · 2".into(),
+                        checkpoint: true,
+                        ..Default::default()
+                    },
+                    TreeProcessItem {
+                        kind: "entry".into(),
+                        entry_id: "memory".into(),
+                        title: "记忆".into(),
+                        summary: "分支记忆".into(),
+                        detail: "分支记忆".into(),
+                        ..Default::default()
+                    },
+                ]))),
                 ..Default::default()
             },
             TreeNodeItem {
@@ -2164,12 +2216,10 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                 ..Default::default()
             },
             TreeNodeItem {
-                role: "assistant".into(),
-                label: "".into(),
-                kind: "process".into(),
-                depth: 5,
+                role: "过程".into(),
+                kind: "group".into(),
                 is_leaf: true,
-                process_summary: "过程 · 思考 · bash".into(),
+                process_summary: "过程 · 2 项".into(),
                 process_items: ModelRc::from(Rc::new(VecModel::from(process_only_items))),
                 ..Default::default()
             },
@@ -2177,7 +2227,6 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         if expanded {
             // Keep the expanded-detail preview fully visible without scrolling past it.
             rows.truncate(2);
-            rows[1].is_leaf = true;
         }
         rows
     };

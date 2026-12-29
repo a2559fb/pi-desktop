@@ -361,17 +361,26 @@ impl SessionPool {
         let state: SessionState =
             serde_json::from_value(state_resp.data.unwrap_or(Value::Null)).unwrap_or_default();
 
-        let messages_resp = worker.call(json!({ "type": "get_messages" })).await.ok();
-        let messages = messages_resp
-            .and_then(|r| if r.success { r.data } else { None })
-            .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
-            .unwrap_or_default();
-
         let entries_resp = worker.call(json!({ "type": "get_entries" })).await.ok();
-        let orchestrated_assistants = entries_resp
-            .and_then(|r| if r.success { r.data } else { None })
-            .map(|d| crate::state::orchestrated_assistants_from_entries(&d))
+        let entries_data = entries_resp.and_then(|r| if r.success { r.data } else { None });
+        let orchestrated_assistants = entries_data
+            .as_ref()
+            .map(crate::state::orchestrated_assistants_from_entries)
             .unwrap_or_default();
+        // `get_messages` is the compaction-truncated model context. Prefer the
+        // complete active branch so pagination can cross compaction boundaries.
+        let messages = if let Some(messages) = entries_data
+            .as_ref()
+            .and_then(crate::state::messages_from_entries)
+        {
+            messages
+        } else {
+            let messages_resp = worker.call(json!({ "type": "get_messages" })).await.ok();
+            messages_resp
+                .and_then(|r| if r.success { r.data } else { None })
+                .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
+                .unwrap_or_default()
+        };
 
         let stats_resp = worker
             .call(json!({ "type": "get_session_stats" }))

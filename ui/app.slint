@@ -303,6 +303,7 @@ export component MainWindow inherits Window {
     in-out property <string> settings-default-project-trust: "ask";
     in-out property <string> settings-max-idle-workers: "6";
     in-out property <string> settings-pi-path: "";
+    in-out property <string> settings-model-name-style: "name";
     in-out property <[SettingToggleItem]> settings-tool-toggles;
     in-out property <bool> settings-compaction-enabled: true;
     in-out property <string> settings-compaction-reserve: "16384";
@@ -937,6 +938,7 @@ export component MainWindow inherits Window {
                         default-project-trust <=> root.settings-default-project-trust;
                         max-idle-workers <=> root.settings-max-idle-workers;
                         pi-path <=> root.settings-pi-path;
+                        model-name-style <=> root.settings-model-name-style;
                         tool-toggles: root.settings-tool-toggles;
                         compaction-enabled <=> root.settings-compaction-enabled;
                         compaction-reserve <=> root.settings-compaction-reserve;

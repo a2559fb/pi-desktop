@@ -298,12 +298,33 @@ export component Sidebar inherits Rectangle {
                     }
 
                     if !root.conversations-collapsed : VerticalLayout {
+                        property <bool> show-all-conversations: false;
                         spacing: 1px;
-                        for sess in standalone-conversations : SessionRow {
-                            sess: sess;
+                        for _[index] in show-all-conversations || standalone-conversations.length <= root.recent-session-limit ? standalone-conversations.length : root.recent-session-limit : SessionRow {
+                            sess: standalone-conversations[index];
                             select-session(k) => { root.select-session(k); }
                             rename-session(k, t) => { root.rename-session(k, t); }
                             delete-session(p) => { root.delete-session(p); }
+                        }
+                        if standalone-conversations.length > root.recent-session-limit : Rectangle {
+                            height: 32px;
+                            vertical-stretch: 0;
+                            border-radius: Theme.radius-sm;
+                            background: conv-more-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                            conv-more-ta := TouchArea {
+                                changed pressed => { Interaction.pointer-down = self.pressed; }
+                                mouse-cursor: pointer;
+                                clicked => { show-all-conversations = !show-all-conversations; }
+                                Text {
+                                    x: 10px;
+                                    width: parent.width - 20px;
+                                    text: show-all-conversations ? @tr("Collapse all") : @tr("Expand all");
+                                    font-size: 13px;
+                                    color: conv-more-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
                         }
                     }
                 }
@@ -516,7 +537,7 @@ export component Sidebar inherits Rectangle {
                             delete-session(p) => { root.delete-session(p); }
                         }
 
-                        if !show-all-sessions && proj.sessions.length > root.recent-session-limit : Rectangle {
+                        if proj.sessions.length > root.recent-session-limit : Rectangle {
                             height: 32px;
                             vertical-stretch: 0;
                             border-radius: Theme.radius-sm;
@@ -525,12 +546,12 @@ export component Sidebar inherits Rectangle {
                             show-all-ta := TouchArea {
                                 changed pressed => { Interaction.pointer-down = self.pressed; }
                                 mouse-cursor: pointer;
-                                clicked => { show-all-sessions = true; }
+                                clicked => { show-all-sessions = !show-all-sessions; }
 
                                 Text {
                                     x: 10px;
                                     width: parent.width - 20px;
-                                    text: @tr("Expand all");
+                                    text: show-all-sessions ? @tr("Collapse all") : @tr("Expand all");
                                     font-size: 13px;
                                     color: show-all-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
                                     vertical-alignment: center;

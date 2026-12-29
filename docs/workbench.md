@@ -21,7 +21,7 @@
 
 | 模块 | 开关与接口 |
 | --- | --- |
-| [项目](../extensions/pi-desktop-bridge/src/harness/workspace.ts) | `workspace.files`、`workspace.git`、`workspace.terminal`；文件管理单击选中、双击系统打开及右键重命名/复制/剪切/粘贴/删除；Git 支持提交、单文件或全部暂存/取消暂存/放弃更改；工作台 `files`、`git`、`terminal`；独立入口 `/workspace` |
+| [项目](../extensions/pi-desktop-bridge/src/harness/workspace.ts) | `workspace.files`、`workspace.git`、`workspace.terminal`；文件管理单击选中、双击系统打开及右键重命名/复制/剪切/粘贴/删除，文件页未选择时不显示“单击选择”提示；Git 支持提交、单文件或全部暂存/取消暂存/放弃更改；工作台 `files`、`git`、`terminal`；独立入口 `/workspace` |
 | [工具](../extensions/pi-desktop-bridge/src/harness/tools.ts) | `tools.ask`、`tools.todo`；模型通过 `ask` 请求选择或文本，`todo` 管理分支任务，用户通过 `/todos` 查看 |
 | [历史](../extensions/pi-desktop-bridge/src/harness/history.ts) | `history`；原生会话树切换节点与分叉，`history:revert` 回退当前分支文件，命令 `/file-history list`、`/file-history revert [检查点 ID]` |
 | [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search`、`branch_read` |
@@ -34,7 +34,7 @@
 
 仅在 Pi 信任当前项目时提供文件、Git 和终端操作。聚合工作区的文件与 Git 操作先选择已登记的真实项目目录，所有项目文件夹使用同一套文件树布局；终端以会话目录为起点。文件树按需展开，单击选中并保留展开与选中状态，双击文件由 Rust 再次验证工作区路径后交给系统默认应用打开；右键菜单支持新建、重命名、复制、剪切、粘贴和确认删除，所有目标路径重新校验且不覆盖外部改动。排除受保护名称、链接与特殊文件；树中最多展示 300 个文件及目录，文本预览上限 32 KiB。选中文件进入内置预览后隐藏新建文件/文件夹入口；Git 顶部负责仓库列表、差异与提交详情的返回导航且根据已显示页面复用同一返回按钮，等待新页面到达后再切换返回目标，正文显示常驻提交消息框与全宽提交按钮（支持 Ctrl+Enter 提交暂存更改），按「暂存的更改」和「更改」分组显示状态与数量，支持悬停单文件或分组执行暂存、取消暂存、放弃更改（含未跟踪文件）与确认提交（单文件与全部放弃均二次确认）；更改列表与时间线各自滚动，更改列表按可见内容收缩，空态或折叠时将剩余空间留给时间线，时间线保留固定最小高度并支持整行折叠，展示最近 40 条提交、当前分支与提交上的本地/远端/标签引用（分别绘制为紧凑标签），点击提交整行查看补丁详情；各分组最多 150 项，差异与提交详情整体作为一个等宽代码块按行着色，不切换 Git 分支、不移动 HEAD。
 
-[交互终端](../src/ui_bridge/terminal.rs)在通过信任检查后为会话启动本机 PTY。每个会话可保留多个终端实例，标签常驻背景并区分当前/其他，可直接在标签上关闭，新建按钮与标签同一行，删除后至少保留一个实例；默认 Shell 使用紧凑 `%` 提示符，不提供独立刷新。键盘、调整大小和输出直接在 Rust 与终端间传递，不经过 Pi，输出按当前会话与实例双重过滤，避免切换时串屏。切页或收起工作台不会终止 Shell；通过关闭终端能力、删除会话或退出应用结束全部进程。支持滚轮回看、`Ctrl+Shift+C` 复制屏幕、`Ctrl+Shift+V` 粘贴及 `Ctrl+C` 中断。命令按当前用户权限运行，不受模型工具审批约束。
+[交互终端](../src/ui_bridge/terminal.rs)在通过信任检查后为会话启动本机 PTY。每个会话可保留多个终端实例，标签常驻背景并区分当前/其他，可直接在标签上关闭，新建按钮与标签同一行，删除后至少保留一个实例；终端在初始化与点击时获取焦点，不定时抢占消息输入框，不提供独立刷新。bash 与 zsh 显式以交互模式启动，bash 的提示符设为 `% `，zsh 使用 `%% ` 输出字面百分号。首屏及命令结束后的提示符通过 PTY 输出、vt100 解析和终端帧缓存验证，不依赖启动占位。键盘、调整大小和输出直接在 Rust 与终端间传递，不经过 Pi，输出按当前会话与实例双重过滤，避免切换时串屏。切页或收起工作台不会终止 Shell；通过关闭终端能力、删除会话或退出应用结束全部进程。支持滚轮回看、`Ctrl+Shift+C` 复制屏幕、`Ctrl+Shift+V` 粘贴及 `Ctrl+C` 中断。命令按当前用户权限运行，不受模型工具审批约束。
 
 工具审批在 Pi 的 `tool_call` 边界执行。精确工具名规则优先于默认规则，取值为 `allow`、`ask`、`deny`。受保护路径不能通过允许规则放行。审批以工作目录、工具名及完整参数摘要区分操作；单次允许不缓存，会话允许在树切换或运行时更换后失效。无交互界面或取消时拒绝待审批操作。`ask` 的用户回答不能充当授权。此机制不是操作系统沙箱，也不代管其他扩展的直接 I/O。
 
@@ -51,7 +51,7 @@
 
 角色值是 `provider/id`，留空继承当前模型或全局/项目默认模型。候选项来自实时 `modelRegistry`，叠加 Pi 的 `scopedModels` 和桌面显式启用列表；调用时重新校验，失效时不静默改用另一模型。`roles` 模式不再向主模型暴露 consult 工具，而是注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，由[角色路由](../extensions/pi-desktop-bridge/src/harness/model-routing.ts)将会话阶段保存在原生分支状态中；模型选择器顶部常驻 Orchestrator 选项（不单独建立 provider 分类）。规划模型支持推理时，悬停或点击该行在右侧选择规划模型的思考强度：`inherit` 恢复角色配置，其余项只覆盖当前会话的规划与复查强度，不改设置、不作用于执行模型，新会话或重载后恢复。plan 使用配置的规划模型，executor 使用配置的执行模型，executor 未配置时使用全局/项目默认模型；review 固定使用规划模型与规划强度，不再读取单独的 review 模型。设置页只展示主流程的规划、执行角色；`explorer` 保留给显式 subagent，不进入主流程。默认单模型，只有选择 Orchestrator 才启用固定流程。
 
-空闲时预览规划模型与下一次请求强度，运行时通过遥测 `orchestration`（含规划预览、支持档位与会话临时覆盖）及逐请求系统提示同步实际角色和模型。推理强度按会话临时覆盖（仅规划/复查）、角色配置、模型配置、默认设置、中等依次回退，再按物理模型支持范围调整。不支持推理时不显示强度。Orchestrator 模式下消息轮次按该轮历史是否由 Orchestrator 调度显示「多角色调度」，不固定为最后一个物理模型 ID，切换当前模型不会改写已完成轮次；输入栏仍显示当前角色将使用的实际模型与强度。
+空闲时预览规划模型与下一次请求强度，运行时通过遥测 `orchestration`（含规划预览、支持档位与会话临时覆盖）及逐请求系统提示同步实际角色和模型。推理强度按会话临时覆盖（仅规划/复查）、角色配置、模型配置、默认设置、中等依次回退，再按物理模型支持范围调整。不支持推理时不显示强度。Orchestrator 模式下消息轮次按该轮历史是否由 Orchestrator 调度显示「编排器」，不固定为最后一个物理模型 ID，切换当前模型不会改写已完成轮次；输入栏仍显示当前角色将使用的实际模型与强度。
 
 规划模型对用户要求的结果和关键设计决策负责，自主决定如何获取信息、分析和制定方案。纯咨询、规划或审查请求不进入实施；小、局部、低风险任务直接完成并验证。对于实施请求，意向或计划本身不代表完成；除非有实际阻碍或需用户批准，应持续推进到验证完成。
 
@@ -80,7 +80,7 @@ Orchestrator 在同一智能体、同一分支内通过 `switch_mode({mode})` �
 - 事件总线格式为 `{ provider, timestamp?, windows: [{ window, remaining, source?, timestamp?, resetAt? }] }`，其中 `remaining` 为 0..1 比例，`resetAt` 可为毫秒/秒时间戳或 ISO 时间；空窗口列表清除该 provider 的事件快照，不影响响应头或自定义 API 来源，非法字段丢弃。状态广播使用键 `quota:<provider>`，值为 `{ timestamp?, windows: [{ window, remaining, resetAt?, timestamp? }] }`（不重复写 provider）；清空该状态键或发送空 `windows` 都会清除该 provider 的广播额度，非法广播不会进入普通状态栏。原始响应、配额内容和令牌不进入桌面协议或日志。
 - 全局设置的「输入栏 → 上下文窗口」下，`quota` 为额度总开关，`quotaProviders` 按 provider 保存布尔值（缺省开启，`false` 关闭该 provider 的展示与主动查询），设置页列出已知及已配置的 provider 供逐项开关，并排除 `pi-harness` 虚拟模型 provider。`quotaApis` 是自定义 API 数组，每项为 `{ provider, url, env?, authHeader?, authPrefix?, format?, window?, windowsPath?, remainingPath?, totalPath?, resetAtPath?, timestampPath?, windowPath?, unit? }`：`env` 是保存密钥的环境变量名（不使用 `auth.json`），只允许 `Authorization`/`x-api-key`/`api-key` 且默认前缀为 `Bearer `（非 Authorization 头默认为空）；`format` 支持 `standard`（默认读取 `windows` 或 `remainingPath`）、`openrouter-credits` 和 `budget`；JSON 路径用点分隔且不得包含原型链字段。响应值 `remaining` 为 0..1，或用 `remainingPath` 配合 `totalPath` 计算比例、`unit: "percent"` 除以 100。自定义与内置 OpenRouter 请求只允许 HTTPS 或本机 HTTP，超时 8 秒、响应上限 256 KiB、禁止重定向，会话运行期间每 15 秒刷新且相同目标最短间隔 10 秒，桌面端打开上下文窗口时还会触发立即刷新；自定义 API 的有效响应更新 `API` 来源，失败或无法解析的响应保留上次快照，有效空窗口清除该来源；内置 OpenRouter 更新 `Account` 来源。
 - `PI_OFFLINE=1` 时不发起内置或自定义主动查询，仍可被动采集响应头并接收广播。令牌只从环境变量进入请求头，不保存到桌面配置、不进入遥测或错误提示；配置写入时校验 URL、字段和环境变量名。
-- 已压缩上下文只显示压缩标记与 Token 统计，不展开完整压缩摘要；独立对话列表支持一键折叠/展开；标题栏的会话树与工作台按钮与窗口控制按钮一起右对齐。
+- 上下文压缩卡片在消息页默认折叠，“上下文已压缩”与 Token 数同行显示，展开后只展示完整摘要；会话树保留压缩标记与 Token。独立对话列表支持一键折叠/展开；标题栏的会话树与工作台按钮与窗口控制按钮一起右对齐。
 
 ## 验证
 

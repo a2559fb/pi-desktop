@@ -320,17 +320,21 @@ export struct GitCommitItem {
 }
 
 export struct TreeProcessItem {
-    kind: string, // "thinking" | "tool"
+    kind: string, // "thinking" | "tool" | "entry"
+    entry-id: string, // jump target for this process or attached tool result
     title: string,
     summary: string,
     detail: string,
+    detail-long: bool,
     is-error: bool,
+    checkpoint: bool, // checkpoint entries expose the file revert action
 }
 
 export struct TreeNodeItem {
     checkpoint: bool,
     entry-id: string,
     label: string,
+    label-long: bool,
     role: string,
     kind: string, // "message" | "process" | "checkpoint" | "memory" | "compaction" | "entry"
     depth: int,

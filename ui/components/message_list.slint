@@ -9,6 +9,37 @@ import {
 } from "../types.slint";
 import { ActionButton, IconButton, StatusDot, TagBadge, ScrollView } from "common.slint";
 
+component MessageMenuItem inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 32px;
+    vertical-stretch: 0;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: menu-ta.has-hover ? Theme.bg-surface-hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.label;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 13px;
+        color: Theme.text-primary;
+    }
+
+    menu-ta := TouchArea {
+        enabled: root.enabled;
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 component CodeCard inherits Rectangle {
     in property <string> lang;
     in property <string> code;
@@ -813,6 +844,16 @@ export component MessageList inherits Rectangle {
     private property <length> saved-content-y: 0px;
     private property <int> preserve-ticks: 0;
     private property <int> ready-countdown: 0;
+    private property <length> previous-width: 0px;
+    private property <float> width-anchor-ratio: -1.0;
+    private property <int> width-anchor-ticks: 0;
+
+    private property <bool> message-menu-open: false;
+    private property <length> message-menu-x: 0px;
+    private property <length> message-menu-y: 0px;
+    private property <string> message-menu-copy-text: "";
+    private property <string> message-menu-copy-label: "";
+    private property <bool> message-menu-has-fork: false;
 
     changed load-seq => {
         root.ready-countdown = 0;
@@ -846,6 +887,8 @@ export component MessageList inherits Rectangle {
     }
 
     changed scroll-token => {
+        root.width-anchor-ticks = 0;
+        root.width-anchor-ratio = -1.0;
         root.pending-preserve-scroll = false;
         root.at-bottom = true;
         root.pending-scroll-bottom = 6;
@@ -878,9 +921,26 @@ export component MessageList inherits Rectangle {
 
     scroll-timer := Timer {
         interval: 16ms;
-        running: root.pending-scroll-bottom > 0 || root.pending-preserve-scroll;
+        running: root.pending-scroll-bottom > 0 || root.pending-preserve-scroll || root.width-anchor-ticks > 0;
         triggered => {
-            if (root.pending-scroll-bottom > 0) {
+            if (root.width-anchor-ticks > 0) {
+                let max-y = Math.max(0px, scroll.content-height - scroll.visible-height);
+                if (root.width-anchor-ratio >= 1.0) {
+                    scroll.content-y = -max-y;
+                    root.at-bottom = true;
+                } else if (root.width-anchor-ratio > 0.0) {
+                    scroll.content-y = -root.width-anchor-ratio * max-y;
+                    root.at-bottom = false;
+                } else {
+                    scroll.content-y = 0px;
+                    root.at-bottom = max-y <= 0px;
+                }
+                root.width-anchor-ticks -= 1;
+                if (root.width-anchor-ticks <= 0) {
+                    root.width-anchor-ticks = 0;
+                    root.width-anchor-ratio = -1.0;
+                }
+            } else if (root.pending-scroll-bottom > 0) {
                 if (!root.at-bottom) {
                     root.pending-scroll-bottom = 0;
                 } else {
@@ -907,6 +967,20 @@ export component MessageList inherits Rectangle {
         }
     }
 
+    changed width => {
+        let previous = root.previous-width;
+        root.previous-width = root.width;
+        if (previous > 0px && Math.abs(root.width - previous) > 0.1px && !root.loading && !root.pending-preserve-scroll && root.turns.length > 0) {
+            if (root.width-anchor-ticks <= 0) {
+                let max-y = Math.max(0px, scroll.content-height - scroll.visible-height);
+                root.width-anchor-ratio = (root.at-bottom || max-y <= 0px)
+                    ? 1.0
+                    : Math.clamp(-scroll.content-y / max-y, 0.0, 1.0);
+            }
+            root.width-anchor-ticks = 14;
+        }
+    }
+
     vertical-stretch: 1;
     background: root.background-color;
 
@@ -919,6 +993,10 @@ export component MessageList inherits Rectangle {
         content-height: Math.max(scroll.visible-height, msg-col.preferred-height);
 
         scrolled => {
+            if (root.width-anchor-ticks > 0) {
+                root.width-anchor-ticks = 0;
+                root.width-anchor-ratio = -1.0;
+            }
             root.at-bottom = (scroll.content-height + scroll.content-y - scroll.visible-height) < 8px;
             if (!root.at-bottom) {
                 root.pending-scroll-bottom = 0;
@@ -1030,13 +1108,85 @@ export component MessageList inherits Rectangle {
                 min-width: 0px;
 
                 // Standalone entry (bash / compaction / branch / custom)
-                if turn.kind == "standalone" : Rectangle {
+                if turn.kind == "standalone" : card := Rectangle {
+                    property <bool> compact-open: false;
                     border-radius: Theme.radius-md;
+                    clip: true;
                     background: turn.standalone-role == "bash" ? Theme.bg-code : Theme.bg-surface;
                     border-width: 1px;
                     border-color: turn.standalone-is-error ? Theme.error : Theme.border-subtle;
                     vertical-stretch: 0;
-                    VerticalLayout {
+                    TouchArea {
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                root.message-menu-copy-text = turn.standalone-text;
+                                root.message-menu-copy-label = @tr("Copy message");
+                                root.message-menu-has-fork = false;
+                                root.message-menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                root.message-menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
+                                root.message-menu-open = true;
+                            }
+                        }
+                    }
+                    if turn.standalone-role == "compaction" : VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            height: 44px;
+                            vertical-stretch: 0;
+                            border-top-left-radius: Theme.radius-md;
+                            border-top-right-radius: Theme.radius-md;
+                            border-bottom-left-radius: card.compact-open ? 0px : Theme.radius-md;
+                            border-bottom-right-radius: card.compact-open ? 0px : Theme.radius-md;
+                            background: compact-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                            compact-ta := TouchArea {
+                                changed pressed => { Interaction.pointer-down = self.pressed; }
+                                mouse-cursor: pointer;
+                                clicked => { card.compact-open = !card.compact-open; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 14px; spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        width: 12px; height: 12px;
+                                        source: card.compact-open ? @image-url("../../assets/icons/chevron-down.svg") : @image-url("../../assets/icons/chevron-right.svg");
+                                        colorize: Theme.text-muted; image-fit: contain;
+                                    }
+                                }
+                                Text {
+                                    text: @tr("Context compacted");
+                                    font-size: Theme.text-sm;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                if turn.standalone-role == "compaction" && turn.standalone-meta != "" : Text {
+                                    text: turn.standalone-meta;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        if card.compact-open : VerticalLayout {
+                            padding-left: 14px; padding-right: 14px; padding-bottom: 14px;
+                            spacing: 8px; alignment: start; min-width: 0px;
+                            if turn.standalone-text != "" : Text {
+                                min-width: 0px;
+                                text: turn.standalone-text;
+                                font-size: Theme.text-sm;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            if turn.standalone-text == "" : Text {
+                                text: @tr("No summary content");
+                                font-size: Theme.text-sm;
+                                color: Theme.text-muted;
+                            }
+                        }
+                    }
+                    if turn.standalone-role != "compaction" : VerticalLayout {
                         padding: 14px;
                         spacing: 7px;
                         HorizontalLayout {
@@ -1064,16 +1214,6 @@ export component MessageList inherits Rectangle {
                             wrap: word-wrap;
                         }
                     }
-
-                    ContextMenuArea {
-                        Menu {
-                            MenuItem {
-                                title: @tr("Copy message");
-                                enabled: turn.standalone-text != "";
-                                activated => { root.copy-text(turn.standalone-text); }
-                            }
-                        }
-                    }
                 }
 
                 // Full Integrated Turn: User Bubble + Process Disclosure + Steps + Turn Action Bar
@@ -1087,6 +1227,19 @@ export component MessageList inherits Rectangle {
                             max-width: 680px;
                             border-radius: 20px;
                             background: Theme.bg-user-bubble;
+
+                            if !root.side-mode : TouchArea {
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                        root.message-menu-copy-text = turn.user-text;
+                                        root.message-menu-copy-label = @tr("Copy message");
+                                        root.message-menu-has-fork = true;
+                                        root.message-menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                        root.message-menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
+                                        root.message-menu-open = true;
+                                    }
+                                }
+                            }
 
                             VerticalLayout {
                                 padding-left: 18px;
@@ -1110,21 +1263,6 @@ export component MessageList inherits Rectangle {
                                         tone: "accent";
                                         has-icon: true;
                                         icon: @image-url("../../assets/icons/paperclip.svg");
-                                    }
-                                }
-                            }
-
-                            if !root.side-mode : ContextMenuArea {
-                                Menu {
-                                    MenuItem {
-                                        title: @tr("Copy message");
-                                        enabled: turn.user-text != "";
-                                        activated => { root.copy-text(turn.user-text); }
-                                    }
-                                    MenuSeparator {}
-                                    MenuItem {
-                                        title: @tr("Fork or navigate tree");
-                                        activated => { root.open-tree-modal(); }
                                     }
                                 }
                             }
@@ -1165,6 +1303,19 @@ export component MessageList inherits Rectangle {
                                 vertical-stretch: 0;
                                 height: seg-body.preferred-height;
 
+                                if !root.side-mode : TouchArea {
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                            root.message-menu-copy-text = turn.turn-copy-text;
+                                            root.message-menu-copy-label = @tr("Copy response");
+                                            root.message-menu-has-fork = true;
+                                            root.message-menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                            root.message-menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
+                                            root.message-menu-open = true;
+                                        }
+                                    }
+                                }
+
                                 seg-body := VerticalLayout {
                                     x: 0px;
                                     y: 0px;
@@ -1174,21 +1325,6 @@ export component MessageList inherits Rectangle {
                                         blk: blk;
                                         copy-code(c) => { root.copy-text(c); }
                                         link-clicked(u) => { root.link-clicked(u); }
-                                    }
-                                }
-
-                                if !root.side-mode : ContextMenuArea {
-                                    Menu {
-                                        MenuItem {
-                                            title: @tr("Copy response");
-                                            enabled: turn.turn-copy-text != "";
-                                            activated => { root.copy-text(turn.turn-copy-text); }
-                                        }
-                                        MenuSeparator {}
-                                        MenuItem {
-                                            title: @tr("Fork or navigate tree");
-                                            activated => { root.open-tree-modal(); }
-                                        }
                                     }
                                 }
                             }
@@ -1332,6 +1468,50 @@ export component MessageList inherits Rectangle {
                 font-size: Theme.text-sm;
                 color: Theme.text-muted;
                 horizontal-alignment: center;
+            }
+        }
+    }
+
+    // Left-aligned custom message menu. The built-in Fluent context menu
+    // centers short item labels on narrow message popups.
+    if root.message-menu-open : TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        clicked => { root.message-menu-open = false; }
+    }
+    if root.message-menu-open : menu-card := Rectangle {
+        x: Math.max(8px, Math.min(root.width - 196px, root.message-menu-x));
+        y: Math.max(8px, Math.min(root.height - (root.message-menu-has-fork ? 86px : 48px), root.message-menu-y));
+        width: 188px;
+        height: root.message-menu-has-fork ? 78px : 40px;
+        border-radius: 10px;
+        background: Theme.bg-surface-elevated;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.is-dark ? #00000072 : #00000024;
+        clip: true;
+
+        menu-body := VerticalLayout {
+            x: 4px; y: 4px; width: parent.width - 8px;
+            spacing: 2px; alignment: start;
+            MessageMenuItem {
+                label: root.message-menu-copy-label != "" ? root.message-menu-copy-label : @tr("Copy message");
+                enabled: root.message-menu-copy-text != "";
+                clicked => {
+                    root.message-menu-open = false;
+                    root.copy-text(root.message-menu-copy-text);
+                }
+            }
+            if root.message-menu-has-fork : Rectangle {
+                height: 1px; horizontal-stretch: 1; background: Theme.border-subtle;
+            }
+            if root.message-menu-has-fork : MessageMenuItem {
+                label: @tr("Fork or navigate tree");
+                clicked => {
+                    root.message-menu-open = false;
+                    root.open-tree-modal();
+                }
             }
         }
     }

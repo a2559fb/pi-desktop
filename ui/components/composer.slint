@@ -101,11 +101,11 @@ export component Composer inherits Rectangle {
 
     // Centered column matching MessageList pixel-for-pixel (avoids width/padding binding loop)
     inner := VerticalLayout {
-        x: Math.max(32px, (root.width - 840px) / 2);
+        x: root.minimal ? 0px : Math.max(32px, (root.width - 840px) / 2);
         y: 0px;
-        width: Math.min(840px, Math.max(0px, root.width - 64px));
-        padding-top: 8px;
-        padding-bottom: 12px;
+        width: root.minimal ? root.width : Math.min(840px, Math.max(0px, root.width - 64px));
+        padding-top: root.minimal ? 0px : 8px;
+        padding-bottom: root.minimal ? 0px : 12px;
         spacing: 10px;
 
         // Extension Widgets (above editor)
@@ -341,14 +341,17 @@ export component Composer inherits Rectangle {
 
         // Antigravity Soft-Gray Outer Tray wrapping Top Info Strip + Inner Input Card (Image 4)
         Rectangle {
-            border-radius: Theme.radius-xl;
-            background: Theme.bg-tray;
+            border-radius: root.minimal ? Theme.radius-lg : Theme.radius-xl;
+            background: root.minimal ? Theme.bg-surface : Theme.bg-tray;
             border-width: 1px;
             border-color: Theme.border-subtle;
             vertical-stretch: 0;
+            drop-shadow-blur: root.minimal ? 0px : 20px;
+            drop-shadow-offset-y: root.minimal ? 0px : 4px;
+            drop-shadow-color: root.minimal ? transparent : (Theme.is-dark ? #00000066 : #0000001a);
 
             VerticalLayout {
-                padding: 5px;
+                padding: root.minimal ? 0px : 5px;
                 spacing: 0px;
 
                 // Compact Info Strip Integrated Directly Above Input Card
@@ -476,8 +479,8 @@ export component Composer inherits Rectangle {
                 // Inner White / Elevated Composer Input Card
                 Rectangle {
                     border-radius: Theme.radius-lg;
-                    background: Theme.bg-composer;
-                    border-width: 1px;
+                    background: root.minimal ? transparent : Theme.bg-composer;
+                    border-width: root.minimal ? 0px : 1px;
                     border-color: editor.has-focus ? Theme.border-strong : Theme.border-subtle;
                     vertical-stretch: 0;
 

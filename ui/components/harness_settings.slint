@@ -40,7 +40,7 @@ export component HarnessWorkspaceCards inherits VerticalLayout {
     spacing: 16px;
     SectionCard {
         title: @tr("Workspace tools"); subtitle: @tr("Optional panels share the current trusted workspace. Project folders use the same file-tree layout.");
-        CapabilityToggle { label: @tr("File manager"); description: @tr("Single click selects; double click opens with the system default"); enabled: root.data.files-enabled; toggled(v) => { root.save("workspace.files", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("File manager"); description: @tr("Double click opens with the system default"); enabled: root.data.files-enabled; toggled(v) => { root.save("workspace.files", v ? "true" : "false"); } }
         CapabilityToggle { label: "Git"; description: @tr("Changes, staging, discard and commits across project repositories"); enabled: root.data.git-enabled; toggled(v) => { root.save("workspace.git", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("Interactive terminals"); description: @tr("Persistent per-conversation PTYs with multiple instances"); enabled: root.data.terminal; toggled(v) => { root.save("workspace.terminal", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("File checkpoints"); description: @tr("Current-branch checkpoints in the native session tree"); enabled: root.data.history-enabled; toggled(v) => { root.save("history", v ? "true" : "false"); } }

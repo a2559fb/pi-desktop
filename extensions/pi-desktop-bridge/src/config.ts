@@ -42,6 +42,7 @@ export function defaultStatusBarConfig(): StatusBarConfig {
 export function defaultDesktopConfig(): Record<string, unknown> {
   return {
     theme: "system",
+    modelNameStyle: "name",
     fontScale: 1.0,
     maxIdleWorkers: 6,
     pinnedProjects: [],

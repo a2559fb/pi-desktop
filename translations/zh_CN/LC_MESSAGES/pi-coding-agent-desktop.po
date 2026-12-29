@@ -715,8 +715,8 @@ msgstr "管理模型"
 msgid "Thinking effort"
 msgstr "推理强度"
 
-msgid "Planning effort"
-msgstr "规划推理强度"
+msgid "Orchestrator effort"
+msgstr "编排器推理强度"
 
 msgid "Workspace"
 msgstr "项目"
@@ -1416,3 +1416,54 @@ msgstr "暂无提交"
 
 msgid "No changes"
 msgstr "没有更改"
+
+msgid "Collapse all"
+msgstr "折叠全部"
+
+msgid "Model name display"
+msgstr "模型名称显示"
+
+msgid "Display name"
+msgstr "展示名称"
+
+msgid "Context compacted"
+msgstr "上下文已压缩"
+
+msgid "No summary content"
+msgstr "无摘要内容"
+
+msgid "Show full text"
+msgstr "展开全文"
+
+msgid "Show less"
+msgstr "收起全文"
+
+msgid "Details"
+msgstr "详情"
+
+msgid "Completed"
+msgstr "已完成"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Cancelled"
+msgstr "已中止"
+
+msgid "Orchestrator"
+msgstr "编排器"
+
+msgid "Expand"
+msgstr "展开"
+
+msgid "Collapse"
+msgstr "收起"
+
+msgid "Tool"
+msgstr "工具"
+
+msgid "Activity"
+msgstr "过程"
+
+msgid "items"
+msgstr "项"

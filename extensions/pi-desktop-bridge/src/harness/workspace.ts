@@ -320,7 +320,7 @@ export function explorer(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       if (selectedIsDirectory) actions.push({label:t("Paste","粘贴"),action:"files:paste",value:selected});
       actions.push({label:t("Delete","删除"),action:"files:delete",value:selected});
     }
-    return {text:previewText || t("Select a file or folder. Double-click a file to open it with the system default application.","单击选择文件或文件夹，双击文件使用系统默认应用打开。"),rows,actions};
+    return {text:previewText,rows,actions};
   };
 }
 

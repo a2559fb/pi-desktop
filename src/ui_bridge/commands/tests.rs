@@ -277,14 +277,20 @@ fn checkpoints_can_only_be_reverted_on_the_current_branch() {
         json!({"id":"leaf","type":"custom","customType":"harness.memory","parentId":"active"}),
     ];
     let rows = ordered_entries(entries, "leaf");
-    assert_eq!(rows.len(), 4);
-    assert_eq!(
-        rows.iter()
-            .filter(|r| r.checkpoint)
-            .map(|r| r.entry_id.as_str())
-            .collect::<Vec<_>>(),
-        ["root", "active"]
-    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entry_id, "root");
+    assert_eq!(rows[0].kind, "group");
+    assert_eq!(rows[0].process_items.len(), 4);
+    let items: Vec<_> = rows[0]
+        .process_items
+        .iter()
+        .map(|item| item.entry_id.as_str())
+        .collect();
+    assert_eq!(items, ["root", "other", "active", "leaf"]);
+    assert!(rows[0].process_items[0].checkpoint);
+    assert!(!rows[0].process_items[1].checkpoint);
+    assert!(rows[0].process_items[2].checkpoint);
+    assert!(!rows[0].process_items[3].checkpoint);
 }
 
 #[test]
@@ -315,26 +321,44 @@ fn ordered_entries_hide_internal_rows_and_attach_tool_results() {
     ];
     let rows = ordered_entries(entries, "a2");
     let ids: Vec<_> = rows.iter().map(|row| row.entry_id.as_str()).collect();
-    assert_eq!(ids, vec!["u1", "a1", "c1", "u2", "a2"]);
+    assert_eq!(ids, vec!["u1", "m1", "a1", "l1", "u2", "a2"]);
     assert_eq!(
         rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
-        vec![0, 1, 2, 3, 4]
+        vec![0, 1, 1, 2, 3, 4]
     );
-    assert!(rows[4].is_leaf);
-    assert_eq!(rows[1].label, "visible answer");
-    assert_eq!(rows[1].process_items.len(), 2);
-    let tool = &rows[1].process_items[1];
+    assert!(rows[5].is_leaf);
+    assert_eq!(rows[1].kind, "group");
+    assert_eq!(rows[3].kind, "group");
+    assert_eq!(rows[1].process_items.len(), 1);
+    assert_eq!(rows[3].process_items.len(), 2);
+    assert_eq!(rows[2].label, "visible answer");
+    assert_eq!(rows[2].process_items.len(), 2);
+    let tool = &rows[2].process_items[1];
     assert_eq!(tool.title, "bash");
+    assert_eq!(tool.entry_id, "r1");
     assert!(tool.detail.contains("\"command\": \"ls\""));
     assert!(tool.detail.contains("tool output"));
-    assert!(rows[2].label.contains("12"));
-    assert!(!rows[2].label.contains("hidden summary"));
-    assert!(rows[3].label.contains("next question"));
-    assert_eq!(rows[4].label, "");
-    assert_eq!(rows[4].kind, "process");
-    assert_eq!(rows[4].process_items.len(), 3);
-    assert!(rows[4].process_summary.contains("bash"));
-    assert!(rows[4].process_summary.contains("read"));
+    assert_eq!(rows[3].process_items[0].title, "标签");
+    assert_eq!(rows[3].process_items[1].title, "上下文");
+    assert!(rows[3].process_items[1].summary.contains("12"));
+    assert!(!rows[3].process_items[1].detail.contains("hidden summary"));
+    assert_eq!(rows[4].label, "next question\n1 张图片");
+    assert_eq!(rows[5].label, "");
+    assert_eq!(rows[5].kind, "group");
+    assert_eq!(rows[5].process_items.len(), 4);
+    assert!(rows[5].process_summary.contains("4"));
+    // The folded tool result remains reachable from its process row, and every
+    // branch entry stays addressable for jump-to-state navigation.
+    let mut targets: Vec<_> = rows.iter().map(|row| row.entry_id.clone()).collect();
+    targets.extend(
+        rows.iter()
+            .flat_map(|row| row.process_items.iter())
+            .filter(|item| !item.entry_id.is_empty())
+            .map(|item| item.entry_id.to_string()),
+    );
+    targets.sort();
+    targets.dedup();
+    assert_eq!(targets, ["a1", "a2", "c1", "l1", "m1", "r1", "u1", "u2"]);
 }
 
 #[test]
@@ -361,17 +385,19 @@ fn ordered_entries_merge_linear_process_runs_only() {
     ];
     let rows = ordered_entries(chain, "a3");
     let ids: Vec<_> = rows.iter().map(|row| row.entry_id.as_str()).collect();
+    // Tool results fold into their assistant process row but remain jump targets.
     assert_eq!(ids, vec!["u1", "a1", "a3"]);
     assert_eq!(
         rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
-        vec![0, 1, 2]
+        vec![0, 1, 3]
     );
     assert!(rows[2].is_leaf);
-    assert_eq!(rows[1].kind, "process");
-    assert_eq!(rows[1].process_items.len(), 4);
-    assert!(rows[1].process_summary.contains("bash"));
-    assert!(rows[1].process_summary.contains("read"));
-    let detail = &rows[1].process_items[3].detail;
+    assert_eq!(rows[1].kind, "group");
+    assert_eq!(rows[1].process_items.len(), 6);
+    assert_eq!(rows[1].process_items[2].entry_id, "r1");
+    assert_eq!(rows[1].process_items[5].entry_id, "r2");
+    assert!(rows[1].process_summary.contains("6"));
+    let detail = &rows[1].process_items[5].detail;
     assert!(detail.contains("ok 2"));
     assert!(!detail.contains("ok 1"));
 
@@ -393,13 +419,13 @@ fn ordered_entries_merge_linear_process_runs_only() {
     ];
     let rows = ordered_entries(branched, "a3");
     let ids: Vec<_> = rows.iter().map(|row| row.entry_id.as_str()).collect();
-    assert_eq!(ids, vec!["u1", "a1", "a2", "a3", "b1"]);
+    assert_eq!(ids, vec!["u1", "a1", "a3", "b1"]);
     assert_eq!(
         rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
-        vec![0, 1, 2, 3, 3]
+        vec![0, 1, 3, 3]
     );
-    assert_eq!(rows[1].process_items.len(), 1);
-    assert_eq!(rows[2].process_items.len(), 2);
+    assert_eq!(rows[1].process_items.len(), 5);
+    assert_eq!(rows[2].process_items.len(), 0);
     assert!(!rows[1].process_summary.contains("bash"));
 }
 

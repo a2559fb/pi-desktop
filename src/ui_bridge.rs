@@ -167,6 +167,7 @@ pub enum UiCommand {
         default_trust: String,
         max_idle_workers: String,
         pi_path: String,
+        model_name_style: String,
     },
     SettingsSaveToolsContext {
         compaction_enabled: bool,
@@ -521,6 +522,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
                     default_trust: u.get_settings_default_project_trust().to_string(),
                     max_idle_workers: u.get_settings_max_idle_workers().to_string(),
                     pi_path: u.get_settings_pi_path().to_string(),
+                    model_name_style: u.get_settings_model_name_style().to_string(),
                 });
             }
         });
@@ -651,28 +653,11 @@ fn session_notification(st: &AppState, sv: &SessionViewState) -> (String, String
             }
         });
     let body = match sv.messages.iter().rev().find(|m| m.role == "assistant") {
+        Some(m) if m.meta_line.trim() == "aborted" => tr("Cancelled", "已中止").to_string(),
         Some(m) if m.is_error || !m.error_message.trim().is_empty() => {
-            let detail = if !m.error_message.trim().is_empty() {
-                m.error_message.trim()
-            } else {
-                m.text.trim()
-            };
-            let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!(
-                "{}: {}",
-                tr("Task failed", "任务失败"),
-                detail.chars().take(160).collect::<String>()
-            )
+            tr("Failed", "失败").to_string()
         }
-        Some(m) => {
-            let text = m.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                tr("Response ready", "回复已完成").to_string()
-            } else {
-                text.chars().take(180).collect()
-            }
-        }
-        None => tr("Task completed", "任务已完成").to_string(),
+        Some(_) | None => tr("Completed", "已完成").to_string(),
     };
     (title, body)
 }
@@ -1913,19 +1898,25 @@ async fn handle_ui_command(
             let Some((old_key, new_key, next_cwd, effective_cwd)) = switch_info else {
                 return;
             };
-            let added = {
+            let projects_changed = {
                 let mut st = state.lock().await;
-                if !st.is_conversations_cwd(&next_cwd)
-                    && let std::collections::btree_map::Entry::Vacant(slot) =
+                let mut changed = false;
+                if !st.is_conversations_cwd(&next_cwd) {
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
                         st.projects.0.entry(next_cwd.clone())
-                {
-                    slot.insert(Default::default());
-                    true
-                } else {
-                    false
+                    {
+                        slot.insert(Default::default());
+                        changed = true;
+                    }
+                    let project = st.projects.0.entry(next_cwd.clone()).or_default();
+                    if project.collapsed != Some(false) {
+                        project.collapsed = Some(false);
+                        changed = true;
+                    }
                 }
+                changed
             };
-            if added {
+            if projects_changed {
                 save_projects(ui, pool, state, toasts).await;
             }
             cancel_chat_loading(ui, state).await;
@@ -2008,20 +1999,41 @@ async fn handle_ui_command(
         }
         UiCommand::NewChatGlobal => {
             cleanup_abandoned_draft(pool, state).await;
-            let key = format!("ephemeral:{}", Uuid::new_v4());
             let conv_dir = {
-                let mut st = state.lock().await;
+                let st = state.lock().await;
                 let dir = st.conversations_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                let cwd = dir.to_string_lossy().to_string();
-                st.sessions.insert(
-                    key.clone(),
-                    SessionViewState::new(key.clone(), cwd.clone(), None),
-                );
+                dir.to_string_lossy().to_string()
+            };
+            let key = {
+                let mut st = state.lock().await;
+                // Reuse an in-progress unsent draft for this scope so text and
+                // attachments survive leaving and reopening a new conversation.
+                let reusable = st
+                    .sessions
+                    .iter()
+                    .filter(|(key, sv)| {
+                        key.starts_with("ephemeral:")
+                            && sv.cwd == conv_dir
+                            && !sv.has_sent_message
+                            && sv.messages.is_empty()
+                            && !sv.is_streaming
+                    })
+                    .max_by_key(|(_, sv)| {
+                        (!sv.draft_text.is_empty() || !sv.attachments.is_empty()) as u8
+                    })
+                    .map(|(key, _)| key.clone());
+                let key = reusable.unwrap_or_else(|| format!("ephemeral:{}", Uuid::new_v4()));
+                if !st.sessions.contains_key(&key) {
+                    st.sessions.insert(
+                        key.clone(),
+                        SessionViewState::new(key.clone(), conv_dir.clone(), None),
+                    );
+                }
                 st.active_session_key = Some(key.clone());
                 st.select_request_seq = st.select_request_seq.wrapping_add(1);
                 st.active_page = ActivePage::Conversations;
-                cwd
+                key
             };
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
@@ -2070,20 +2082,48 @@ async fn handle_ui_command(
                 return;
             }
             cleanup_abandoned_draft(pool, state).await;
-            let key = format!("ephemeral:{}", Uuid::new_v4());
-            let cwd = {
+            let (key, cwd, expanded_changed) = {
                 let mut st = state.lock().await;
                 st.refresh_project_workspaces();
                 let effective_cwd = st.effective_project_cwd(&cwd);
-                st.sessions.insert(
-                    key.clone(),
-                    SessionViewState::new(key.clone(), effective_cwd.clone(), None),
-                );
+                let root = st.projects.root(&effective_cwd).to_string();
+                let expanded_changed = if st.is_conversations_cwd(&effective_cwd) {
+                    false
+                } else {
+                    let project = st.projects.0.entry(root).or_default();
+                    let changed = project.collapsed != Some(false);
+                    project.collapsed = Some(false);
+                    changed
+                };
+                let reusable = st
+                    .sessions
+                    .iter()
+                    .filter(|(key, sv)| {
+                        key.starts_with("ephemeral:")
+                            && sv.cwd == effective_cwd
+                            && !sv.has_sent_message
+                            && sv.messages.is_empty()
+                            && !sv.is_streaming
+                    })
+                    .max_by_key(|(_, sv)| {
+                        (!sv.draft_text.is_empty() || !sv.attachments.is_empty()) as u8
+                    })
+                    .map(|(key, _)| key.clone());
+                let key = reusable.unwrap_or_else(|| format!("ephemeral:{}", Uuid::new_v4()));
+                if !st.sessions.contains_key(&key) {
+                    st.sessions.insert(
+                        key.clone(),
+                        SessionViewState::new(key.clone(), effective_cwd.clone(), None),
+                    );
+                }
                 st.active_session_key = Some(key.clone());
                 st.select_request_seq = st.select_request_seq.wrapping_add(1);
                 st.active_page = ActivePage::Conversations;
-                effective_cwd
+                (key, effective_cwd, expanded_changed)
             };
+            if expanded_changed {
+                save_projects(ui, pool, state, toasts).await;
+            }
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
@@ -2741,6 +2781,26 @@ async fn handle_ui_command(
                 st.command_output = None;
                 extracted
             };
+            let expand_changed = {
+                let mut st = state.lock().await;
+                let cwd = st
+                    .sessions
+                    .get(&key)
+                    .map(|sv| sv.cwd.clone())
+                    .unwrap_or_default();
+                if !extension && !cwd.is_empty() && !st.is_conversations_cwd(&cwd) {
+                    let root = st.projects.root(&cwd).to_string();
+                    let project = st.projects.0.entry(root).or_default();
+                    let changed = project.collapsed != Some(false);
+                    project.collapsed = Some(false);
+                    changed
+                } else {
+                    false
+                }
+            };
+            if expand_changed {
+                save_projects(ui, pool, state, toasts).await;
+            }
             sync_sidebar(ui, state).await;
             sync_active_chat(ui, state, false).await;
             sync_footer(ui, state).await;
@@ -4241,10 +4301,16 @@ async fn handle_ui_command(
             default_trust,
             max_idle_workers,
             pi_path,
+            model_name_style,
         } => {
             let (cwd, theme_mode) = {
                 let st = state.lock().await;
                 (st.active_cwd(), st.theme_mode.clone())
+            };
+            let model_name_style = if model_name_style == "id" {
+                "id"
+            } else {
+                "name"
             };
             let max_idle_num: u64 = max_idle_workers.trim().parse().unwrap_or(6).max(1);
             let mut settings_patch = json!({
@@ -4271,6 +4337,7 @@ async fn handle_ui_command(
             };
             let desktop_patch = json!({
                 "theme": theme_mode,
+                "modelNameStyle": model_name_style,
                 "maxIdleWorkers": max_idle_num,
                 "piPath": pi_path.trim(),
             });
@@ -4299,6 +4366,7 @@ async fn handle_ui_command(
                         st.config = cfg;
                         st.sync_desktop_config();
                         drop(st);
+                        sync_all(&ui_c, &state_c).await;
                         sync_settings(&ui_c, &state_c).await;
                     }
                     Err(e) => {
@@ -5751,22 +5819,34 @@ async fn refresh_session_messages(
     ui: &Weak<MainWindow>,
     session_key: &str,
 ) {
-    if let Ok(resp) = worker.call(json!({ "type": "get_messages" })).await
+    let entries = worker
+        .call(json!({ "type": "get_entries" }))
+        .await
+        .ok()
+        .filter(|r| r.success)
+        .and_then(|r| r.data);
+    let orchestrated = entries
+        .as_ref()
+        .map(pi_desktop::state::orchestrated_assistants_from_entries)
+        .unwrap_or_default();
+    let history = entries
+        .as_ref()
+        .and_then(pi_desktop::state::messages_from_entries);
+    let messages = if let Some(messages) = history {
+        Some(messages)
+    } else if let Ok(resp) = worker.call(json!({ "type": "get_messages" })).await
         && resp.success
-        && let Some(arr) = resp
-            .data
-            .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
     {
-        let orchestrated = worker
-            .call(json!({ "type": "get_entries" }))
-            .await
-            .ok()
-            .filter(|r| r.success)
-            .and_then(|r| r.data)
-            .map(|d| pi_desktop::state::orchestrated_assistants_from_entries(&d))
-            .unwrap_or_default();
+        resp.data
+            .and_then(|d| d.get("messages").and_then(|m| m.as_array()).cloned())
+    } else {
+        None
+    };
+    if let Some(arr) = messages {
         if let Some(sv) = state.lock().await.sessions.get_mut(session_key) {
+            let previous_limit = sv.visible_turn_limit;
             sv.load_messages_from_rpc_with_orchestration(&arr, &orchestrated);
+            sv.visible_turn_limit = previous_limit.max(pi_desktop::state::INITIAL_VISIBLE_TURNS);
             refresh_session_file_signature(sv);
         }
         sync_active_chat(ui, state, true).await;
@@ -5988,7 +6068,7 @@ mod window_tests {
             }),
             ..Default::default()
         });
-        let (label, level) = orchestration_display(&sv).unwrap();
+        let (label, level) = orchestration_display(&st, &sv).unwrap();
         assert!(label.contains("fixture/plan"));
         assert_eq!(level.as_deref(), Some("low"));
         assert_eq!(
@@ -6030,6 +6110,7 @@ mod window_tests {
         assert!(row.context_label.contains("fixture/plan"));
         assert_ne!(turn_model_label(true, "fixture/exec"), "fixture/exec");
         assert!(!turn_model_label(true, "fixture/exec").is_empty());
+        // Let turn metadata keep the raw model id; display-mode resolution uses a fixture.
         assert_eq!(turn_model_label(false, "fixture/exec"), "fixture/exec");
         // Turning off reasoning hides the effort panel and retains direct selection.
         st.sessions
@@ -6233,7 +6314,7 @@ mod window_tests {
         assert_eq!(out[1].role, "assistant");
         assert_eq!(out[1].label, "visible answer");
         assert_eq!(out[1].kind, "message");
-        assert!(out[1].process_summary.contains("bash"));
+        assert_eq!(out[1].process_summary, "过程 · 思考 · bash");
         assert!(!out[1].label.contains("hidden thought"));
         assert!(!out[1].process_summary.contains("hidden thought"));
         let items = &out[1].process_items;
@@ -6241,9 +6322,12 @@ mod window_tests {
         let thinking = &items[0];
         assert_eq!(thinking.kind, "thinking");
         assert!(thinking.detail.contains("hidden thought"));
+        assert!(!thinking.detail_long);
+        assert_eq!(thinking.summary, "hidden thought");
         let tool = &items[1];
         assert_eq!(tool.kind, "tool");
         assert_eq!(tool.title, "bash");
+        assert_eq!(tool.entry_id, "r1");
         assert!(tool.detail.contains("echo hi"));
         assert!(tool.detail.contains("tool output"));
     }
@@ -6267,15 +6351,24 @@ mod window_tests {
         }]);
         let mut out = Vec::new();
         super::flatten_tree_nodes(tree.as_array().unwrap(), 0, "a1", &HashMap::new(), &mut out);
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].entry_id, "u1");
-        assert_eq!(out[0].depth, 0);
-        assert_eq!(out[1].entry_id, "a1");
-        assert_eq!(out[1].depth, 1);
-        assert_eq!(out[1].label, "");
-        assert_eq!(out[1].kind, "process");
-        assert_eq!(out[1].process_items.len(), 2);
-        assert!(!out.iter().any(|n| n.entry_id == "m0"));
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].entry_id, "m0");
+        assert_eq!(out[0].kind, "group");
+        assert_eq!(out[0].process_items.len(), 1);
+        assert_eq!(out[0].process_items[0].entry_id, "m0");
+        assert_eq!(out[1].entry_id, "u1");
+        assert_eq!(out[1].depth, 0);
+        assert_eq!(out[2].entry_id, "a1");
+        assert_eq!(out[2].depth, 1);
+        assert_eq!(out[2].kind, "group");
+        assert_eq!(out[2].process_items.len(), 3);
+        assert!(
+            out[2]
+                .process_items
+                .iter()
+                .any(|item| item.entry_id == "a1")
+        );
+        assert!(out[2].is_leaf);
     }
 
     #[test]
@@ -7001,11 +7094,7 @@ fn default_model_display_labels(
         return (empty_label.to_string(), String::new());
     }
     let mut prov_label = provider_id.to_string();
-    let mut model_label = if model_id.is_empty() {
-        "(default)".to_string()
-    } else {
-        model_id.to_string()
-    };
+    let mut display_name: Option<String> = None;
     if let Some(p) = st
         .models_catalog
         .providers
@@ -7018,7 +7107,7 @@ fn default_model_display_labels(
         if let Some(m) = p.models.iter().find(|m| m.id == model_id)
             && !m.name.trim().is_empty()
         {
-            model_label = m.name.clone();
+            display_name = Some(m.name.clone());
         }
     } else if let Some(sv) = st.active_session()
         && let Some(m) = sv
@@ -7026,8 +7115,13 @@ fn default_model_display_labels(
             .iter()
             .find(|m| m.provider == provider_id && m.id == model_id)
     {
-        model_label = m.display_name().to_string();
+        display_name = Some(m.display_name().to_string());
     }
+    let model_label = if model_id.is_empty() {
+        "(default)".to_string()
+    } else {
+        st.model_label(Some(provider_id), model_id, display_name.as_deref())
+    };
     (model_label, prov_label)
 }
 
@@ -7090,11 +7184,11 @@ fn build_settings_model_options(st: &AppState, target: &str, query: &str) -> Vec
                         provider: m.provider.clone(),
                         provider_label: plabel.clone(),
                         id: m.id.clone(),
-                        name: if m.name.trim().is_empty() {
-                            m.id.clone()
-                        } else {
-                            m.name.clone()
-                        },
+                        name: st.model_label(
+                            Some(&m.provider),
+                            &m.id,
+                            (!m.name.trim().is_empty()).then_some(m.name.as_str()),
+                        ),
                         context_window: m.context_window,
                         reasoning: m.reasoning,
                         images: m.input.iter().any(|x| x == "image"),
@@ -7137,7 +7231,7 @@ fn build_settings_model_options(st: &AppState, target: &str, query: &str) -> Vec
                     provider: m.provider.clone(),
                     provider_label: plabel,
                     id: m.id.clone(),
-                    name: m.display_name().to_string(),
+                    name: st.model_label(Some(&m.provider), &m.id, Some(m.display_name())),
                     context_window: m.context_window,
                     reasoning: m.reasoning,
                     images: m.input.iter().any(|x| x == "image"),
@@ -7302,13 +7396,13 @@ fn orchestration_plan(sv: &SessionViewState) -> Option<&OrchestrationPlan> {
         .filter(|p| !p.model.is_empty())
 }
 
-fn orchestration_display(sv: &SessionViewState) -> Option<(String, Option<String>)> {
+fn orchestration_display(st: &AppState, sv: &SessionViewState) -> Option<(String, Option<String>)> {
     orchestration(sv).map(|o| {
         (
             format!(
                 "{} · {}{}",
-                role_label(&o.role),
-                o.model,
+                tr("Orchestrator", "编排器"),
+                st.model_label_for_ref(&o.model),
                 if o.unavailable {
                     tr(" (unavailable)", "（不可用）")
                 } else {
@@ -7320,20 +7414,11 @@ fn orchestration_display(sv: &SessionViewState) -> Option<(String, Option<String
     })
 }
 
-fn turn_model_label<'a>(orchestrated: bool, fallback: &'a str) -> &'a str {
+fn turn_model_label(orchestrated: bool, fallback: &str) -> String {
     if orchestrated {
-        tr("Orchestrator", "多角色调度")
+        tr("Orchestrator", "编排器").to_string()
     } else {
-        fallback
-    }
-}
-
-pub(super) fn role_label(role: &str) -> &'static str {
-    match role {
-        "plan" => tr("Planning", "规划"),
-        "executor" => tr("Executor", "执行"),
-        "review" => tr("Review", "审查"),
-        _ => tr("Unknown role", "未知角色"),
+        fallback.to_string()
     }
 }
 
@@ -7414,7 +7499,7 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
         && (q.is_empty()
             || "orchestrator".contains(&q)
             || q.contains("orchestrator")
-            || tr("Orchestrator", "多角色调度").to_lowercase().contains(&q))
+            || tr("Orchestrator", "编排器").to_lowercase().contains(&q))
     {
         rows.push(ModelOptionItem {
             row_kind: SharedString::from("model"),
@@ -7423,23 +7508,21 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
             provider_expanded: true,
             provider_model_count: 0,
             id: SharedString::from("orchestrator"),
-            name: SharedString::from(match orchestration(sv) {
-                Some(o) => format!(
-                    "{} · {}",
-                    tr("Orchestrator", "多角色调度"),
-                    role_label(&o.role)
-                ),
-                None => tr("Orchestrator", "多角色调度").to_string(),
-            }),
+            name: SharedString::from(tr("Orchestrator", "编排器")),
             effort_label: SharedString::from(""),
             context_label: SharedString::from(match orchestration_plan(sv) {
                 Some(p) if p.unavailable => {
-                    format!("{} · {}", p.model, tr("Unavailable", "不可用"))
+                    format!(
+                        "{} · {}",
+                        st.model_label_for_ref(&p.model),
+                        tr("Unavailable", "不可用")
+                    )
                 }
                 Some(p) => {
+                    let model = st.model_label_for_ref(&p.model);
                     let mut label = match p.thinking_level.as_deref() {
-                        Some(level) => format!("{} · {}", p.model, thinking_level_display(level)),
-                        None => p.model.clone(),
+                        Some(level) => format!("{model} · {}", thinking_level_display(level)),
+                        None => model,
                     };
                     if p.effort_override.is_some() {
                         label.push_str(&format!(" · {}", tr("Temporary", "临时")));
@@ -7447,12 +7530,15 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
                     label
                 }
                 None => match orchestration(sv) {
-                    Some(o) => match o.thinking_level.as_deref() {
-                        Some(level) => {
-                            format!("{} · {}", o.model, thinking_level_display(level))
+                    Some(o) => {
+                        let model = st.model_label_for_ref(&o.model);
+                        match o.thinking_level.as_deref() {
+                            Some(level) => {
+                                format!("{model} · {}", thinking_level_display(level))
+                            }
+                            None => model,
                         }
-                        None => o.model.clone(),
-                    },
+                    }
                     None => tr("Planning → Execution → Review", "规划 → 执行 → 复查").to_string(),
                 },
             }),
@@ -7506,7 +7592,11 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
                     provider_expanded: true,
                     provider_model_count: 0,
                     id: SharedString::from(m.id.clone()),
-                    name: SharedString::from(m.display_name().to_string()),
+                    name: SharedString::from(st.model_label(
+                        Some(&m.provider),
+                        &m.id,
+                        Some(m.display_name()),
+                    )),
                     effort_label: SharedString::from(effort_label),
                     context_label: SharedString::from(if m.context_window > 0 {
                         format_compact_tokens(m.context_window)
@@ -7853,11 +7943,11 @@ async fn sync_models_catalog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>
                 models.push(CatalogModelItem {
                     provider: SharedString::from(m.provider.clone()),
                     id: SharedString::from(m.id.clone()),
-                    name: SharedString::from(if m.name.is_empty() {
-                        m.id.clone()
-                    } else {
-                        m.name.clone()
-                    }),
+                    name: SharedString::from(st.model_label(
+                        Some(&m.provider),
+                        &m.id,
+                        (!m.name.trim().is_empty()).then_some(m.name.as_str()),
+                    )),
                     context_label: SharedString::from(format_compact_tokens(m.context_window)),
                     max_tokens_label: SharedString::from(format_compact_tokens(m.max_tokens)),
                     reasoning: m.reasoning,
@@ -7903,6 +7993,7 @@ const TREE_DETAIL_CHAR_LIMIT: usize = 12_000;
 
 #[derive(Clone, Default)]
 struct TreeToolResult {
+    entry_id: String,
     output: String,
     is_error: bool,
 }
@@ -7914,10 +8005,16 @@ struct TreeRowData {
     is_leaf: bool,
     role: String,
     label: String,
+    label_long: bool,
     kind: String,
     checkpoint: bool,
+    internal: bool,
     process_summary: String,
     process_items: Vec<TreeProcessItem>,
+}
+
+fn tree_text_long(text: &str) -> bool {
+    text.chars().count() > 280 || text.lines().count() > 4
 }
 
 fn clip_tree_text(text: &str, max_chars: usize) -> String {
@@ -8087,16 +8184,25 @@ fn tree_assistant_content(
                         .and_then(|a| serde_json::to_string_pretty(a).ok())
                         .unwrap_or_default();
                     let result = results.get(id);
+                    let tool_detail = tree_tool_detail(&args_json, result);
                     process.push(TreeProcessItem {
                         kind: "tool".into(),
+                        entry_id: SharedString::from(
+                            result.map(|r| r.entry_id.as_str()).unwrap_or_default(),
+                        ),
                         title: SharedString::from(if name.is_empty() {
                             tr("Tool", "工具")
                         } else {
                             name
                         }),
                         summary: SharedString::from(tree_tool_args_summary(name, args)),
-                        detail: SharedString::from(tree_tool_detail(&args_json, result)),
+                        detail: SharedString::from(clip_tree_text(
+                            &tool_detail,
+                            TREE_DETAIL_CHAR_LIMIT,
+                        )),
+                        detail_long: tree_text_long(&tool_detail),
                         is_error: result.is_some_and(|res| res.is_error),
+                        checkpoint: false,
                     });
                 }
                 _ => {}
@@ -8109,7 +8215,15 @@ fn tree_assistant_content(
         } else {
             thinking_parts.join("\n\n")
         };
+        let preview = detail
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(|line| clip_tree_text(line, 72))
+            .unwrap_or_default();
+        process[idx].summary = SharedString::from(preview);
         process[idx].detail = SharedString::from(clip_tree_text(&detail, TREE_DETAIL_CHAR_LIMIT));
+        process[idx].detail_long = tree_text_long(&detail);
     }
     (text_parts.join("\n\n"), process)
 }
@@ -8180,6 +8294,11 @@ fn collect_tree_tool_result(entry: &Value, out: &mut HashMap<String, TreeToolRes
     out.insert(
         id.to_string(),
         TreeToolResult {
+            entry_id: entry
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             output: tree_content_text(msg.get("content")),
             is_error: msg.get("isError").and_then(Value::as_bool).unwrap_or(false),
         },
@@ -8224,9 +8343,6 @@ fn tree_compaction_row(tokens: u64) -> TreeRowData {
 }
 
 fn tree_custom_message_row(entry: &Value, display: bool) -> Option<TreeRowData> {
-    if !display {
-        return None;
-    }
     let custom_type = entry
         .get("customType")
         .and_then(Value::as_str)
@@ -8247,6 +8363,7 @@ fn tree_custom_message_row(entry: &Value, display: bool) -> Option<TreeRowData> 
         role,
         label,
         kind: "entry".into(),
+        internal: !display,
         ..Default::default()
     })
 }
@@ -8265,9 +8382,8 @@ fn tree_row_from_entry(
                     let text = text.trim();
                     let label = if text.is_empty() {
                         if images == 0 {
-                            return None;
-                        }
-                        if images == 1 {
+                            String::new()
+                        } else if images == 1 {
                             tr("1 image", "1 张图片").to_string()
                         } else {
                             format!("{images} {}", tr("images", "张图片"))
@@ -8285,10 +8401,12 @@ fn tree_row_from_entry(
                             clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
                         )
                     };
+                    let empty = label.is_empty();
                     Some(TreeRowData {
                         role: "user".into(),
                         label,
                         kind: "message".into(),
+                        internal: empty,
                         ..Default::default()
                     })
                 }
@@ -8296,38 +8414,29 @@ fn tree_row_from_entry(
                     let (text, process_items) = tree_assistant_content(msg.get("content"), results);
                     let text = text.trim();
                     let process_summary = tree_process_summary(&process_items);
-                    if text.is_empty() && process_items.is_empty() {
-                        let error = msg
-                            .get("errorMessage")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        if error.is_empty() {
-                            return None;
-                        }
-                        return Some(TreeRowData {
-                            role: "assistant".into(),
-                            label: clip_tree_text(error, TREE_MESSAGE_CHAR_LIMIT),
-                            kind: "message".into(),
-                            ..Default::default()
-                        });
-                    }
-                    let label = if text.is_empty() {
-                        String::new()
-                    } else {
+                    let error = msg
+                        .get("errorMessage")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let label = if !text.is_empty() {
                         clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
-                    };
-                    let kind = if process_items.is_empty() {
-                        "message"
-                    } else if label.is_empty() {
-                        "process"
+                    } else if !error.is_empty() {
+                        clip_tree_text(error, TREE_MESSAGE_CHAR_LIMIT)
                     } else {
-                        "message"
+                        String::new()
                     };
+                    let kind = if process_items.is_empty() || !label.is_empty() {
+                        "message"
+                    } else {
+                        "process"
+                    };
+                    let internal = label.is_empty() && process_items.is_empty();
                     Some(TreeRowData {
                         role: "assistant".into(),
                         label,
                         kind: kind.into(),
+                        internal,
                         process_summary,
                         process_items,
                         ..Default::default()
@@ -8339,16 +8448,49 @@ fn tree_row_from_entry(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    if command.is_empty() {
-                        return None;
-                    }
                     Some(TreeRowData {
                         role: "bash".into(),
                         label: format!("$ {}", clip_tree_text(command, TREE_MESSAGE_CHAR_LIMIT)),
                         kind: "entry".into(),
+                        internal: command.is_empty(),
                         ..Default::default()
                     })
                 }
+                "toolResult" => {
+                    let output = tree_content_text(msg.get("content"));
+                    let tool = msg
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let label = if output.trim().is_empty() {
+                        tool.to_string()
+                    } else {
+                        clip_tree_text(output.trim(), TREE_MESSAGE_CHAR_LIMIT)
+                    };
+                    let role = if tool.is_empty() {
+                        tr("Tool", "工具").to_string()
+                    } else {
+                        format!("{} · {tool}", tr("Tool", "工具"))
+                    };
+                    Some(TreeRowData {
+                        role,
+                        label,
+                        kind: "entry".into(),
+                        internal: true,
+                        ..Default::default()
+                    })
+                }
+                "system" => Some(TreeRowData {
+                    role: tr("System", "系统").into(),
+                    label: clip_tree_text(
+                        &tree_content_text(msg.get("content")),
+                        TREE_MESSAGE_CHAR_LIMIT,
+                    ),
+                    kind: "entry".into(),
+                    internal: true,
+                    ..Default::default()
+                }),
                 "custom" => tree_custom_message_row(
                     msg,
                     msg.get("display").and_then(Value::as_bool).unwrap_or(false),
@@ -8362,7 +8504,13 @@ fn tree_row_from_entry(
                 "compactionSummary" => Some(tree_compaction_row(
                     msg.get("tokensBefore").and_then(Value::as_u64).unwrap_or(0),
                 )),
-                _ => None,
+                _ => Some(TreeRowData {
+                    role: tr("Message", "消息").into(),
+                    label: role.to_string(),
+                    kind: "entry".into(),
+                    internal: true,
+                    ..Default::default()
+                }),
             }
         }
         "custom" => match entry
@@ -8389,7 +8537,13 @@ fn tree_row_from_entry(
                 kind: "memory".into(),
                 ..Default::default()
             }),
-            _ => None,
+            other => Some(TreeRowData {
+                role: tr("Extension", "扩展").into(),
+                label: if other.is_empty() { "custom" } else { other }.into(),
+                kind: "entry".into(),
+                internal: true,
+                ..Default::default()
+            }),
         },
         "compaction" => Some(tree_compaction_row(
             entry
@@ -8410,7 +8564,71 @@ fn tree_row_from_entry(
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         ),
-        _ => None,
+        "model_change" => Some(TreeRowData {
+            role: tr("Model", "模型").into(),
+            label: entry
+                .get("modelId")
+                .and_then(Value::as_str)
+                .map(|id| match entry.get("provider").and_then(Value::as_str) {
+                    Some(p) if !p.is_empty() => format!("{p}/{id}"),
+                    _ => id.to_string(),
+                })
+                .unwrap_or_default(),
+            kind: "entry".into(),
+            internal: true,
+            ..Default::default()
+        }),
+        "thinking_level_change" => Some(TreeRowData {
+            role: tr("Thinking", "思考").into(),
+            label: entry
+                .get("thinkingLevel")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            kind: "entry".into(),
+            internal: true,
+            ..Default::default()
+        }),
+        "label" => Some(TreeRowData {
+            role: tr("Label", "标签").into(),
+            label: entry
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            kind: "entry".into(),
+            internal: true,
+            ..Default::default()
+        }),
+        "context_edit" => Some(TreeRowData {
+            role: tr("Context edit", "上下文编辑").into(),
+            label: entry
+                .get("targetId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            kind: "entry".into(),
+            internal: true,
+            ..Default::default()
+        }),
+        "usage" => Some(TreeRowData {
+            role: tr("Usage", "用量").into(),
+            label: entry
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            kind: "entry".into(),
+            internal: true,
+            ..Default::default()
+        }),
+        other => Some(TreeRowData {
+            role: tr("State", "状态").into(),
+            label: other.to_string(),
+            kind: "entry".into(),
+            internal: true,
+            ..Default::default()
+        }),
     }
 }
 
@@ -8491,15 +8709,6 @@ fn build_nested_tree(
     (nodes, roots)
 }
 
-fn append_tree_process_row(out: &mut [TreeRowData], target_idx: usize, row: &TreeRowData) {
-    let target = &mut out[target_idx];
-    target
-        .process_items
-        .extend(row.process_items.iter().cloned());
-    target.process_summary = tree_process_summary(&target.process_items);
-    target.is_leaf |= row.is_leaf;
-}
-
 fn collect_visible_tree_rows(
     nodes: &[RawTreeNode],
     roots: &[usize],
@@ -8507,37 +8716,95 @@ fn collect_visible_tree_rows(
     leaf_id: &str,
     out: &mut Vec<TreeRowData>,
 ) {
-    let mut stack: Vec<(usize, i32, Option<usize>)> =
-        roots.iter().rev().map(|&idx| (idx, depth, None)).collect();
-    while let Some((idx, depth, parent_process)) = stack.pop() {
+    let mut stack: Vec<(usize, i32)> = roots.iter().rev().map(|&idx| (idx, depth)).collect();
+    let mut rows = Vec::new();
+    while let Some((idx, depth)) = stack.pop() {
         let node = &nodes[idx];
         let mut child_depth = depth;
-        let child_process;
         if let Some(row) = &node.row {
-            let merge_into_parent =
-                row.kind == "process" && parent_process.is_some() && node.children.len() <= 1;
-            if merge_into_parent {
-                let target_idx = parent_process.unwrap();
-                let mut merged = row.clone();
-                merged.is_leaf = node.id == leaf_id;
-                append_tree_process_row(out, target_idx, &merged);
-                child_process = (node.children.len() == 1).then_some(target_idx);
-            } else {
-                let mut new_row = row.clone();
-                new_row.entry_id = node.id.clone();
-                new_row.depth = depth;
-                new_row.is_leaf = node.id == leaf_id;
-                let has_process = !new_row.process_summary.is_empty();
-                let new_idx = out.len();
-                out.push(new_row);
-                child_depth = depth + 1;
-                child_process = (has_process && node.children.len() == 1).then_some(new_idx);
-            }
-        } else {
-            child_process = parent_process.filter(|_| node.children.len() == 1);
+            let mut new_row = row.clone();
+            new_row.entry_id = node.id.clone();
+            new_row.depth = depth;
+            new_row.is_leaf = node.id == leaf_id;
+            new_row.label_long = tree_text_long(&new_row.label);
+            let structural = !new_row.internal;
+            rows.push(new_row);
+            child_depth = depth + if structural { 1 } else { 0 };
         }
         for &child in node.children.iter().rev() {
-            stack.push((child, child_depth, child_process));
+            stack.push((child, child_depth));
+        }
+    }
+    // Tool results are shown as folded process rows inside their assistant
+    // message. They remain jump targets through the process item instead of
+    // occupying standalone rows in the session tree.
+    let absorbed: HashSet<String> = rows
+        .iter()
+        .flat_map(|row| row.process_items.iter())
+        .filter(|item| !item.entry_id.is_empty())
+        .map(|item| item.entry_id.to_string())
+        .collect();
+    rows.retain(|row| !absorbed.contains(row.entry_id.as_str()));
+
+    // Every non-message run between two visible messages shares one disclosure
+    // row. Keep each underlying entry as a process item for expanded navigation.
+    let mut pending: Option<TreeRowData> = None;
+    for mut row in rows {
+        let visible_message = row.kind == "message" && !row.label.is_empty();
+        if visible_message {
+            if let Some(group) = pending.take() {
+                out.push(group);
+            }
+            out.push(row);
+            continue;
+        }
+        // Every non-message entry between visible messages, including
+        // checkpoints, shares one disclosure row. Checkpoint revert remains
+        // available on the expanded process item.
+        let group = pending.get_or_insert_with(|| TreeRowData {
+            entry_id: row.entry_id.clone(),
+            depth: row.depth,
+            role: tr("Activity", "过程").into(),
+            kind: "group".into(),
+            ..Default::default()
+        });
+        group.is_leaf |= row.is_leaf;
+        if row.kind == "message" {
+            row.process_items.clear();
+            row.process_summary.clear();
+        }
+        let (kind, title) = if row.kind == "process" {
+            ("thinking", tr("Thought", "思考").to_string())
+        } else {
+            ("entry", row.role.clone())
+        };
+        let summary = if row.kind == "process" {
+            row.process_summary.clone()
+        } else {
+            row.label.clone()
+        };
+        group.process_items.push(TreeProcessItem {
+            kind: kind.into(),
+            entry_id: row.entry_id.clone().into(),
+            title: title.into(),
+            summary: summary.into(),
+            detail: row.label.into(),
+            detail_long: row.label_long,
+            checkpoint: row.checkpoint,
+            ..Default::default()
+        });
+        group.process_items.append(&mut row.process_items);
+    }
+    if let Some(group) = pending {
+        out.push(group);
+    }
+    for row in out.iter_mut() {
+        if row.kind == "group" {
+            row.process_summary = tr("Activity", "过程").to_string()
+                + " · "
+                + &row.process_items.len().to_string()
+                + " "
+                + &tr("items", "项");
         }
     }
 }
@@ -8659,7 +8926,7 @@ async fn cleanup_draft_key(
     state: &Arc<Mutex<AppState>>,
     key: Option<String>,
 ) {
-    let old_key = {
+    let abandoned_key = {
         let mut st = state.lock().await;
         let Some(k) = key else {
             return;
@@ -8668,14 +8935,23 @@ async fn cleanup_draft_key(
             && st.sessions.get(&k).is_some_and(|sv| {
                 !sv.has_sent_message && sv.messages.is_empty() && !sv.is_streaming
             });
-        if is_abandoned {
+        if !is_abandoned {
+            return;
+        }
+        let empty = st
+            .sessions
+            .get(&k)
+            .is_some_and(|sv| sv.draft_text.is_empty() && sv.attachments.is_empty());
+        if empty {
             st.sessions.remove(&k);
             Some(k)
         } else {
+            // Keep the session and its worker while an unsent draft is preserved;
+            // New Conversation in the same scope reuses it.
             None
         }
     };
-    if let Some(k) = old_key {
+    if let Some(k) = abandoned_key {
         let pool_c = pool.clone();
         tokio::spawn(async move {
             pool_c.remove_worker(&k).await;
@@ -9208,15 +9484,20 @@ async fn prepare_chat_update(
                 .or_else(|| st.branches.get(root_cwd).cloned())
                 .or_else(|| pi_desktop::workspace::detect_git_branch(root_cwd))
                 .unwrap_or_default();
-            let orchestration = orchestration_display(sv);
+            let orchestration = orchestration_display(&st, sv);
             let model_label = match &orchestration {
                 Some((label, _)) => label.clone(),
                 None => sv
                     .state
                     .model
                     .as_ref()
-                    .map(|m| m.display_name().to_string())
-                    .or_else(|| sv.telemetry.model.clone())
+                    .map(|m| st.model_label(Some(&m.provider), &m.id, Some(m.display_name())))
+                    .or_else(|| {
+                        sv.telemetry
+                            .model
+                            .as_deref()
+                            .map(|raw| st.model_label_for_ref(raw))
+                    })
                     .unwrap_or_else(|| tr("No model", "未选择模型").to_string()),
             };
             let supports_reasoning = match &orchestration {
@@ -9249,6 +9530,12 @@ async fn prepare_chat_update(
                 && !sv.has_sent_message
                 && sv.messages.is_empty()
                 && !sv.is_streaming;
+            let mut raw_messages = sv.messages.clone();
+            for message in &mut raw_messages {
+                if message.role == "assistant" && !message.model_label.is_empty() {
+                    message.model_label = st.model_label_for_ref(&message.model_label);
+                }
+            }
             ChatSnapshot {
                 session_key: sv.session_key.clone(),
                 has_session: true,
@@ -9275,7 +9562,7 @@ async fn prepare_chat_update(
                 ),
                 steering: sv.steering_queue.clone(),
                 follow_up: sv.follow_up_queue.clone(),
-                raw_messages: sv.messages.clone(),
+                raw_messages,
                 visible_turn_limit: if sv.visible_turn_limit == 0 {
                     pi_desktop::state::INITIAL_VISIBLE_TURNS
                 } else {
@@ -10906,10 +11193,9 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 }
 
 async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
-    let (range, data) = {
-        let st = state.lock().await;
-        (st.analytics_range.clone(), st.analytics.clone())
-    };
+    let st_guard = state.lock().await;
+    let range = st_guard.analytics_range.clone();
+    let data = st_guard.analytics.clone();
     let t = &data.totals;
     let total_comp = (t.input_tokens + t.cache_read_tokens + t.cache_write_tokens + t.output_tokens)
         .max(1) as f32;
@@ -10956,7 +11242,7 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .iter()
         .take(10)
         .map(|m| BreakdownRowItem {
-            title: SharedString::from(m.model_key.clone()),
+            title: SharedString::from(st_guard.model_label_for_ref(&m.model_key)),
             subtitle: SharedString::from(format!(
                 "{} msgs · CH {:.0}%",
                 m.messages,
@@ -11056,6 +11342,7 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         format_compact_tokens(t.cache_write_tokens),
         format_compact_tokens(t.output_tokens)
     );
+    drop(st_guard);
 
     let _ = slint::invoke_from_event_loop({
         let ui = ui.clone();
@@ -11345,6 +11632,7 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     let crit_at = (st.status_bar_config.context_crit_at as i32).to_string();
     let agent_dir = st.config.agent_dir.clone();
     let theme_mode = st.theme_mode.clone();
+    let model_name_style = st.model_name_style.clone();
     let mcp_json =
         serde_json::to_string_pretty(&st.config.global_mcp).unwrap_or_else(|_| "{}".to_string());
     drop(st);
@@ -11355,6 +11643,7 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             if let Some(u) = ui.upgrade() {
                 u.set_settings_agent_dir(SharedString::from(agent_dir));
                 u.set_theme_mode(SharedString::from(theme_mode));
+                u.set_settings_model_name_style(SharedString::from(model_name_style));
                 u.set_settings_provider_options(ModelRc::from(Rc::new(VecModel::from(
                     provider_options,
                 ))));
@@ -11834,4 +12123,202 @@ async fn sync_composer_from_active(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppS
             }
         }
     });
+}
+
+#[cfg(test)]
+mod ui_change_tests {
+    use super::*;
+
+    #[test]
+    fn model_name_style_switches_all_visible_labels_between_name_and_id() {
+        use pi_desktop::protocol::{
+            BridgeModelCatalogItem, BridgeModelsCatalog, BridgeProviderCatalogItem,
+        };
+        let mut st = AppState::default();
+        st.models_catalog = BridgeModelsCatalog {
+            providers: vec![BridgeProviderCatalogItem {
+                id: "p1".into(),
+                name: "Provider One".into(),
+                models: vec![BridgeModelCatalogItem {
+                    provider: "p1".into(),
+                    id: "model-id-1".into(),
+                    name: "Friendly Model".into(),
+                    is_available: true,
+                    is_enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            st.model_label(Some("p1"), "model-id-1", None),
+            "Friendly Model"
+        );
+        assert_eq!(st.model_label_for_ref("p1/model-id-1"), "Friendly Model");
+        st.model_name_style = "id".into();
+        assert_eq!(
+            st.model_label(Some("p1"), "model-id-1", Some("Friendly Model")),
+            "model-id-1"
+        );
+        assert_eq!(st.model_label_for_ref("p1/model-id-1"), "model-id-1");
+        let (label, _) = default_model_display_labels(&st, "p1", "model-id-1", "Automatic");
+        assert_eq!(label, "model-id-1");
+    }
+
+    #[test]
+    fn notification_body_only_exposes_completion_category() {
+        let st = AppState::default();
+        let mut sv = SessionViewState::new("test".into(), String::new(), None);
+        sv.load_messages_from_rpc(&[json!({
+            "role": "assistant",
+            "content": "sensitive detailed response body"
+        })]);
+        sv.messages[0].is_error = false;
+        let (_, body) = session_notification(&st, &sv);
+        assert!(body == "Completed" || body == "已完成", "unexpected {body}");
+        assert!(!body.contains("sensitive"));
+        sv.messages[0].is_error = true;
+        sv.messages[0].error_message = "provider stack trace".into();
+        let (_, body) = session_notification(&st, &sv);
+        assert!(body == "Failed" || body == "失败", "unexpected {body}");
+        assert!(!body.contains("stack trace"));
+        sv.messages[0].is_error = false;
+        sv.messages[0].error_message.clear();
+        sv.messages[0].meta_line = "aborted".into();
+        let (_, body) = session_notification(&st, &sv);
+        assert!(body == "Cancelled" || body == "已中止", "unexpected {body}");
+    }
+
+    #[tokio::test]
+    async fn new_chat_preserves_unsent_draft_and_expands_collapsed_project() {
+        let dir = std::env::temp_dir().join(format!("pi-new-chat-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let (events, _rx) = mpsc::unbounded_channel();
+        let pool = Arc::new(SessionPool::new(
+            dir.join("missing-pi"),
+            None,
+            dir.clone(),
+            1,
+            vec![("PI_CODING_AGENT_DIR".into(), cwd.clone())],
+            events,
+        ));
+        let mut st = AppState::default();
+        st.config.agent_dir = cwd.clone();
+        let mut draft = SessionViewState::new("ephemeral:keep".into(), cwd.clone(), None);
+        draft.draft_text = "still editing".into();
+        st.sessions.insert("ephemeral:keep".into(), draft);
+        st.active_session_key = Some("ephemeral:keep".into());
+        let mut project = pi_desktop::projects::Project::default();
+        project.collapsed = Some(true);
+        st.projects.0.insert(cwd.clone(), project);
+        let state = Arc::new(Mutex::new(st));
+        let ui = Weak::<MainWindow>::default();
+        let toasts = Arc::default();
+        let input = Arc::default();
+        let (tx, _commands) = mpsc::unbounded_channel();
+        handle_ui_command(
+            UiCommand::NewChatInProject(cwd.clone()),
+            &ui,
+            &pool,
+            &state,
+            &toasts,
+            &input,
+            &tx,
+        )
+        .await;
+        {
+            let st = state.lock().await;
+            assert_eq!(st.projects.0[&cwd].collapsed, Some(false));
+            assert_eq!(st.active_session_key.as_deref(), Some("ephemeral:keep"));
+            assert_eq!(st.sessions["ephemeral:keep"].draft_text, "still editing");
+        }
+        cleanup_draft_key(&pool, &state, Some("ephemeral:keep".into())).await;
+        assert!(state.lock().await.sessions.contains_key("ephemeral:keep"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_summary_is_retained_and_full_history_crosses_compaction() {
+        let mut sv = SessionViewState::new("test".into(), String::new(), None);
+        sv.apply_event(&json!({
+            "type": "compaction_end",
+            "result": {"summary": "full compacted summary", "tokensBefore": 1200}
+        }));
+        assert_eq!(sv.messages.len(), 1);
+        assert_eq!(sv.messages[0].role, "compaction");
+        assert_eq!(sv.messages[0].text, "full compacted summary");
+        assert_eq!(sv.messages[0].meta_line, "1.2k tok");
+        assert!(!sv.messages[0].text.contains("1.2k"));
+        let entries = json!({
+            "leafId": "u2",
+            "entries": [
+                {"id":"u1","parentId":null,"type":"message","message":{"role":"user","content":"before"}},
+                {"id":"c1","parentId":"u1","type":"compaction","summary":"complete summary text","tokensBefore":900,"timestamp":"2025-01-01T00:00:00Z"},
+                {"id":"u2","parentId":"c1","type":"message","message":{"role":"user","content":"after"}}
+            ]
+        });
+        let messages = pi_desktop::state::messages_from_entries(&entries).unwrap();
+        assert_eq!(messages.len(), 3);
+        sv.load_messages_from_rpc(&messages);
+        let roles: Vec<&str> = sv.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["user", "compaction", "user"]);
+        assert_eq!(sv.messages[1].text, "complete summary text");
+        assert_eq!(sv.messages[1].meta_line, "900 tok");
+        assert!(!sv.messages[1].text.contains("900"));
+        assert_eq!(sv.messages[0].text, "before");
+        assert_eq!(sv.messages[2].text, "after");
+    }
+
+    #[tokio::test]
+    async fn message_context_menu_opens_with_left_aligned_popup() {
+        use slint::platform::{PointerEventButton, WindowEvent, software_renderer::*};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        slint::platform::set_platform(Box::new(crate::SoftwarePreviewPlatform {
+            window: window.clone(),
+        }))
+        .unwrap();
+        let ui = crate::create_window().unwrap();
+        let mut st = AppState::default();
+        let mut sv = SessionViewState::new("test".into(), String::new(), None);
+        sv.load_messages_from_rpc(&[
+            json!({"role":"user","content":"question"}),
+            json!({"role":"assistant","content":"answer","model":"m"}),
+        ]);
+        st.active_session_key = Some("test".into());
+        st.sessions.insert("test".into(), sv);
+        let state = Arc::new(Mutex::new(st));
+        let weak = ui.as_weak();
+        (prepare_chat_update(&weak, &state, false).await)();
+        ui.show().unwrap();
+        let render = || {
+            let mut buffer = vec![slint::Rgb8Pixel::default(); 1280 * 800];
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, 1280);
+            });
+            buffer
+                .into_iter()
+                .flat_map(|p| [p.r, p.g, p.b])
+                .collect::<Vec<_>>()
+        };
+        let before = render();
+        let position = slint::LogicalPosition::new(1190., 90.);
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Right,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Right,
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        let after = render();
+        assert_ne!(before, after, "right click should open the message menu");
+        ui.hide().unwrap();
+    }
 }

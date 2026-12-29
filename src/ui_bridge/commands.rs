@@ -279,16 +279,12 @@ async fn tree_nodes(worker: &RpcWorker, fork_only: bool) -> Result<Vec<TreeRowDa
             let Some(id) = message["entryId"].as_str() else {
                 continue;
             };
-            let preview: String = message["text"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .chars()
-                .take(100)
-                .collect();
+            let raw_text = message["text"].as_str().unwrap_or_default().trim();
+            let label = raw_text.to_string();
             nodes.push(TreeRowData {
                 entry_id: id.to_string(),
-                label: preview.replace(['\n', '\r'], " "),
+                label_long: raw_text.chars().count() > 280 || raw_text.lines().count() > 4,
+                label,
                 role: "user".into(),
                 kind: "message".into(),
                 ..Default::default()
@@ -343,6 +339,9 @@ fn ordered_entries(entries: Vec<Value>, leaf: &str) -> Vec<TreeRowData> {
     collect_visible_tree_rows(&nodes, &roots, 0, leaf, &mut rows);
     for row in &mut rows {
         row.checkpoint &= ancestors.contains(row.entry_id.as_str());
+        for item in &mut row.process_items {
+            item.checkpoint &= ancestors.contains(item.entry_id.as_str());
+        }
     }
     rows
 }
@@ -376,6 +375,7 @@ impl Context {
                                 .map(|row| TreeNodeItem {
                                     entry_id: row.entry_id.into(),
                                     label: row.label.into(),
+                                    label_long: row.label_long,
                                     role: row.role.into(),
                                     kind: row.kind.into(),
                                     depth: row.depth,
@@ -908,7 +908,11 @@ pub(super) async fn open_dialog(
                     }
                     rows.push(dialog_item(
                         format!("{}\t{}", p.id, m.id),
-                        m.name.clone(),
+                        st.model_label(
+                            Some(&p.id),
+                            &m.id,
+                            (!m.name.trim().is_empty()).then_some(m.name.as_str()),
+                        ),
                         format!("{} · {}", p.id, m.id),
                         if m.is_enabled {
                             tr("Disable", "禁用")
