@@ -270,120 +270,143 @@ export component SessionTreeModal inherits Rectangle {
                         changed initial-open => { row.details-open = row.initial-open; }
                         changed modal-open => { if !row.modal-open { row.details-open = false; } }
                         height: content.preferred-height;
+                        horizontal-stretch: 1;
                         vertical-stretch: 0; min-width: 0px; clip: true;
                         border-radius: Theme.radius-sm;
-                        background: n.is-leaf ? Theme.bg-surface-active : transparent;
+                        background: n.is-leaf ? Theme.bg-surface-active : (header-touch.has-hover && row.expandable ? Theme.bg-surface-hover : transparent);
 
                         content := VerticalLayout {
+                            width: parent.width;
                             padding-left: 8px + Math.min(n.depth, 6) * 12px; padding-right: 6px;
                             padding-top: 5px; padding-bottom: 5px; spacing: 5px;
 
                             // Collapsed: badge, preview, toggle and navigation share one row.
                             // Expanded: the same controls stay on the header row; the body wraps below.
-                            HorizontalLayout {
-                                height: 28px; spacing: 5px; alignment: start;
-                                if row.expandable : VerticalLayout {
-                                    alignment: center;
-                                    IconButton {
-                                        size: 22px; icon-size: 12px;
-                                        icon: row.details-open
-                                            ? @image-url("../../assets/icons/chevron-down.svg")
-                                            : @image-url("../../assets/icons/chevron-right.svg");
-                                        tooltip: row.details-open ? @tr("Collapse") : @tr("Expand");
-                                        clicked => { row.details-open = !row.details-open; }
+                            header-touch := TouchArea {
+                                horizontal-stretch: 1;
+                                changed pressed => { Interaction.pointer-down = self.pressed; }
+                                mouse-cursor: row.expandable ? pointer : default;
+                                clicked => { if (row.expandable) { row.details-open = !row.details-open; } }
+
+                                HorizontalLayout {
+                                    width: parent.width; height: 28px; spacing: 5px;
+                                    if row.expandable : VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 22px; height: 22px; horizontal-stretch: 0;
+                                            Image {
+                                                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                width: 12px; height: 12px;
+                                                source: row.details-open
+                                                    ? @image-url("../../assets/icons/chevron-down.svg")
+                                                    : @image-url("../../assets/icons/chevron-right.svg");
+                                                colorize: Theme.text-muted; image-fit: contain;
+                                            }
+                                        }
                                     }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    TagBadge { label: n.role; tone: n.is-leaf ? "accent" : "muted"; }
-                                }
-                                if !row.details-open : Text {
-                                    text: n.label != "" ? n.label : n.process-summary;
-                                    min-width: 0px;
-                                    horizontal-stretch: 1;
-                                    horizontal-alignment: left;
-                                    font-size: row.is-message ? 13.5px : 12.5px;
-                                    color: row.is-message ? Theme.text-primary : Theme.text-secondary;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                }
-                                if row.details-open : Rectangle {
-                                    horizontal-stretch: 1; height: 1px; background: transparent;
-                                }
-                                if n.checkpoint && root.history-enabled : VerticalLayout {
-                                    alignment: center;
-                                    ActionButton { label: @tr("Revert files"); btn-height: 24px; pad-h: 8px; font-size: 11.5px; clicked => { root.revert(n.entry-id); } }
-                                }
-                                if !root.fork-only : VerticalLayout {
-                                    alignment: center;
-                                    ActionButton { label: @tr("Jump"); btn-height: 24px; pad-h: 8px; font-size: 11.5px; clicked => { root.navigate-to(n.entry-id); } }
-                                }
-                                if n.role == "user" : VerticalLayout {
-                                    alignment: center;
-                                    ActionButton { label: @tr("Fork"); btn-height: 24px; pad-h: 8px; font-size: 11.5px; clicked => { root.fork-from(n.entry-id); } }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        TagBadge { label: n.role; tone: n.is-leaf ? "accent" : "muted"; }
+                                    }
+                                    if !row.details-open : Text {
+                                        text: n.label != "" ? n.label : n.process-summary;
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        horizontal-alignment: left;
+                                        font-size: row.is-message ? 13.5px : 12.5px;
+                                        color: row.is-message ? Theme.text-primary : Theme.text-secondary;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    if row.details-open : Rectangle {
+                                        horizontal-stretch: 1; height: 1px; background: transparent;
+                                    }
+                                    if n.checkpoint && root.history-enabled : VerticalLayout {
+                                        alignment: center;
+                                        ActionButton { label: @tr("Revert files"); btn-height: 24px; pad-h: 8px; font-size: 11.5px; clicked => { root.revert(n.entry-id); } }
+                                    }
+                                    if n.role == "user" : VerticalLayout {
+                                        alignment: center;
+                                        ActionButton { label: @tr("Fork"); btn-height: 24px; pad-h: 8px; font-size: 11.5px; clicked => { root.fork-from(n.entry-id); } }
+                                    }
+                                    if !root.fork-only : VerticalLayout {
+                                        alignment: center;
+                                        ActionButton { label: @tr("Jump"); btn-height: 24px; pad-h: 8px; font-size: 11.5px; clicked => { root.navigate-to(n.entry-id); } }
+                                    }
                                 }
                             }
 
                             if row.details-open : VerticalLayout {
-                                spacing: 5px; vertical-stretch: 0; min-width: 0px;
+                                spacing: 5px; vertical-stretch: 0; min-width: 0px; horizontal-stretch: 1;
                                 // Thinking and tool process stays above the model output.
                                 if n.process-items.length > 0 : VerticalLayout {
                                     padding-left: 27px;
-                                    spacing: 4px; vertical-stretch: 0; min-width: 0px;
+                                    spacing: 4px; vertical-stretch: 0; min-width: 0px; horizontal-stretch: 1;
                                     for item in n.process-items : VerticalLayout {
                                         property <bool> detail-open: false;
-                                        spacing: 4px; vertical-stretch: 0; min-width: 0px;
+                                        spacing: 4px; vertical-stretch: 0; min-width: 0px; horizontal-stretch: 1;
                                         Rectangle {
-                                            height: 28px; min-width: 0px; clip: true;
-                                            border-radius: 6px; background: Theme.bg-tool;
-                                            HorizontalLayout {
-                                                padding-left: 2px; padding-right: 4px; spacing: 5px; alignment: start;
-                                                VerticalLayout {
-                                                    alignment: center;
-                                                    IconButton {
-                                                        size: 22px; icon-size: 11px;
-                                                        icon: detail-open
-                                                            ? @image-url("../../assets/icons/chevron-down.svg")
-                                                            : @image-url("../../assets/icons/chevron-right.svg");
-                                                        tooltip: detail-open ? @tr("Collapse") : @tr("Expand");
-                                                        clicked => { detail-open = !detail-open; }
+                                            height: 28px; min-width: 0px; horizontal-stretch: 1; clip: true;
+                                            border-radius: 6px;
+                                            background: item-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-tool;
+                                            item-touch := TouchArea {
+                                                width: parent.width; height: parent.height;
+                                                changed pressed => { Interaction.pointer-down = self.pressed; }
+                                                mouse-cursor: pointer;
+                                                clicked => { detail-open = !detail-open; }
+                                                HorizontalLayout {
+                                                    width: parent.width; height: 28px;
+                                                    padding-left: 2px; padding-right: 6px; spacing: 5px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Rectangle {
+                                                            width: 22px; height: 22px; horizontal-stretch: 0;
+                                                            Image {
+                                                                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                                width: 11px; height: 11px;
+                                                                source: detail-open
+                                                                    ? @image-url("../../assets/icons/chevron-down.svg")
+                                                                    : @image-url("../../assets/icons/chevron-right.svg");
+                                                                colorize: Theme.text-muted; image-fit: contain;
+                                                            }
+                                                        }
                                                     }
-                                                }
-                                                VerticalLayout {
-                                                    alignment: center;
-                                                    TagBadge {
-                                                        label: item.kind == "tool" ? @tr("Tool") : item.title;
-                                                        tone: item.is-error ? "error" : "muted";
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        TagBadge {
+                                                            label: item.kind == "tool" ? @tr("Tool") : item.title;
+                                                            tone: item.is-error ? "error" : "muted";
+                                                        }
                                                     }
-                                                }
-                                                if item.kind == "tool" && item.title != "" : Text {
-                                                    text: item.title;
-                                                    horizontal-stretch: 0;
-                                                    font-family: Theme.font-mono;
-                                                    font-size: 12px; font-weight: 500;
-                                                    color: item.is-error ? Theme.error : Theme.text-secondary;
-                                                    vertical-alignment: center;
-                                                }
-                                                if !detail-open : Text {
-                                                    text: item.summary != "" ? item.summary : (item.detail != "" ? item.detail : item.title);
-                                                    min-width: 0px; horizontal-stretch: 1; horizontal-alignment: left;
-                                                    font-family: item.kind == "tool" ? Theme.font-mono : "";
-                                                    font-size: 11.5px; color: Theme.text-muted;
-                                                    overflow: elide; vertical-alignment: center;
-                                                }
-                                                if detail-open : Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
-                                                if item.checkpoint && root.history-enabled && item.entry-id != "" : VerticalLayout {
-                                                    alignment: center;
-                                                    ActionButton {
-                                                        label: @tr("Revert files"); btn-height: 24px; pad-h: 7px; font-size: 11.5px;
-                                                        clicked => { root.revert(item.entry-id); }
+                                                    if item.kind == "tool" && item.title != "" : Text {
+                                                        text: item.title;
+                                                        horizontal-stretch: 0;
+                                                        font-family: Theme.font-mono;
+                                                        font-size: 12px; font-weight: 500;
+                                                        color: item.is-error ? Theme.error : Theme.text-secondary;
+                                                        vertical-alignment: center;
                                                     }
-                                                }
-                                                if item.entry-id != "" : VerticalLayout {
-                                                    alignment: center;
-                                                    ActionButton {
-                                                        label: @tr("Jump"); btn-height: 24px; pad-h: 7px; font-size: 11.5px;
-                                                        clicked => { root.navigate-to(item.entry-id); }
+                                                    if !detail-open : Text {
+                                                        text: item.summary != "" ? item.summary : (item.detail != "" ? item.detail : item.title);
+                                                        min-width: 0px; horizontal-stretch: 1; horizontal-alignment: left;
+                                                        font-family: item.kind == "tool" ? Theme.font-mono : "";
+                                                        font-size: 11.5px; color: Theme.text-muted;
+                                                        overflow: elide; vertical-alignment: center;
+                                                    }
+                                                    if detail-open : Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+                                                    if item.checkpoint && root.history-enabled && item.entry-id != "" : VerticalLayout {
+                                                        alignment: center;
+                                                        ActionButton {
+                                                            label: @tr("Revert files"); btn-height: 24px; pad-h: 7px; font-size: 11.5px;
+                                                            clicked => { root.revert(item.entry-id); }
+                                                        }
+                                                    }
+                                                    if item.entry-id != "" : VerticalLayout {
+                                                        alignment: center;
+                                                        ActionButton {
+                                                            label: @tr("Jump"); btn-height: 24px; pad-h: 7px; font-size: 11.5px;
+                                                            clicked => { root.navigate-to(item.entry-id); }
+                                                        }
                                                     }
                                                 }
                                             }
