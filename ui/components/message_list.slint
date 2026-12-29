@@ -808,6 +808,8 @@ export component MessageList inherits Rectangle {
     in property <string> project-name: "";
     in property <string> active-model-label: "";
     in property <string> active-thinking-label: "";
+    in property <string> active-thinking-display: "";
+    in property <bool> model-supports-reasoning: false;
     in property <bool> is-streaming: false;
     in property <bool> preparing-tool: false;
     in property <bool> is-compacting: false;
@@ -1070,8 +1072,8 @@ export component MessageList inherits Rectangle {
                         min-width: 0px;
                         overflow: elide;
                         text: active-model-label != ""
-                            ? active-model-label + (active-thinking-label != "" ? " · " + @tr("Thinking effort") + " " + active-thinking-label : "")
-                            : @tr("Open a workspace or send a message below");
+                            ? active-model-label + (root.model-supports-reasoning && root.active-thinking-display != "" ? " · " + @tr("Thinking effort") + " " + root.active-thinking-display : "")
+                            : @tr("Open a project or send a message below");
                         font-size: Theme.text-sm;
                         color: Theme.text-muted;
                         horizontal-alignment: center;
@@ -1283,7 +1285,7 @@ export component MessageList inherits Rectangle {
                                 live-items: turn.live-items;
                                 toggle-work-segment(wid, open) => {
                                     root.toggle-work-segment(wid, open);
-                                    if (open) {
+                                    if (open && root.at-bottom) {
                                         root.at-bottom = true;
                                         root.pending-preserve-scroll = false;
                                         root.pending-scroll-bottom = 8;

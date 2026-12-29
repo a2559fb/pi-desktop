@@ -139,13 +139,34 @@ export component MainWindow inherits Window {
     private property <float> workbench-opacity: root.reduce-motion ? root.workbench-target-opacity : root.workbench-animated-opacity;
     private property <bool> show-workbench: root.workbench-open && root.active-page == 0;
     private property <bool> compact-sidebar: root.sidebar-collapsed || (root.show-workbench && root.width < 1260px);
+    private property <bool> rekeying-workbench: false;
+    public function rekey-workbench-session(old-key: string, new-key: string) {
+        if (root.workbench-session == old-key) {
+            root.rekeying-workbench = true;
+            root.workbench-session = new-key;
+            root.rekeying-workbench = false;
+        }
+    }
     callback workbench-request(string, int, string, string);
-    changed workbench-session => { root.close-workbench(); }
+    changed workbench-session => {
+        if (!root.rekeying-workbench) {
+            root.close-workbench();
+            root.side-turns = [];
+        }
+    }
     changed harness => {
         if !root.harness.terminal { root.terminal-event("stop-all", "", 0, 0); }
         if root.harness.tabs.length == 0 || (root.workbench-tab == "terminal" && !root.harness.terminal) { root.close-workbench(); }
     }
-    changed active-page => { if (root.active-page != 0) { root.close-workbench(); root.status-popover-open = false; } }
+    changed active-page => {
+        if (root.active-page != 0) {
+            root.close-workbench();
+            root.status-popover-open = false;
+        }
+        if (root.active-page != 2 && root.active-page != 3) {
+            root.settings-model-popover-open = false;
+        }
+    }
     function close-workbench() {
         root.workbench-open = false;
         root.workbench-seq += 1;
@@ -253,13 +274,13 @@ export component MainWindow inherits Window {
     in-out property <string> analytics-range: "30d";
     in-out property <bool> analytics-loading: false;
     in-out property <string> kpi-cost-value: "$0.000";
-    in-out property <string> kpi-cost-sub: "Today $0.000";
+    in-out property <string> kpi-cost-sub: "";
     in-out property <string> kpi-tokens-value: "0";
-    in-out property <string> kpi-tokens-sub: "In 0 · Out 0";
+    in-out property <string> kpi-tokens-sub: "";
     in-out property <string> kpi-cache-value: "0%";
-    in-out property <string> kpi-cache-sub: "Est. saved $0.00";
+    in-out property <string> kpi-cache-sub: "";
     in-out property <string> kpi-activity-value: "0";
-    in-out property <string> kpi-activity-sub: "0 tool calls";
+    in-out property <string> kpi-activity-sub: "";
     in-out property <float> share-input: 0.0;
     in-out property <float> share-cache-read: 0.0;
     in-out property <float> share-cache-write: 0.0;
@@ -631,6 +652,8 @@ export component MainWindow inherits Window {
                         root.context-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.workbench-open = true;
                         root.run-workbench(root.harness.tabs[0].action, "");
                     }
@@ -645,7 +668,7 @@ export component MainWindow inherits Window {
                 window-maximized: root.maximized;
 
                 toggle-sidebar => {
-                    if (root.show-workbench && root.width < 1230px) { root.close-workbench(); root.sidebar-collapsed = false; }
+                    if (root.show-workbench && root.width < 1260px) { root.close-workbench(); root.sidebar-collapsed = false; }
                     else { root.sidebar-collapsed = !root.sidebar-collapsed; }
                 }
                 toggle-search => {
@@ -659,6 +682,8 @@ export component MainWindow inherits Window {
                     root.model-popover-open = false;
                     root.context-popover-open = false;
                     root.sort-popover-open = false;
+                    root.status-popover-open = false;
+                    root.settings-model-popover-open = false;
                     if (root.project-popover-open) {
                         root.project-popover-open = false;
                     } else {
@@ -692,6 +717,8 @@ export component MainWindow inherits Window {
                         root.context-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.active-page = p;
                         root.select-page(p);
                     }
@@ -705,6 +732,8 @@ export component MainWindow inherits Window {
                         root.model-popover-open = false;
                         root.context-popover-open = false;
                         root.project-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.sort-popover-open = !root.sort-popover-open;
                     }
                     open-project => { root.open-project(); }
@@ -713,6 +742,8 @@ export component MainWindow inherits Window {
                         root.context-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.active-page = 3;
                         root.open-project-settings(cwd);
                     }
@@ -721,6 +752,8 @@ export component MainWindow inherits Window {
                         root.context-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.active-page = 0;
                         root.new-chat-global();
                     }
@@ -729,6 +762,8 @@ export component MainWindow inherits Window {
                         root.context-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.active-page = 0;
                         root.new-chat-in-project(cwd);
                     }
@@ -745,6 +780,8 @@ export component MainWindow inherits Window {
                         root.context-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
+                        root.status-popover-open = false;
+                        root.settings-model-popover-open = false;
                         root.active-page = 0;
                         root.select-session(k);
                     }
@@ -768,6 +805,8 @@ export component MainWindow inherits Window {
                             project-name: root.project-name;
                             active-model-label: root.active-model-label;
                             active-thinking-label: root.active-thinking-label;
+                            active-thinking-display: root.active-thinking-display;
+                            model-supports-reasoning: root.model-supports-reasoning;
                             is-streaming: root.is-streaming;
                             preparing-tool: root.preparing-tool;
                             is-compacting: root.is-compacting;
@@ -845,6 +884,8 @@ export component MainWindow inherits Window {
                                 root.context-popover-open = false;
                                 root.project-popover-open = false;
                                 root.sort-popover-open = false;
+                                root.status-popover-open = false;
+                                root.settings-model-popover-open = false;
                                 if (root.model-popover-open) {
                                     root.model-popover-open = false;
                                 } else {
@@ -870,6 +911,8 @@ export component MainWindow inherits Window {
                                 root.model-popover-open = false;
                                 root.context-popover-open = false;
                                 root.sort-popover-open = false;
+                                root.status-popover-open = false;
+                                root.settings-model-popover-open = false;
                                 if (root.project-popover-open) {
                                     root.project-popover-open = false;
                                 } else {
@@ -885,6 +928,7 @@ export component MainWindow inherits Window {
                                 root.settings-tab = 3;
                                 root.active-page = 2;
                                 root.select-page(2);
+                                root.settings-tab-changed(3);
                             }
                         }
                     }
@@ -977,7 +1021,7 @@ export component MainWindow inherits Window {
                         ctx-warn-at <=> root.settings-ctx-warn-at;
                         ctx-crit-at <=> root.settings-ctx-crit-at;
 
-                        tab-changed(t) => { root.settings-tab = t; root.settings-tab-changed(t); }
+                        tab-changed(t) => { root.settings-model-popover-open = false; root.settings-tab = t; root.settings-tab-changed(t); }
                         open-default-model-picker(ax, atop, abot) => {
                             if (root.settings-model-popover-open && root.settings-model-popover-target == "global") {
                                 root.settings-model-popover-open = false;
@@ -1006,7 +1050,11 @@ export component MainWindow inherits Window {
                         start-add-provider => { root.start-add-provider(); }
                         save-provider => { root.save-provider(); }
                         delete-provider(id) => {
-                            root.ask-confirm("delete-provider", id, "", @tr("Delete provider"), @tr("Delete this provider and its configuration? This action cannot be undone."), @tr("Delete"));
+                            if (root.provider-is-custom) {
+                                root.ask-confirm("delete-provider", id, "", @tr("Delete provider"), @tr("Delete this provider and its configuration? This action cannot be undone."), @tr("Delete"));
+                            } else {
+                                root.ask-confirm("delete-provider", id, "", @tr("Reset provider override"), @tr("Reset this built-in provider's custom override?"), @tr("Reset"));
+                            }
                         }
                         filter-provider-models(q) => { root.filter-provider-models(q); }
                         toggle-catalog-model(p, id, e) => { root.toggle-catalog-model(p, id, e); }
@@ -1114,7 +1162,7 @@ export component MainWindow inherits Window {
     // Anchored Popovers Layer
     WorkspaceSortPopover {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.sort-popover-open && !root.sidebar-collapsed;
+        open: root.sort-popover-open && !root.compact-sidebar;
         current-sort: root.workspace-sort;
         anchor-y: root.sidebar-search-open ? 172px : 130px;
         select-sort(s) => { root.select-workspace-sort(s); }
@@ -1163,6 +1211,7 @@ export component MainWindow inherits Window {
             root.settings-tab = 5;
             root.active-page = 2;
             root.select-page(2);
+            root.settings-tab-changed(5);
         }
         close => { root.model-popover-open = false; }
     }
@@ -1185,7 +1234,7 @@ export component MainWindow inherits Window {
     SettingsModelPopover {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.settings-model-popover-open && (root.active-page == 2 || root.active-page == 3);
-        auto-option-label: root.settings-model-popover-target.starts-with("project") ? @tr("Inherit global default") : root.settings-model-popover-target.starts-with("global:") ? @tr("Current model") : @tr("Automatic (Pi default)");
+        auto-option-label: root.settings-model-popover-target.starts-with("project") ? @tr("Inherit global default") : root.settings-model-popover-target.starts-with("global:") ? @tr("Default model") : @tr("Automatic (Pi default)");
         auto-option-selected: root.settings-model-auto-selected;
         query <=> root.settings-model-picker-query;
         models: root.settings-model-picker-options;
@@ -1208,6 +1257,7 @@ export component MainWindow inherits Window {
             root.settings-tab = 5;
             root.active-page = 2;
             root.select-page(2);
+            root.settings-tab-changed(5);
         }
         close => { root.settings-model-popover-open = false; }
     }
@@ -1272,7 +1322,7 @@ export component MainWindow inherits Window {
     }
 
     AskPopover {
-        visible: root.ext-dialog.visible && root.ext-dialog.method == "select" && root.ext-dialog.title.starts-with("Question · ");
+        visible: root.ext-dialog.visible && root.ext-dialog.is-ask;
         x: root.composer-left-x; y: Math.max(50px, root.composer-top-bar-y - 285px);
         width: Math.min(620px, root.pane-w - 16px);
         dialog <=> root.ext-dialog; input-text <=> root.ext-dialog-input;

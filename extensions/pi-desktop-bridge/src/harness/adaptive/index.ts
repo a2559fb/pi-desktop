@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
-import { agentDir } from "../config.ts";
+import { agentDir, envTranslator } from "../config.ts";
 import { available, key, physical } from "../model-routing.ts";
 import type { QuotaWindow } from "../quota.ts";
 import type { Panel, Row, Translator } from "../workspace.ts";
@@ -1430,19 +1430,73 @@ export function installAdaptive(
     };
   };
 
+  const formatTimeoutPair = (defMs: number, maxMs: number) => {
+    const fmt = (ms: number) => ms > 0 && ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
+    return `${fmt(defMs)} / ${fmt(maxMs)}`;
+  };
+  const availabilityLabel = (state: string, t: Translator) =>
+    state === "available" ? t("available", "可用")
+      : state === "degraded" ? t("degraded", "降级")
+        : state === "offline" ? t("offline", "离线")
+          : state;
+  const quotaLabel = (status: string | undefined, t: Translator) =>
+    status === "abundant" ? t("abundant", "充足")
+      : status === "limited" ? t("limited", "受限")
+        : status === "scarce" ? t("scarce", "紧张")
+          : status === "exhausted" ? t("exhausted", "耗尽")
+            : t("unknown", "未知");
+  const agentStatusLabel = (status: string, t: Translator) =>
+    status === "queued" ? t("queued", "排队中")
+      : status === "running" ? t("running", "运行中")
+        : status === "completed" ? t("completed", "已完成")
+          : status === "failed" ? t("failed", "失败")
+            : status === "cancelled" ? t("cancelled", "已取消")
+              : status === "timeout" ? t("timeout", "超时")
+                : status;
+  const workspaceLabel = (ws: string, t: Translator) =>
+    ws === "readonly" ? t("read-only", "只读")
+      : ws === "isolated" ? t("isolated", "隔离工作树")
+        : ws === "shared" ? t("shared", "共享工作区")
+          : ws;
+  const returnPolicyLabel = (policy: string, t: Translator) =>
+    policy === "on_failure" ? t("on failure", "失败时回退")
+      : policy === "on_completion" ? t("on completion", "完成后回退")
+        : policy === "explicit" ? t("explicit", "显式移交")
+          : policy;
+  const outcomeLabel = (outcome: string, t: Translator) =>
+    outcome === "pass" ? t("pass", "通过")
+      : outcome === "fail" ? t("fail", "失败")
+        : outcome === "unknown" ? t("unknown", "未知")
+          : outcome;
+  const validityLabel = (validity: string, t: Translator) =>
+    validity === "current" ? t("current", "有效")
+      : validity === "stale_after_edit" ? t("stale after edit", "编辑后失效")
+        : validity === "unverified_digest" ? t("unverified digest", "摘要未校验")
+          : validity;
+  const memoryModeLabel = (mode: string, t: Translator) =>
+    mode === "off" ? t("off", "关闭")
+      : mode === "knowledge" ? t("knowledge", "仅知识")
+        : mode === "observations" ? t("observations", "仅观测")
+          : mode === "full" ? t("full", "完整")
+            : mode === "auto_recall" ? t("auto recall", "自动召回")
+              : mode;
+  const historyErrorLabel = (error: string | undefined, t: Translator) =>
+    error === "history_index_disabled" ? t("History index is disabled", "项目历史索引未启用") : (error ?? "");
+
   const formatCommandOutput = (args: string, ctx: ExtensionContext): string => {
+    const t = envTranslator();
     syncRegistry(ctx);
     const [sub = "status", arg = ""] = args.trim().split(/\s+/);
     const snap = telemetrySnapshot(ctx);
     if (sub === "resources") {
       return runtime
         .listResources()
-        .map((r) => `${r.id} · ${r.availability.state} · quota=${r.quota.status ?? "unknown"} · p50=${r.latency?.p50Ms ?? "-"}ms`)
-        .join("\n") || "No authorized resources";
+        .map((r) => `${r.id} · ${availabilityLabel(r.availability.state, t)} · ${t("quota", "额度")}: ${quotaLabel(r.quota.status, t)} · p50 ${r.latency?.p50Ms ?? "-"}ms`)
+        .join("\n") || t("No authorized resources", "暂无可用资源");
     }
     if (sub === "agents") {
       const agents = runtime.listAgents();
-      return agents.map((a) => `${a.agentId} · ${a.resourceId} · ${a.status} · ${a.workspace} · claims=${a.requestClaims}`).join("\n") || "No agents";
+      return agents.map((a) => `${a.agentId} · ${a.resourceId} · ${agentStatusLabel(a.status, t)} · ${workspaceLabel(a.workspace, t)} · ${t(`${a.requestClaims} ${a.requestClaims === 1 ? "request" : "requests"}`, `${a.requestClaims} 次请求`)}`).join("\n") || t("No agents", "暂无子智能体");
     }
     if (sub === "budget") {
       return JSON.stringify(snap.budget, null, 2);
@@ -1454,25 +1508,42 @@ export function installAdaptive(
       return JSON.stringify(snap.memory, null, 2);
     }
     if (sub === "history-index") {
-      if (!historyIndex) return "Project history index is disabled (models.adaptive.projectHistoryIndex=false).";
+      if (!historyIndex) return t("Project history index is disabled (models.adaptive.projectHistoryIndex=false).", "项目历史索引未启用（models.adaptive.projectHistoryIndex=false）。");
       const res = historyIndex.rebuild();
-      return res.ok ? `Rebuilt history index: ${res.segments} segments` : `History index failed: ${res.error}`;
+      return res.ok
+        ? t(`Rebuilt history index: ${res.segments} ${res.segments === 1 ? "segment" : "segments"}`, `历史索引已重建：${res.segments} 个片段`)
+        : t(`History index failed: ${historyErrorLabel(res.error, t)}`, `历史索引重建失败：${historyErrorLabel(res.error, t)}`);
     }
     if (sub === "cancel") {
-      if (!arg) return "Usage: /adaptive cancel <agentId>";
+      if (!arg) return t("Usage: /adaptive cancel <agentId>", "用法：/adaptive cancel <agentId>");
       const v = runtime.cancel(arg);
-      return `Cancelled ${v.agentId} (status=${v.status})`;
+      return t(`Cancelled ${v.agentId} (${agentStatusLabel(v.status, t)})`, `已取消 ${v.agentId}（${agentStatusLabel(v.status, t)}）`);
     }
     if (sub === "reset-health") {
       const n = registry.resetHealth();
-      return `Reset health for ${n} resource(s).`;
+      return t(`Reset health for ${n} ${n === 1 ? "resource" : "resources"}.`, `已重置 ${n} 个资源的健康状态。`);
     }
     return [
-      `Controller: ${snap.activeController ?? "—"} (v${snap.controlVersion})`,
-      `Resources: ${snap.resourcesAvailable} available, ${snap.resourcesDegraded} degraded, ${snap.resourcesOffline} offline`,
-      `Budget: active=${snap.budget.active}/${snap.budget.maxConcurrency}, req=${snap.budget.requestsUsed}/${snap.budget.maxRequests}, agents=${snap.budget.agentsSpawned}/${snap.budget.maxAgents}, ncTokens=${snap.budget.nonCachedTokensSettled}`,
-      `Timeouts: default=${options.defaultTimeoutMs}ms, max=${options.maxTimeoutMs}ms`,
-      `Memory: mode=${snap.memory.mode}, records=${snap.memory.recordCount}, obs=${snap.memory.observationCount}, evals=${snap.memory.evaluationCount}, safePaths=${snap.memory.safePaths}`,
+      t(
+        `Controller: ${snap.activeController ?? "—"} (v${snap.controlVersion})`,
+        `主控：${snap.activeController ?? "—"}（v${snap.controlVersion}）`,
+      ),
+      t(
+        `Resources: ${snap.resourcesAvailable} available, ${snap.resourcesDegraded} degraded, ${snap.resourcesOffline} offline`,
+        `资源：${snap.resourcesAvailable} 可用，${snap.resourcesDegraded} 降级，${snap.resourcesOffline} 离线`,
+      ),
+      t(
+        `Budget: active ${snap.budget.active}/${snap.budget.maxConcurrency}, requests ${snap.budget.requestsUsed}/${snap.budget.maxRequests}, agents ${snap.budget.agentsSpawned}/${snap.budget.maxAgents}, non-cached tokens ${snap.budget.nonCachedTokensSettled}`,
+        `预算：并发 ${snap.budget.active}/${snap.budget.maxConcurrency}，请求 ${snap.budget.requestsUsed}/${snap.budget.maxRequests}，子智能体 ${snap.budget.agentsSpawned}/${snap.budget.maxAgents}，非缓存 Token ${snap.budget.nonCachedTokensSettled}`,
+      ),
+      t(
+        `Timeouts: ${formatTimeoutPair(options.defaultTimeoutMs, options.maxTimeoutMs)}`,
+        `超时：${formatTimeoutPair(options.defaultTimeoutMs, options.maxTimeoutMs)}`,
+      ),
+      t(
+        `Memory: ${memoryModeLabel(snap.memory.mode, t)}, records ${snap.memory.recordCount}, observations ${snap.memory.observationCount}, evals ${snap.memory.evaluationCount}, safe paths ${snap.memory.safePaths}`,
+        `记忆：${memoryModeLabel(snap.memory.mode, t)}，记录 ${snap.memory.recordCount}，观测 ${snap.memory.observationCount}，评估 ${snap.memory.evaluationCount}${snap.memory.safePaths ? "" : "（外部路径回退）"}`,
+      ),
     ].join("\n");
   };
 
@@ -1497,34 +1568,37 @@ export function installAdaptive(
       message = t(`Cancelled ${v.agentId}`, `已取消 ${v.agentId}`);
     } else if (op === "reset-health") {
       const n = registry.resetHealth();
-      message = t(`Reset health for ${n} resource(s)`, `已重置 ${n} 个资源健康状态`);
+      message = t(`Reset health for ${n} ${n === 1 ? "resource" : "resources"}`, `已重置 ${n} 个资源的健康状态`);
     } else if (op === "history-index") {
       if (historyIndex) {
         const res = historyIndex.rebuild();
         message = res.ok
-          ? t(`History index rebuilt (${res.segments} segments)`, `历史索引已重建（${res.segments} 段）`)
-          : t(`History index failed: ${res.error}`, `历史索引重建失败：${res.error}`);
+          ? t(`History index rebuilt (${res.segments} ${res.segments === 1 ? "segment" : "segments"})`, `历史索引已重建（${res.segments} 个片段）`)
+          : t(`History index failed: ${historyErrorLabel(res.error, t)}`, `历史索引重建失败：${historyErrorLabel(res.error, t)}`);
       } else {
         message = t("History index disabled", "历史索引未启用");
       }
     }
 
     const snap = telemetrySnapshot(ctx);
+    const resources = runtime.listResources().slice(0, 20);
     const rows: Row[] = [
       { label: t("Control", "控制状态"), action: "section", value: "" },
       {
         label: snap.activeController ?? "—",
-        detail: `v${snap.controlVersion}${snap.pendingReturnPolicy ? ` · ${snap.pendingReturnPolicy} → ${snap.pendingReturnTo ?? ""}` : ""}`,
+        detail: `v${snap.controlVersion}${snap.pendingReturnPolicy ? ` · ${returnPolicyLabel(snap.pendingReturnPolicy, t)} → ${snap.pendingReturnTo ?? ""}` : ""}`,
         action: "info",
         value: "",
       },
       { label: t("Resources", "资源健康"), action: "section", value: "" },
-      ...runtime.listResources().slice(0, 20).map((r) => ({
-        label: r.id,
-        detail: `${r.availability.state} · ${r.quota.status ?? "unknown"}${r.latency?.p50Ms !== undefined ? ` · p50 ${r.latency.p50Ms}ms` : ""}`,
-        action: "info",
-        value: r.id,
-      })),
+      ...(resources.length > 0
+        ? resources.map((r) => ({
+            label: r.id,
+            detail: `${availabilityLabel(r.availability.state, t)} · ${quotaLabel(r.quota.status, t)}${r.latency?.p50Ms !== undefined ? ` · p50 ${r.latency.p50Ms}ms` : ""}`,
+            action: "info",
+            value: r.id,
+          }))
+        : [{ label: t("No authorized resources", "暂无可用资源"), detail: "", action: "info", value: "" }]),
       { label: t("Budget", "运行预算"), action: "section", value: "" },
       {
         label: t("Concurrency / Requests / Agents", "并发 / 请求 / 子智能体"),
@@ -1534,7 +1608,7 @@ export function installAdaptive(
       },
       {
         label: t("Non-cached tokens / Timeouts", "非缓存 Token / 超时"),
-        detail: `${snap.budget.nonCachedTokensSettled}${snap.budget.maxTokens ? `/${snap.budget.maxTokens}` : ""} · ${options.defaultTimeoutMs}/${options.maxTimeoutMs}ms`,
+        detail: `${snap.budget.nonCachedTokensSettled}${snap.budget.maxTokens ? `/${snap.budget.maxTokens}` : ""} · ${formatTimeoutPair(options.defaultTimeoutMs, options.maxTimeoutMs)}`,
         action: "info",
         value: "",
       },
@@ -1546,7 +1620,7 @@ export function installAdaptive(
       for (const a of agents.slice(-15)) {
         rows.push({
           label: `${a.agentId} · ${a.resourceId}`,
-          detail: `${a.status} · ${a.workspace} · claims=${a.requestClaims}`,
+          detail: `${agentStatusLabel(a.status, t)} · ${workspaceLabel(a.workspace, t)} · ${t(`${a.requestClaims} ${a.requestClaims === 1 ? "request" : "requests"}`, `${a.requestClaims} 次请求`)}`,
           action: a.status === "running" ? "adaptive:cancel" : "info",
           value: a.agentId,
         });
@@ -1556,20 +1630,23 @@ export function installAdaptive(
     rows.push({ label: t("Verification & Memory", "验证与记忆"), action: "section", value: "" });
     rows.push({
       label: t("Checks", "验证记录"),
-      detail: `${snap.verification.totalChecks}${snap.verification.latestOutcome ? ` · ${snap.verification.latestOutcome} (${snap.verification.latestValidity ?? ""})` : ""}`,
+      detail: `${snap.verification.totalChecks}${snap.verification.latestOutcome ? ` · ${outcomeLabel(snap.verification.latestOutcome, t)}${snap.verification.latestValidity ? ` (${validityLabel(snap.verification.latestValidity, t)})` : ""}` : ""}`,
       action: "info",
       value: "",
     });
     rows.push({
       label: t("Memory Store", "记忆存储"),
-      detail: `${snap.memory.mode} · rec=${snap.memory.recordCount} · obs=${snap.memory.observationCount} · eval=${snap.memory.evaluationCount} · safe=${snap.memory.safePaths}`,
+      detail: `${memoryModeLabel(snap.memory.mode, t)} · ${t(`records ${snap.memory.recordCount} · observations ${snap.memory.observationCount} · evals ${snap.memory.evaluationCount}`, `记录 ${snap.memory.recordCount} · 观测 ${snap.memory.observationCount} · 评估 ${snap.memory.evaluationCount}`)}${snap.memory.safePaths ? "" : t(" · fallback path", " · 已回退临时存储")}`,
       action: "info",
       value: "",
     });
     if (historyIndex) {
       rows.push({
         label: t("History Index", "项目历史索引"),
-        detail: `${snap.memory.historyIndexSegments} ${t("segments", "段")}`,
+        detail: t(
+          `${snap.memory.historyIndexSegments} ${snap.memory.historyIndexSegments === 1 ? "segment" : "segments"}`,
+          `${snap.memory.historyIndexSegments} 个片段`,
+        ),
         action: "info",
         value: "",
       });

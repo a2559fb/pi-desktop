@@ -248,7 +248,7 @@ export component Sidebar inherits Rectangle {
                     spacing: 3px;
                     padding-bottom: 6px;
 
-                    Rectangle {
+                    conversations-hdr := Rectangle {
                         height: 28px;
                         vertical-stretch: 0;
                         border-radius: Theme.radius-sm;
@@ -260,7 +260,7 @@ export component Sidebar inherits Rectangle {
                             changed has-hover => {
                                 let tooltip = root.conversations-collapsed ? @tr("Expand conversations") : @tr("Collapse conversations");
                                 if (self.has-hover) {
-                                    TooltipHub.enter(tooltip, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                                    TooltipHub.enter(tooltip, conversations-hdr.absolute-position.x, conversations-hdr.absolute-position.y, conversations-hdr.width, conversations-hdr.height);
                                 } else {
                                     TooltipHub.leave(tooltip);
                                 }
@@ -318,6 +318,7 @@ export component Sidebar inherits Rectangle {
                                 Text {
                                     x: 10px;
                                     width: parent.width - 20px;
+                                    height: parent.height;
                                     text: show-all-conversations ? @tr("Collapse all") : @tr("Expand all");
                                     font-size: 13px;
                                     color: conv-more-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
@@ -367,7 +368,7 @@ export component Sidebar inherits Rectangle {
                                 icon-size: 14px;
                                 active: root.sort-menu-open;
                                 icon: @image-url("../../assets/icons/sort.svg");
-                                tooltip: @tr("Sort workspaces");
+                                tooltip: @tr("Sort projects");
                                 clicked => { root.toggle-sort-menu(); }
                             }
                         }
@@ -377,7 +378,7 @@ export component Sidebar inherits Rectangle {
                                 size: 24px;
                                 icon-size: 14px;
                                 icon: @image-url("../../assets/icons/folder-plus.svg");
-                                tooltip: @tr("Open workspace folder");
+                                tooltip: @tr("Open project folder");
                                 clicked => { root.open-project(); }
                             }
                         }
@@ -478,7 +479,7 @@ export component Sidebar inherits Rectangle {
                                             icon-size: 13px;
                                             active: is-settings-active;
                                             icon: @image-url("../../assets/icons/settings.svg");
-                                            tooltip: @tr("Project settings");
+                                            tooltip: @tr("Project Settings");
                                             clicked => { root.open-project-settings(proj.cwd); }
                                         }
                                     }
@@ -488,7 +489,7 @@ export component Sidebar inherits Rectangle {
                                             size: 22px;
                                             icon-size: 13px;
                                             icon: @image-url("../../assets/icons/plus.svg");
-                                            tooltip: @tr("New conversation in workspace");
+                                            tooltip: @tr("New conversation in project");
                                             clicked => { root.new-chat-in-project(proj.cwd); }
                                         }
                                     }
@@ -499,11 +500,11 @@ export component Sidebar inherits Rectangle {
                         ContextMenuArea {
                             Menu {
                                 MenuItem {
-                                    title: @tr("New conversation in workspace");
+                                    title: @tr("New conversation in project");
                                     activated => { root.new-chat-in-project(proj.cwd); }
                                 }
                                 MenuItem {
-                                    title: @tr("Project settings");
+                                    title: @tr("Project Settings");
                                     activated => { root.open-project-settings(proj.cwd); }
                                 }
                                 MenuSeparator {}
@@ -551,6 +552,7 @@ export component Sidebar inherits Rectangle {
                                 Text {
                                     x: 10px;
                                     width: parent.width - 20px;
+                                    height: parent.height;
                                     text: show-all-sessions ? @tr("Collapse all") : @tr("Expand all");
                                     font-size: 13px;
                                     color: show-all-ta.has-hover ? Theme.text-primary : Theme.text-secondary;

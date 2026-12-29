@@ -163,7 +163,8 @@ impl Request {
             pool.get_worker(&self.key)
                 .await
                 .is_some_and(|w| Arc::ptr_eq(&w, &worker)),
-            "Session replaced"
+            "{}",
+            tr("Session replaced", "会话已切换")
         );
         if let Some(sv) = st.sessions.get_mut(&self.key) {
             if self.action == "terminal" {
@@ -213,6 +214,26 @@ impl Request {
                 return;
             }
             let failed = result.is_err();
+            let err_text = result
+                .as_ref()
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            let cancelled_in_place = failed
+                && matches!(
+                    self.action.as_str(),
+                    "git:discard"
+                        | "git:discard-all"
+                        | "git:commit"
+                        | "files:delete"
+                        | "files:rename"
+                        | "files:new"
+                        | "files:mkdir"
+                        | "files:paste"
+                        | "files:copy"
+                        | "files:cut"
+                )
+                && matches!(err_text.trim(), "Cancelled" | "已取消");
             let panel = result.unwrap_or_else(|e| Panel {
                 text: e.to_string(),
                 ..Default::default()
@@ -263,6 +284,15 @@ impl Request {
                     || u.get_workbench_seq() != self.seq
                     || u.get_workbench_session().as_str() != self.key
                 {
+                    return;
+                }
+                if cancelled_in_place {
+                    if u.get_workbench_busy() {
+                        u.set_workbench_busy(false);
+                    }
+                    if u.get_workbench_git_pending() {
+                        u.set_workbench_git_pending(false);
+                    }
                     return;
                 }
                 // Returning from a repo or commit detail must not expose an
@@ -343,7 +373,7 @@ impl Request {
                     panel.actions
                 };
                 let rows = panel.rows;
-                if u.get_workbench_tab() == "side" && !panel.side.is_empty() {
+                if u.get_workbench_tab() == "side" {
                     let turns: Vec<ChatTurnItem> = panel
                         .side
                         .iter()

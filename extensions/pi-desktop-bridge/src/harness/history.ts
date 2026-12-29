@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { agentDir } from "./config.ts";
-import { checkedPath, workspaceRoots } from "./workspace.ts";
+import { agentDir, envTranslator } from "./config.ts";
+import { checkedPath, workspaceRoots, type Translator } from "./workspace.ts";
 
 export const CHECKPOINT = "harness.checkpoint";
 const directory = () => join(agentDir(), "pi-harness-history");
@@ -86,12 +86,12 @@ async function plan(cwd: string, from: Ref[], to: Ref[]) {
   return [...changes.values()].filter(c => !same(c.before, c.after));
 }
 
-async function verify(cwd: string, c: Change) {
-  if (await localPath(cwd, c.file) !== c.file || !same(await image(c.file), c.before)) throw new Error(`File conflict: ${c.file}`);
+async function verify(cwd: string, c: Change, t: Translator = envTranslator()) {
+  if (await localPath(cwd, c.file) !== c.file || !same(await image(c.file), c.before)) throw new Error(t(`File conflict: ${c.file}`, `文件冲突：${c.file}`));
 }
 
-async function replace(cwd: string, c: Change) {
-  await verify(cwd, c);
+async function replace(cwd: string, c: Change, t: Translator = envTranslator()) {
+  await verify(cwd, c, t);
   if (!c.after) return unlink(c.file);
   const temp = join(dirname(c.file), `.pi-restore-${randomUUID()}`);
   const handle = await open(temp, "wx", 0o600);
@@ -100,25 +100,25 @@ async function replace(cwd: string, c: Change) {
       await handle.writeFile(Buffer.from(c.after.bytes, "base64"));
       await handle.chmod(c.after.mode);
     } finally { await handle.close(); }
-    await verify(cwd, c);
+    await verify(cwd, c, t);
     await rename(temp, c.file);
   } finally { await unlink(temp).catch(() => {}); }
 }
 
-async function apply(ctx: ExtensionContext, changes: Change[]) {
+async function apply(ctx: ExtensionContext, changes: Change[], t: Translator = envTranslator()) {
   if (!changes.length || !ctx.hasUI || !ctx.isProjectTrusted()) return false;
-  for (const c of changes) await verify(ctx.cwd, c);
+  for (const c of changes) await verify(ctx.cwd, c, t);
   const preview = changes.map(c => `${!c.after ? "−" : !c.before ? "+" : "~"} ${c.file}`).join("\n");
-  if (preview.length > 4096) throw new Error("Too many files for safe confirmation");
-  if (!await ctx.ui.confirm("Restore checkpoint files? · 恢复检查点文件？", preview, { timeout: 90000 })) return false;
-  if (!ctx.isIdle()) throw new Error("Pi is busy");
+  if (preview.length > 4096) throw new Error(t("Too many files for safe confirmation", "涉及文件过多，无法安全确认"));
+  if (!await ctx.ui.confirm(t("Restore checkpoint files?", "恢复检查点文件？"), preview, { timeout: 90000 })) return false;
+  if (!ctx.isIdle()) throw new Error(t("Pi is busy", "Pi 正忙，请稍后重试"));
   const done: Change[] = [];
   try {
-    for (const c of changes) { await replace(ctx.cwd, c); done.unshift(reverse(c)); }
+    for (const c of changes) { await replace(ctx.cwd, c, t); done.unshift(reverse(c)); }
   } catch (error) {
     const failed = [];
-    for (const c of done) try { await replace(ctx.cwd, c); } catch { failed.push(c.file); }
-    if (failed.length) throw new Error(`Manual recovery required: ${failed.join(", ")}`);
+    for (const c of done) try { await replace(ctx.cwd, c, t); } catch { failed.push(c.file); }
+    if (failed.length) throw new Error(t(`Manual recovery required: ${failed.join(", ")}`, `需要手动恢复：${failed.join("、")}`));
     throw error;
   }
   return true;
@@ -143,7 +143,7 @@ export function installHistory(pi: ExtensionAPI) {
         before.set(file, await image(file));
       }
       calls.set(event.toolCallId, file);
-    } catch { ctx.ui.notify("File excluded from checkpoint", "warning"); }
+    } catch { ctx.ui.notify(envTranslator()("File excluded from checkpoint", "文件已排除在检查点外"), "warning"); }
   });
   pi.on("tool_execution_end", event => {
     const file = calls.get(event.toolCallId);
@@ -161,17 +161,21 @@ export function installHistory(pi: ExtensionAPI) {
         const data = await store(ctx.cwd, changes);
         return { entries: [...event.entries, { type: "custom" as const, customType: CHECKPOINT, data }] };
       }
-    } catch { ctx.ui.notify("File checkpoint unavailable for this turn", "warning"); }
+    } catch { ctx.ui.notify(envTranslator()("File checkpoint unavailable for this turn", "本轮未能创建文件检查点"), "warning"); }
     finally { clear(); }
   });
   async function sync(ctx: ExtensionContext, source: Ref[]) {
+    const t = envTranslator();
     try {
       const changes = await plan(ctx.cwd, source, refs(ctx.sessionManager.getBranch()));
-      if (changes.length && !await apply(ctx, changes)) {
-        ctx.ui.notify("Conversation switched without restoring files · 已切换对话，文件保持原状", "warning");
+      if (changes.length && !await apply(ctx, changes, t)) {
+        ctx.ui.notify(t("Conversation switched without restoring files", "已切换对话，文件保持原状"), "warning");
       }
     }
-    catch (error) { ctx.ui.notify(`Conversation switched; file sync failed: ${(error as Error).message}`, "error"); }
+    catch (error) {
+      const msg = (error as Error).message;
+      ctx.ui.notify(t(`Conversation switched; file sync failed: ${msg}`, `已切换对话，但文件同步失败：${msg}`), "error");
+    }
   }
   pi.on("session_tree", async (event, ctx) => {
     clear();
@@ -188,9 +192,9 @@ export function installHistory(pi: ExtensionAPI) {
     delete transfer.__piHarnessFork;
     if (event.reason === "fork" && previous && previous.source === event.previousSessionFile && previous.destination === ctx.sessionManager.getSessionFile()) await sync(ctx, previous.refs);
   });
-  async function run(ctx: ExtensionContext, action: string, input = "") {
+  async function run(ctx: ExtensionContext, action: string, input = "", t: Translator = envTranslator()) {
     const branch = refs(ctx.sessionManager.getBranch());
-    if (!branch.length) return "No checkpoints · 暂无检查点";
+    if (!branch.length) return t("No checkpoints", "暂无检查点");
     if (action === "list") {
       const lines = [];
       for (const ref of branch.slice(-30).reverse()) {
@@ -199,18 +203,18 @@ export function installHistory(pi: ExtensionAPI) {
       }
       return lines.join("\n\n").slice(0, 16384);
     }
-    if (action !== "revert" || !ctx.isIdle()) throw new Error("Expected list or revert while idle");
+    if (action !== "revert" || !ctx.isIdle()) throw new Error(t("Expected list or revert while idle", "请在空闲时执行 list 或 revert"));
     const start = input ? branch.findIndex(ref => ref.id === input) : branch.length - 1;
-    if (start < 0) throw new Error("Checkpoint not on active branch");
+    if (start < 0) throw new Error(t("Checkpoint not on active branch", "检查点不在当前分支上"));
     const inverse = await plan(ctx.cwd, branch, branch.slice(0, start));
-    if (!inverse.length) return "No file changes · 文件未变化";
+    if (!inverse.length) return t("No file changes", "文件未变化");
     const record = await store(ctx.cwd, inverse);
     let applied = false;
-    try { applied = await apply(ctx, inverse); }
+    try { applied = await apply(ctx, inverse, t); }
     finally { if (!applied) await unlink(join(directory(), record.key)).catch(() => {}); }
-    if (!applied) return "Cancelled · 已取消";
+    if (!applied) return t("Cancelled", "已取消");
     pi.appendEntry(CHECKPOINT, record);
-    return "Reverted · 已回退";
+    return t("Reverted", "已回退");
   }
   pi.registerCommand("file-history", {
     description: "list | revert [checkpoint ID] (inclusive)",

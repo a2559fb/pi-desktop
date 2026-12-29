@@ -31,8 +31,9 @@ use crate::{
 use pi_desktop::markdown::{ParsedBlock, parse_markdown_blocks, to_slint_styled_text};
 use pi_desktop::platform::{
     FolderPickResult, copy_to_clipboard, load_image_attachment, open_external_url,
-    open_system_target, pick_folders_dialog, pick_image_files_dialog, pick_session_file_dialog,
-    resolve_bridge_extension, resolve_pi_binary, send_system_notification,
+    open_system_target, pick_folders_dialog_localized, pick_image_files_dialog_localized,
+    pick_session_file_dialog_localized, resolve_bridge_extension, resolve_pi_binary,
+    send_system_notification,
 };
 use pi_desktop::protocol::{
     BridgeModelsCatalog, BridgeSessionSummary, ExtensionUiRequest, ModelInfo,
@@ -277,17 +278,33 @@ struct ToastRecord {
     created: Instant,
 }
 
-const KNOWN_BUILTIN_TOOLS: &[(&str, &str)] = &[
-    ("read", "Read file contents"),
-    ("bash", "Execute bash commands"),
-    ("powershell", "Execute PowerShell commands on Windows"),
-    ("edit", "Edit files with find/replace"),
-    ("write", "Write or overwrite files"),
-    ("grep", "Search file contents"),
-    ("find", "Find files by glob pattern"),
-    ("ls", "List directory contents"),
-    ("codemode", "Scripted multi-tool execution"),
-    ("tool_search", "Search and dynamically load tools"),
+const KNOWN_BUILTIN_TOOLS: &[(&str, &str, &str)] = &[
+    ("read", "Read file contents", "读取文件内容"),
+    ("bash", "Execute bash commands", "执行 bash 命令"),
+    (
+        "powershell",
+        "Execute PowerShell commands on Windows",
+        "在 Windows 上执行 PowerShell 命令",
+    ),
+    (
+        "edit",
+        "Edit files with find/replace",
+        "通过查找与替换编辑文件",
+    ),
+    ("write", "Write or overwrite files", "写入或覆盖文件"),
+    ("grep", "Search file contents", "搜索文件内容"),
+    ("find", "Find files by glob pattern", "按通配符查找文件"),
+    ("ls", "List directory contents", "列出目录内容"),
+    (
+        "codemode",
+        "Scripted multi-tool execution",
+        "脚本化多工具执行",
+    ),
+    (
+        "tool_search",
+        "Search and dynamically load tools",
+        "搜索并动态加载工具",
+    ),
 ];
 
 const EFFORT_LEVELS: &[(&str, &str)] = &[
@@ -300,11 +317,27 @@ const EFFORT_LEVELS: &[(&str, &str)] = &[
     ("max", "Max"),
 ];
 
-const BUILTIN_EXTENSIONS: &[(&str, &str)] = &[
-    ("builtin:mcp", "Built-in Model Context Protocol support"),
-    ("builtin:codemode", "Built-in scripted codemode tool"),
-    ("builtin:tool-search", "Built-in dynamic tool search"),
-    ("builtin:llama.cpp", "Built-in local llama.cpp integration"),
+const BUILTIN_EXTENSIONS: &[(&str, &str, &str)] = &[
+    (
+        "builtin:mcp",
+        "Built-in Model Context Protocol support",
+        "内置模型上下文协议（MCP）支持",
+    ),
+    (
+        "builtin:codemode",
+        "Built-in scripted codemode tool",
+        "内置脚本化 codemode 工具",
+    ),
+    (
+        "builtin:tool-search",
+        "Built-in dynamic tool search",
+        "内置动态工具搜索",
+    ),
+    (
+        "builtin:llama.cpp",
+        "Built-in local llama.cpp integration",
+        "内置本地 llama.cpp 集成",
+    ),
 ];
 
 pub fn start_controller(ui: &MainWindow) -> mpsc::UnboundedSender<UiCommand> {
@@ -334,12 +367,20 @@ pub fn start_controller(ui: &MainWindow) -> mpsc::UnboundedSender<UiCommand> {
                 bridge_path
             );
 
+            let extra_env = vec![(
+                "PI_DESKTOP_LANGUAGE".to_string(),
+                if crate::chinese_ui() {
+                    "zh_CN".to_string()
+                } else {
+                    "en".to_string()
+                },
+            )];
             let pool = Arc::new(SessionPool::new(
                 pi_binary,
                 bridge_path,
                 control_cwd,
                 6,
-                Vec::new(),
+                extra_env,
                 pool_tx,
             ));
 
@@ -853,7 +894,7 @@ async fn run_event_loop(
                     push_toast(
                         &ui_b,
                         &toasts_b,
-                        format!("Bridge startup warning: {e}"),
+                        format!("{}: {e}", tr("Bridge startup warning", "桥接扩展启动警告")),
                         "warning",
                     )
                     .await;
@@ -954,7 +995,7 @@ async fn run_event_loop(
                             let sk = session_key.clone();
                             tokio::spawn(async move {
                                 let effective_key = if sk.starts_with("ephemeral:") {
-                                    maybe_rekey_ephemeral(&pool_c, &state_c, &sk).await
+                                    maybe_rekey_ephemeral(&ui_c, &pool_c, &state_c, &sk).await
                                 } else {
                                     sk
                                 };
@@ -1317,26 +1358,39 @@ async fn handle_extension_ui(
             let msg = req.message.unwrap_or_default();
             if let Some(raw) = msg.strip_prefix("todo-progress:") {
                 let items = serde_json::from_str::<Vec<serde_json::Value>>(raw).unwrap_or_default();
-                let entries = items
+                let parsed: Vec<(String, bool)> = items
                     .into_iter()
                     .filter_map(|item| {
                         item.get("id")?.as_u64()?;
                         let text = item.get("text")?.as_str()?.to_string();
                         let done = item.get("done")?.as_bool()?;
-                        Some(TodoDisplayItem {
+                        Some((text, done))
+                    })
+                    .collect();
+                let is_active = {
+                    let mut st = state.lock().await;
+                    if let Some(sv) = st.sessions.get_mut(&session_key) {
+                        sv.todos = parsed.clone();
+                    }
+                    st.active_session_key.as_deref() == Some(&session_key)
+                };
+                if is_active {
+                    let entries: Vec<TodoDisplayItem> = parsed
+                        .into_iter()
+                        .map(|(text, done)| TodoDisplayItem {
                             text: text.into(),
                             done,
                         })
-                    })
-                    .collect::<Vec<_>>();
-                let _ = slint::invoke_from_event_loop({
-                    let ui = ui.clone();
-                    move || {
-                        if let Some(u) = ui.upgrade() {
-                            u.set_todo_items(ModelRc::from(Rc::new(VecModel::from(entries))));
+                        .collect();
+                    let _ = slint::invoke_from_event_loop({
+                        let ui = ui.clone();
+                        move || {
+                            if let Some(u) = ui.upgrade() {
+                                u.set_todo_items(ModelRc::from(Rc::new(VecModel::from(entries))));
+                            }
                         }
-                    }
-                });
+                    });
+                }
                 return;
             }
             if msg.trim().is_empty() {
@@ -1349,7 +1403,7 @@ async fn handle_extension_ui(
                 .get(&session_key)
                 .is_some_and(|sv| sv.extension_command);
             if from_command {
-                show_command_output(ui, state, tr("Extension command", "扩展指令"), msg).await;
+                show_command_output(ui, state, tr("Extension command", "扩展命令"), msg).await;
                 return;
             }
             let title = if kind == "error" {
@@ -1423,14 +1477,18 @@ async fn handle_extension_ui(
         }
         "setTitle" => {
             if let Some(title) = req.title {
-                let _ = slint::invoke_from_event_loop({
-                    let ui = ui.clone();
-                    move || {
-                        if let Some(u) = ui.upgrade() {
-                            u.set_window_title(SharedString::from(title));
+                let is_active =
+                    state.lock().await.active_session_key.as_deref() == Some(session_key.as_str());
+                if is_active {
+                    let _ = slint::invoke_from_event_loop({
+                        let ui = ui.clone();
+                        move || {
+                            if let Some(u) = ui.upgrade() {
+                                u.set_window_title(SharedString::from(title));
+                            }
                         }
-                    }
-                });
+                    });
+                }
             }
         }
         "set_editor_text" => {
@@ -1497,7 +1555,7 @@ fn build_command_suggestions(
         ("fork", tr("Fork from a user message", "从用户消息分叉")),
         ("settings", tr("Open settings", "打开设置")),
         ("model", tr("Select a model", "选择模型")),
-        ("thinking", tr("Set thinking level", "设置思考级别")),
+        ("thinking", tr("Set thinking effort", "设置推理强度")),
         (
             "scoped-models",
             tr(
@@ -1507,11 +1565,11 @@ fn build_command_suggestions(
         ),
         (
             "login",
-            tr("Configure provider authentication", "配置 Provider 认证"),
+            tr("Configure provider authentication", "配置服务商认证"),
         ),
         (
             "logout",
-            tr("Manage provider sign-out", "管理 Provider 退出登录"),
+            tr("Manage provider sign-out", "管理服务商退出登录"),
         ),
         (
             "llama",
@@ -1537,7 +1595,7 @@ fn build_command_suggestions(
         ),
         (
             "tree",
-            tr("Open session tree & fork modal", "打开会话树和分叉窗口"),
+            tr("Open session tree & fork modal", "打开会话树与分叉窗口"),
         ),
         (
             "clone",
@@ -1741,7 +1799,9 @@ async fn handle_ui_command(
             let input_c = input_mode.clone();
             let cmd_tx_c = cmd_tx.clone();
             tokio::spawn(async move {
-                match pick_folders_dialog().await {
+                match pick_folders_dialog_localized(tr("Open Project Folder", "打开项目文件夹"))
+                    .await
+                {
                     FolderPickResult::Selected(paths) => {
                         let list: Vec<String> = paths
                             .into_iter()
@@ -1763,8 +1823,8 @@ async fn handle_ui_command(
                                     "打开项目文件夹",
                                 )));
                                 u.set_input_modal_placeholder(SharedString::from(tr(
-                                    "/path/to/project (one path per line for multiple folders)",
-                                    "/path/to/project（多行可添加多个文件夹）",
+                                    "/path/to/project (separate multiple folders with ;)",
+                                    "/path/to/project（多个文件夹用 ; 分隔）",
                                 )));
                                 u.set_input_modal_value(SharedString::from(default_val));
                                 u.set_input_modal_open(true);
@@ -1953,7 +2013,7 @@ async fn handle_ui_command(
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Failed to start pi: {e}"),
+                            format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败")),
                             "error",
                         )
                         .await;
@@ -1966,7 +2026,9 @@ async fn handle_ui_command(
             let input_c = input_mode.clone();
             let cmd_tx_c = cmd_tx.clone();
             tokio::spawn(async move {
-                match pick_folders_dialog().await {
+                match pick_folders_dialog_localized(tr("Open Project Folder", "打开项目文件夹"))
+                    .await
+                {
                     FolderPickResult::Selected(paths) => {
                         if let Some(path) = paths.into_iter().next() {
                             let p_str = path.to_string_lossy().to_string();
@@ -2068,7 +2130,7 @@ async fn handle_ui_command(
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Failed to start pi: {e}"),
+                            format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败")),
                             "error",
                         )
                         .await;
@@ -2157,7 +2219,7 @@ async fn handle_ui_command(
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Failed to start pi: {e}"),
+                            format!("{}: {e}", tr("Failed to start pi", "启动 Pi 失败")),
                             "error",
                         )
                         .await;
@@ -2199,8 +2261,8 @@ async fn handle_ui_command(
                         ui,
                         toasts,
                         tr(
-                            "Choose a separate project folder",
-                            "请选择尚未分组的独立项目文件夹",
+                            "Standalone conversations folder cannot be opened as a project",
+                            "独立对话目录不能作为项目打开",
                         ),
                         "warning",
                     )
@@ -2225,8 +2287,8 @@ async fn handle_ui_command(
                                 ui,
                                 toasts,
                                 tr(
-                                    "Choose a separate project folder",
-                                    "请选择尚未分组的独立项目文件夹",
+                                    "Choose an ungrouped folder outside this project",
+                                    "请选择尚未加入此项目的独立文件夹",
                                 ),
                                 "warning",
                             )
@@ -2470,7 +2532,10 @@ async fn handle_ui_command(
                                 push_toast(
                                     &ui_c,
                                     &toasts_c,
-                                    format!("Failed to open session: {e}"),
+                                    format!(
+                                        "{}: {e}",
+                                        tr("Failed to open session", "打开会话失败")
+                                    ),
                                     "error",
                                 )
                                 .await;
@@ -2605,7 +2670,10 @@ async fn handle_ui_command(
                                         push_toast(
                                             &ui_c,
                                             &toasts_c,
-                                            format!("Failed to open session: {e}"),
+                                            format!(
+                                                "{}: {e}",
+                                                tr("Failed to open session", "打开会话失败")
+                                            ),
                                             "error",
                                         )
                                         .await;
@@ -2620,7 +2688,10 @@ async fn handle_ui_command(
                                 push_toast(
                                     &ui_c,
                                     &toasts_c,
-                                    format!("Failed to open session: {e}"),
+                                    format!(
+                                        "{}: {e}",
+                                        tr("Failed to open session", "打开会话失败")
+                                    ),
                                     "error",
                                 )
                                 .await;
@@ -2656,6 +2727,7 @@ async fn handle_ui_command(
             let state_c = state.clone();
             let ui_c = ui.clone();
             let toasts_c = toasts.clone();
+            let cmd_tx_c = cmd_tx.clone();
             tokio::spawn(async move {
                 pool_c.remove_worker(&path).await;
                 match pool_c.delete_session(&path).await {
@@ -2669,21 +2741,28 @@ async fn handle_ui_command(
                                 }
                             }
                         });
-                        let active_deleted = {
+                        let next_session = {
                             let mut st = state_c.lock().await;
                             st.sessions.remove(&path);
                             st.sessions_list.retain(|s| s.path != path);
                             if st.active_session_key.as_deref() == Some(&path) {
-                                st.active_session_key =
-                                    st.sessions_list.first().map(|s| s.path.clone());
                                 st.chat_loading = false;
                                 st.chat_load_seq = st.chat_load_seq.wrapping_add(1);
-                                true
+                                let fallback = st
+                                    .sessions_list
+                                    .iter()
+                                    .find(|s| {
+                                        st.is_conversations_cwd(&s.cwd)
+                                            || !st.projects.archived(&s.cwd)
+                                    })
+                                    .map(|s| s.path.clone());
+                                st.active_session_key = fallback.clone();
+                                Some(fallback)
                             } else {
-                                false
+                                None
                             }
                         };
-                        if active_deleted {
+                        if let Some(fallback) = next_session {
                             let _ = slint::invoke_from_event_loop({
                                 let ui = ui_c.clone();
                                 move || {
@@ -2692,12 +2771,29 @@ async fn handle_ui_command(
                                     }
                                 }
                             });
+                            if let Some(next_path) = fallback {
+                                let _ = cmd_tx_c.send(UiCommand::SelectSession(next_path));
+                            } else {
+                                let _ = cmd_tx_c.send(UiCommand::NewChatGlobal);
+                            }
                         }
                         sync_all(&ui_c, &state_c).await;
-                        push_toast(&ui_c, &toasts_c, "Session deleted", "info").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            tr("Conversation deleted", "已删除对话"),
+                            "info",
+                        )
+                        .await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Delete failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Delete failed", "删除失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -2886,12 +2982,14 @@ async fn handle_ui_command(
                 }
                 match result {
                     Ok(resp) if !resp.success => {
-                        let message = resp.error.unwrap_or_else(|| "Prompt rejected".to_string());
+                        let message = resp
+                            .error
+                            .unwrap_or_else(|| tr("Prompt rejected", "请求被拒绝").to_string());
                         if extension {
                             show_command_output(
                                 &ui_c,
                                 &state_c,
-                                tr("Extension command", "扩展指令"),
+                                tr("Extension command", "扩展命令"),
                                 message,
                             )
                             .await;
@@ -2900,12 +2998,12 @@ async fn handle_ui_command(
                         }
                     }
                     Err(e) => {
-                        let message = format!("Send failed: {e}");
+                        let message = format!("{}: {e}", tr("Send failed", "发送失败"));
                         if extension {
                             show_command_output(
                                 &ui_c,
                                 &state_c,
-                                tr("Extension command", "扩展指令"),
+                                tr("Extension command", "扩展命令"),
                                 message,
                             )
                             .await;
@@ -3252,9 +3350,9 @@ async fn handle_ui_command(
                                 }
                             }
                             Ok(resp) => {
-                                let message = resp
-                                    .error
-                                    .unwrap_or_else(|| "Failed to switch model".to_string());
+                                let message = resp.error.unwrap_or_else(|| {
+                                    tr("Failed to switch model", "切换模型失败").to_string()
+                                });
                                 if from_command {
                                     show_command_output(
                                         &ui_c,
@@ -3269,7 +3367,8 @@ async fn handle_ui_command(
                                 return;
                             }
                             Err(e) => {
-                                let message = format!("Model switch error: {e}");
+                                let message =
+                                    format!("{}: {e}", tr("Model switch error", "切换模型出错"));
                                 if from_command {
                                     show_command_output(
                                         &ui_c,
@@ -3290,7 +3389,11 @@ async fn handle_ui_command(
                         if let Err(e) = w
                             .call_bridge::<Value>(
                                 "workbench",
-                                Some(json!({"action": "models:effort", "input": level})),
+                                Some(json!({
+                                    "action": "models:effort",
+                                    "input": level,
+                                    "chinese": crate::chinese_ui()
+                                })),
                                 Duration::from_secs(30),
                             )
                             .await
@@ -3358,9 +3461,13 @@ async fn handle_ui_command(
                         let result = if level.is_empty() {
                             format!("{provider}/{model_id}")
                         } else {
+                            let lvl_display = {
+                                let d = thinking_level_display(&level);
+                                if d.is_empty() { &level } else { d }
+                            };
                             format!(
-                                "{provider}/{model_id} · {}{level}",
-                                tr("thinking ", "思考级别 ")
+                                "{provider}/{model_id} · {} {lvl_display}",
+                                tr("thinking effort", "推理强度")
                             )
                         };
                         show_command_output(&ui_c, &state_c, tr("Model", "模型"), result).await;
@@ -3369,11 +3476,19 @@ async fn handle_ui_command(
             }
         }
         UiCommand::AttachImage => {
+            let target_key = state.lock().await.active_session_key.clone();
             let ui_c = ui.clone();
             let state_c = state.clone();
             let toasts_c = toasts.clone();
             tokio::spawn(async move {
-                let paths = pick_image_files_dialog().await;
+                let Some(target_key) = target_key else {
+                    return;
+                };
+                let paths = pick_image_files_dialog_localized(
+                    tr("Attach Images", "添加图片"),
+                    tr("Images", "图片"),
+                )
+                .await;
                 if paths.is_empty() {
                     return;
                 }
@@ -3391,7 +3506,7 @@ async fn handle_ui_command(
                             push_toast(
                                 &ui_c,
                                 &toasts_c,
-                                format!("Image load failed: {e}"),
+                                format!("{}: {e}", tr("Image load failed", "图片加载失败")),
                                 "error",
                             )
                             .await;
@@ -3399,26 +3514,36 @@ async fn handle_ui_command(
                     }
                 }
                 if !added.is_empty() {
-                    let chips: Vec<AttachmentChipItem> = {
+                    let update_chips: Option<Vec<AttachmentChipItem>> = {
                         let mut st = state_c.lock().await;
-                        if let Some(sv) = st.active_session_mut() {
+                        let is_active =
+                            st.active_session_key.as_deref() == Some(target_key.as_str());
+                        if let Some(sv) = st.sessions.get_mut(&target_key) {
                             sv.attachments.extend(added);
-                            sv.attachments
-                                .iter()
-                                .map(|a| AttachmentChipItem {
-                                    id: SharedString::from(a.id.clone()),
-                                    name: SharedString::from(a.name.clone()),
-                                })
-                                .collect()
+                            if is_active {
+                                Some(
+                                    sv.attachments
+                                        .iter()
+                                        .map(|a| AttachmentChipItem {
+                                            id: SharedString::from(a.id.clone()),
+                                            name: SharedString::from(a.name.clone()),
+                                        })
+                                        .collect(),
+                                )
+                            } else {
+                                None
+                            }
                         } else {
-                            Vec::new()
+                            None
                         }
                     };
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(u) = ui_c.upgrade() {
-                            u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
-                        }
-                    });
+                    if let Some(chips) = update_chips {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_c.upgrade() {
+                                u.set_attachments(ModelRc::from(Rc::new(VecModel::from(chips))));
+                            }
+                        });
+                    }
                 }
             });
         }
@@ -3487,8 +3612,24 @@ async fn handle_ui_command(
             sync_active_chat(ui, state, false).await;
         }
         UiCommand::CopyText(text) => match copy_to_clipboard(&text) {
-            Ok(()) => push_toast(ui, toasts, "Copied to clipboard", "success").await,
-            Err(e) => push_toast(ui, toasts, format!("Copy failed: {e}"), "error").await,
+            Ok(()) => {
+                push_toast(
+                    ui,
+                    toasts,
+                    tr("Copied to clipboard", "已复制到剪贴板"),
+                    "success",
+                )
+                .await
+            }
+            Err(e) => {
+                push_toast(
+                    ui,
+                    toasts,
+                    format!("{}: {e}", tr("Copy failed", "复制失败")),
+                    "error",
+                )
+                .await
+            }
         },
         UiCommand::CommandCopy(text) => match copy_to_clipboard(&text) {
             Ok(()) => {
@@ -3501,8 +3642,13 @@ async fn handle_ui_command(
                 .await;
             }
             Err(e) => {
-                show_command_output(ui, state, tr("Copy", "复制"), format!("Copy failed: {e}"))
-                    .await;
+                show_command_output(
+                    ui,
+                    state,
+                    tr("Copy", "复制"),
+                    format!("{}: {e}", tr("Copy failed", "复制失败")),
+                )
+                .await;
             }
         },
         UiCommand::LinkClicked(url) => {
@@ -3559,7 +3705,9 @@ async fn handle_ui_command(
                                 &ui_c,
                                 &state_c,
                                 tr("Compaction", "上下文压缩"),
-                                r.error.unwrap_or_else(|| "Compaction failed".to_string()),
+                                r.error.unwrap_or_else(|| {
+                                    tr("Compaction failed", "压缩失败").to_string()
+                                }),
                             )
                             .await;
                         }
@@ -3568,7 +3716,7 @@ async fn handle_ui_command(
                                 &ui_c,
                                 &state_c,
                                 tr("Compaction", "上下文压缩"),
-                                format!("Compact error: {e}"),
+                                format!("{}: {e}", tr("Compact error", "压缩出错")),
                             )
                             .await;
                         }
@@ -3595,12 +3743,12 @@ async fn handle_ui_command(
                                 .as_ref()
                                 .and_then(|d| d.get("path"))
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("exported");
+                                .unwrap_or(tr("exported", "已导出"));
                             show_command_output(
                                 &ui_c,
                                 &state_c,
                                 tr("Export session", "导出会话"),
-                                format!("Exported to {path}"),
+                                format!("{} {path}", tr("Exported to", "已导出至")),
                             )
                             .await;
                         }
@@ -3609,7 +3757,8 @@ async fn handle_ui_command(
                                 &ui_c,
                                 &state_c,
                                 tr("Export session", "导出会话"),
-                                r.error.unwrap_or_else(|| "Export failed".to_string()),
+                                r.error
+                                    .unwrap_or_else(|| tr("Export failed", "导出失败").to_string()),
                             )
                             .await;
                         }
@@ -3618,7 +3767,7 @@ async fn handle_ui_command(
                                 &ui_c,
                                 &state_c,
                                 tr("Export session", "导出会话"),
-                                format!("Export error: {e}"),
+                                format!("{}: {e}", tr("Export error", "导出出错")),
                             )
                             .await;
                         }
@@ -3637,7 +3786,7 @@ async fn handle_ui_command(
         | UiCommand::ShareSession
         | UiCommand::BugReport(_)
         | UiCommand::LogoutProvider(_) => {
-            commands::execute(cmd, ui, pool, state, toasts).await;
+            commands::execute(cmd, ui, pool, state, toasts, cmd_tx).await;
         }
         UiCommand::TreeNavigate(target_id) => {
             let _ = slint::invoke_from_event_loop({
@@ -3750,7 +3899,7 @@ async fn handle_ui_command(
                                 &ui_c,
                                 &state_c,
                                 tr("Session tree", "会话树"),
-                                format!("Navigate failed: {e}"),
+                                format!("{}: {e}", tr("Navigate failed", "跳转失败")),
                             )
                             .await;
                         }
@@ -3811,7 +3960,10 @@ async fn handle_ui_command(
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Failed to load project settings: {e}"),
+                            format!(
+                                "{}: {e}",
+                                tr("Failed to load project settings", "加载项目设置失败")
+                            ),
                             "error",
                         )
                         .await;
@@ -3958,7 +4110,10 @@ async fn handle_ui_command(
                             push_toast(
                                 &ui_c,
                                 &toasts_c,
-                                format!("Analytics refresh failed: {e}"),
+                                format!(
+                                    "{}: {e}",
+                                    tr("Analytics refresh failed", "刷新统计数据失败")
+                                ),
                                 "warning",
                             )
                             .await;
@@ -3971,7 +4126,7 @@ async fn handle_ui_command(
             let need_catalog = {
                 let mut st = state.lock().await;
                 st.settings_tab = t_idx;
-                (t_idx == 0 || t_idx == 3) && st.models_catalog.providers.is_empty()
+                (t_idx == 0 || t_idx == 5) && st.models_catalog.providers.is_empty()
             };
             let _ = slint::invoke_from_event_loop({
                 let ui = ui.clone();
@@ -3981,9 +4136,9 @@ async fn handle_ui_command(
                     }
                 }
             });
-            if t_idx == 3 {
+            if t_idx == 5 {
                 sync_models_catalog(ui, state).await;
-            } else if t_idx == 4 {
+            } else if t_idx == 6 {
                 sync_footer(ui, state).await;
             }
             if need_catalog {
@@ -3991,12 +4146,42 @@ async fn handle_ui_command(
             }
         }
         UiCommand::SettingsThemeSelected(mode) => {
-            state.lock().await.theme_mode = mode.clone();
+            let cwd = {
+                let mut st = state.lock().await;
+                st.theme_mode = mode.clone();
+                st.active_cwd()
+            };
+            let mode_ui = mode.clone();
             let _ = slint::invoke_from_event_loop({
                 let ui = ui.clone();
                 move || {
                     if let Some(u) = ui.upgrade() {
-                        u.set_theme_mode(SharedString::from(mode));
+                        u.set_theme_mode(SharedString::from(mode_ui));
+                    }
+                }
+            });
+            let pool_c = pool.clone();
+            let state_c = state.clone();
+            let ui_c = ui.clone();
+            let toasts_c = toasts.clone();
+            tokio::spawn(async move {
+                match pool_c
+                    .save_config("desktop", json!({ "theme": mode }), false, cwd.as_deref())
+                    .await
+                {
+                    Ok(cfg) => {
+                        let mut st = state_c.lock().await;
+                        st.config = cfg;
+                        st.sync_desktop_config();
+                    }
+                    Err(e) => {
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -4064,16 +4249,28 @@ async fn handle_ui_command(
             let target_c = target.clone();
             tokio::spawn(async move {
                 if let Ok(cat) = pool_c.fetch_models_catalog_for(active_key.as_deref()).await {
-                    let (items, auto_sel) = {
+                    let (items, auto_sel, focused_info) = {
                         let mut st = state_c.lock().await;
                         st.models_catalog = cat;
-                        st.settings_model_focused = None;
                         let q = st.settings_model_picker_query.clone();
                         let (cp, cm) = current_default_model_pair(&st, &target_c);
-                        (
-                            build_settings_model_options(&st, &target_c, &q),
-                            cp.is_empty() && cm.is_empty(),
-                        )
+                        let items = build_settings_model_options(&st, &target_c, &q);
+                        let focused_info =
+                            st.settings_model_focused.clone().and_then(|(fp, fm)| {
+                                let idx = items.iter().position(|r| {
+                                    r.row_kind == "model"
+                                        && r.provider.as_str() == fp
+                                        && r.id.as_str() == fm
+                                })?;
+                                let reasoning = items[idx].supports_reasoning;
+                                let efforts =
+                                    build_settings_effort_options(&st, &target_c, &fp, &fm);
+                                Some((fp, fm, reasoning, idx as i32, efforts))
+                            });
+                        if focused_info.is_none() {
+                            st.settings_model_focused = None;
+                        }
+                        (items, cp.is_empty() && cm.is_empty(), focused_info)
                     };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(u) = ui_c.upgrade()
@@ -4083,13 +4280,23 @@ async fn handle_ui_command(
                                 VecModel::from(items),
                             )));
                             u.set_settings_model_auto_selected(auto_sel);
-                            u.set_settings_focused_model_provider(SharedString::from(""));
-                            u.set_settings_focused_model_id(SharedString::from(""));
-                            u.set_settings_focused_supports_reasoning(false);
-                            u.set_settings_focused_model_row_index(-1);
-                            u.set_settings_effort_options(ModelRc::from(Rc::new(VecModel::from(
-                                Vec::<ThinkingLevelOptionItem>::new(),
-                            ))));
+                            if let Some((fp, fm, reasoning, idx, efforts)) = focused_info {
+                                u.set_settings_focused_model_provider(SharedString::from(fp));
+                                u.set_settings_focused_model_id(SharedString::from(fm));
+                                u.set_settings_focused_supports_reasoning(reasoning);
+                                u.set_settings_focused_model_row_index(idx);
+                                u.set_settings_effort_options(ModelRc::from(Rc::new(
+                                    VecModel::from(efforts),
+                                )));
+                            } else {
+                                u.set_settings_focused_model_provider(SharedString::from(""));
+                                u.set_settings_focused_model_id(SharedString::from(""));
+                                u.set_settings_focused_supports_reasoning(false);
+                                u.set_settings_focused_model_row_index(-1);
+                                u.set_settings_effort_options(ModelRc::from(Rc::new(
+                                    VecModel::from(Vec::<ThinkingLevelOptionItem>::new()),
+                                )));
+                            }
                         }
                     });
                 }
@@ -4283,8 +4490,13 @@ async fn handle_ui_command(
                             sync_settings(&ui_s, &state_c).await;
                         }
                         Err(e) => {
-                            push_toast(&ui_s, &toasts_c, format!("Save failed: {e}"), "error")
-                                .await;
+                            push_toast(
+                                &ui_s,
+                                &toasts_c,
+                                format!("{}: {e}", tr("Save failed", "保存失败")),
+                                "error",
+                            )
+                            .await;
                         }
                     }
                 });
@@ -4348,14 +4560,23 @@ async fn handle_ui_command(
             let toasts_c = toasts.clone();
             tokio::spawn(async move {
                 pool_c.set_max_idle_workers(max_idle_num as usize).await;
-                if !pi_path.trim().is_empty() {
-                    pool_c.set_pi_binary(PathBuf::from(pi_path.trim())).await;
-                }
+                pool_c
+                    .set_pi_binary(resolve_pi_binary(
+                        (!pi_path.trim().is_empty()).then_some(pi_path.trim()),
+                    ))
+                    .await;
                 if let Err(e) = pool_c
                     .save_config("desktop", desktop_patch, false, cwd.as_deref())
                     .await
                 {
                     warn!("desktop config save failed: {e}");
+                    push_toast(
+                        &ui_c,
+                        &toasts_c,
+                        format!("{}: {e}", tr("Save failed", "保存失败")),
+                        "error",
+                    )
+                    .await;
                 }
                 match pool_c
                     .save_config("globalSettings", settings_patch, false, cwd.as_deref())
@@ -4370,7 +4591,13 @@ async fn handle_ui_command(
                         sync_settings(&ui_c, &state_c).await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -4417,7 +4644,13 @@ async fn handle_ui_command(
                         sync_settings(&ui_c, &state_c).await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -4526,11 +4759,25 @@ async fn handle_ui_command(
                     Ok(cfg) => {
                         state_c.lock().await.config = cfg;
                         sync_settings(&ui_c, &state_c).await;
-                        push_toast(&ui_c, &toasts_c, "Extension updated (click Reload)", "info")
-                            .await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            tr(
+                                "Extension updated (click Reload)",
+                                "扩展已更新（请点击重载）",
+                            ),
+                            "info",
+                        )
+                        .await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Update failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Update failed", "更新失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -4584,7 +4831,10 @@ async fn handle_ui_command(
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Failed to load models catalog: {e}"),
+                            format!(
+                                "{}: {e}",
+                                tr("Failed to load models catalog", "加载模型目录失败")
+                            ),
                             "error",
                         )
                         .await;
@@ -4655,7 +4905,13 @@ async fn handle_ui_command(
         } => {
             let pid = id.trim().to_string();
             if pid.is_empty() {
-                push_toast(ui, toasts, "Provider ID is required", "error").await;
+                push_toast(
+                    ui,
+                    toasts,
+                    tr("Provider ID is required", "请填写服务商 ID"),
+                    "error",
+                )
+                .await;
                 return;
             }
             let had_literal = state.lock().await.editing_provider_had_literal_key;
@@ -4683,7 +4939,7 @@ async fn handle_ui_command(
                 state,
                 toasts,
                 json!({ "action": "upsertProvider", "provider": prov_payload }),
-                "Provider saved",
+                tr("Provider saved", "服务商已保存"),
                 false,
             )
             .await;
@@ -4693,14 +4949,21 @@ async fn handle_ui_command(
             if pid.is_empty() {
                 return;
             }
-            {
+            let is_custom = {
                 let mut st = state.lock().await;
+                let custom = st
+                    .models_catalog
+                    .providers
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .is_some_and(|p| p.is_custom);
                 if st.selected_catalog_provider == pid {
                     st.selected_catalog_provider.clear();
                 }
                 st.editing_model_id.clear();
                 st.adding_custom_provider = false;
-            }
+                custom
+            };
             let _ = slint::invoke_from_event_loop({
                 let ui = ui.clone();
                 move || {
@@ -4715,7 +4978,11 @@ async fn handle_ui_command(
                 state,
                 toasts,
                 json!({ "action": "deleteProvider", "providerId": pid }),
-                "Provider updated",
+                if is_custom {
+                    tr("Provider deleted", "已删除服务商")
+                } else {
+                    tr("Provider override reset", "已重置服务商覆盖")
+                },
                 false,
             )
             .await;
@@ -4744,9 +5011,9 @@ async fn handle_ui_command(
                 toasts,
                 json!({ "action": "setProviderEnabled", "provider": provider, "enabled": enabled }),
                 if enabled {
-                    "All provider models enabled"
+                    tr("All provider models enabled", "已启用该服务商的全部模型")
                 } else {
-                    "All provider models disabled"
+                    tr("All provider models disabled", "已停用该服务商的全部模型")
                 },
                 false,
             )
@@ -4755,9 +5022,9 @@ async fn handle_ui_command(
         UiCommand::StartAddModel => {
             let default_rows: Vec<EffortMapEntry> = EFFORT_LEVELS
                 .iter()
-                .map(|(l, lbl)| EffortMapEntry {
+                .map(|(l, _)| EffortMapEntry {
                     level: (*l).to_string(),
-                    label: (*lbl).to_string(),
+                    label: thinking_level_display(l).to_string(),
                     mode: "default".to_string(),
                     custom_value: String::new(),
                 })
@@ -4818,7 +5085,7 @@ async fn handle_ui_command(
                 if let Some(ref m) = found {
                     let rows: Vec<EffortMapEntry> = EFFORT_LEVELS
                         .iter()
-                        .map(|(l, lbl)| {
+                        .map(|(l, _)| {
                             let (mode, custom_value) =
                                 match m.thinking_level_map.as_ref().and_then(|mp| mp.get(*l)) {
                                     Some(None) => ("hidden".to_string(), String::new()),
@@ -4827,7 +5094,7 @@ async fn handle_ui_command(
                                 };
                             EffortMapEntry {
                                 level: (*l).to_string(),
-                                label: (*lbl).to_string(),
+                                label: thinking_level_display(l).to_string(),
                                 mode,
                                 custom_value,
                             }
@@ -4978,7 +5245,16 @@ async fn handle_ui_command(
             let pid = provider.trim().to_string();
             let mid = id.trim().to_string();
             if pid.is_empty() || mid.is_empty() {
-                push_toast(ui, toasts, "Provider ID and Model ID are required", "error").await;
+                push_toast(
+                    ui,
+                    toasts,
+                    tr(
+                        "Provider ID and Model ID are required",
+                        "请填写服务商 ID 和模型 ID",
+                    ),
+                    "error",
+                )
+                .await;
                 return;
             }
             let thinking_map = {
@@ -5039,7 +5315,7 @@ async fn handle_ui_command(
                 state,
                 toasts,
                 json!({ "action": "upsertModel", "model": model_payload }),
-                "Model configuration saved",
+                tr("Model configuration saved", "模型配置已保存"),
                 true,
             )
             .await;
@@ -5051,7 +5327,7 @@ async fn handle_ui_command(
                 state,
                 toasts,
                 json!({ "action": "resetModelOverride", "provider": provider, "id": id }),
-                "Model override reset",
+                tr("Model override reset", "已重置模型覆盖"),
                 true,
             )
             .await;
@@ -5063,7 +5339,7 @@ async fn handle_ui_command(
                 state,
                 toasts,
                 json!({ "action": "deleteModel", "provider": provider, "id": id }),
-                "Custom model deleted",
+                tr("Custom model deleted", "已删除自定义模型"),
                 true,
             )
             .await;
@@ -5109,7 +5385,13 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => state_c.lock().await.config = cfg,
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await
                     }
                 }
             });
@@ -5138,7 +5420,13 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => state_c.lock().await.config = cfg,
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await
                     }
                 }
             });
@@ -5168,7 +5456,13 @@ async fn handle_ui_command(
                 {
                     Ok(cfg) => state_c.lock().await.config = cfg,
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await
                     }
                 }
             });
@@ -5210,14 +5504,26 @@ async fn handle_ui_command(
                         sync_footer(&ui_c, &state_c).await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
         }
         UiCommand::SettingsReloadRuntime => {
             let Some(key) = state.lock().await.active_session_key.clone() else {
-                push_toast(ui, toasts, "No active session to reload", "warning").await;
+                push_toast(
+                    ui,
+                    toasts,
+                    tr("No active session to reload", "当前没有可重载的活动会话"),
+                    "warning",
+                )
+                .await;
                 return;
             };
             if let Some(w) = pool.get_worker(&key).await {
@@ -5241,11 +5547,22 @@ async fn handle_ui_command(
                                 }
                             }
                             sync_all(&ui_c, &state_c).await;
-                            push_toast(&ui_c, &toasts_c, "Pi runtime reloaded", "success").await;
+                            push_toast(
+                                &ui_c,
+                                &toasts_c,
+                                tr("Pi runtime reloaded", "Pi 运行时已重载"),
+                                "success",
+                            )
+                            .await;
                         }
                         Err(e) => {
-                            push_toast(&ui_c, &toasts_c, format!("Reload failed: {e}"), "error")
-                                .await;
+                            push_toast(
+                                &ui_c,
+                                &toasts_c,
+                                format!("{}: {e}", tr("Reload failed", "重载失败")),
+                                "error",
+                            )
+                            .await;
                         }
                     }
                 });
@@ -5321,10 +5638,20 @@ async fn handle_ui_command(
                 match pool_c.set_trust(&cwd, &decision).await {
                     Ok(()) => {
                         state_c.lock().await.project_config.trust_decision = Some(decision.clone());
+                        let label = match decision.as_str() {
+                            "trusted" => tr("Trusted", "已信任"),
+                            "untrusted" => tr("Untrusted", "不信任"),
+                            "ask" => tr("Ask", "每次询问"),
+                            other => other,
+                        };
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Project trust set to {decision}"),
+                            if crate::chinese_ui() {
+                                format!("项目信任状态已设为 {label}")
+                            } else {
+                                format!("Project trust set to {label}")
+                            },
                             "success",
                         )
                         .await;
@@ -5333,7 +5660,7 @@ async fn handle_ui_command(
                         push_toast(
                             &ui_c,
                             &toasts_c,
-                            format!("Trust update failed: {e}"),
+                            format!("{}: {e}", tr("Trust update failed", "更新信任状态失败")),
                             "error",
                         )
                         .await;
@@ -5434,11 +5761,26 @@ async fn handle_ui_command(
             let parsed: Value = match serde_json::from_str::<Value>(&raw_json) {
                 Ok(v) if v.is_object() => v,
                 Ok(_) => {
-                    push_toast(ui, toasts, "mcp.json must be a JSON object", "error").await;
+                    push_toast(
+                        ui,
+                        toasts,
+                        tr(
+                            "mcp.json must be a JSON object",
+                            "mcp.json 必须是 JSON 对象",
+                        ),
+                        "error",
+                    )
+                    .await;
                     return;
                 }
                 Err(e) => {
-                    push_toast(ui, toasts, format!("Invalid JSON: {e}"), "error").await;
+                    push_toast(
+                        ui,
+                        toasts,
+                        format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效")),
+                        "error",
+                    )
+                    .await;
                     return;
                 }
             };
@@ -5461,10 +5803,22 @@ async fn handle_ui_command(
                     Ok(cfg) => {
                         state_c.lock().await.project_config = cfg;
                         sync_project_settings(&ui_c, &state_c).await;
-                        push_toast(&ui_c, &toasts_c, ".pi/mcp.json saved", "success").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            tr(".pi/mcp.json saved", "已保存 .pi/mcp.json"),
+                            "success",
+                        )
+                        .await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -5498,7 +5852,7 @@ async fn handle_ui_command(
             match mode {
                 Some(InputModalMode::OpenProject(parent)) => {
                     let paths: Vec<String> = val
-                        .lines()
+                        .split(['\n', ';'])
                         .map(|l| l.trim())
                         .filter(|l| !l.is_empty())
                         .map(String::from)
@@ -5515,27 +5869,106 @@ async fn handle_ui_command(
                 }
                 Some(InputModalMode::RenameSession { session_key }) => {
                     let name = val.trim().to_string();
-                    if !name.is_empty()
-                        && let Some(w) = pool.get_worker(&session_key).await
-                    {
+                    if !name.is_empty() {
+                        let cwd = {
+                            let st = state.lock().await;
+                            st.sessions
+                                .get(&session_key)
+                                .map(|sv| sv.cwd.clone())
+                                .or_else(|| {
+                                    st.sessions_list
+                                        .iter()
+                                        .find(|s| s.path == session_key)
+                                        .map(|s| s.cwd.clone())
+                                })
+                                .unwrap_or_default()
+                        };
                         let ui_c = ui.clone();
                         let state_c = state.clone();
                         let pool_c = pool.clone();
+                        let toasts_c = toasts.clone();
                         tokio::spawn(async move {
-                            let _ = w
+                            let worker = match pool_c.get_worker(&session_key).await {
+                                Some(w) => Ok(w),
+                                None if !cwd.is_empty() => {
+                                    let session_file = (!session_key.starts_with("ephemeral:"))
+                                        .then(|| PathBuf::from(&session_key));
+                                    pool_c
+                                        .ensure_session_worker(
+                                            &session_key,
+                                            PathBuf::from(&cwd),
+                                            session_file,
+                                        )
+                                        .await
+                                        .map(|(w, _)| w)
+                                        .map_err(anyhow::Error::from)
+                                }
+                                None => Err(anyhow::anyhow!(
+                                    "{}",
+                                    tr("Session not found", "未找到对话")
+                                )),
+                            };
+                            let w = match worker {
+                                Ok(w) => w,
+                                Err(e) => {
+                                    push_toast(
+                                        &ui_c,
+                                        &toasts_c,
+                                        format!(
+                                            "{}: {e}",
+                                            tr("Failed to rename conversation", "重命名对话失败")
+                                        ),
+                                        "error",
+                                    )
+                                    .await;
+                                    return;
+                                }
+                            };
+                            match w
                                 .call(json!({ "type": "set_session_name", "name": name }))
-                                .await;
-                            if let Some(sv) = state_c.lock().await.sessions.get_mut(&session_key) {
-                                sv.state.session_name = Some(name.clone());
+                                .await
+                            {
+                                Ok(resp) if resp.success => {
+                                    if let Some(sv) =
+                                        state_c.lock().await.sessions.get_mut(&session_key)
+                                    {
+                                        sv.state.session_name = Some(name.clone());
+                                    }
+                                    if let Ok(sess) = pool_c.fetch_sessions().await {
+                                        let mut st = state_c.lock().await;
+                                        st.sessions_list = sess.sessions;
+                                        st.branches = sess.branches;
+                                    }
+                                    sync_sidebar(&ui_c, &state_c).await;
+                                    sync_active_chat(&ui_c, &state_c, false).await;
+                                    sync_footer(&ui_c, &state_c).await;
+                                }
+                                Ok(resp) => {
+                                    let detail = resp.error.unwrap_or_default();
+                                    let msg = if detail.is_empty() {
+                                        tr("Failed to rename conversation", "重命名对话失败")
+                                            .to_string()
+                                    } else {
+                                        format!(
+                                            "{}: {detail}",
+                                            tr("Failed to rename conversation", "重命名对话失败")
+                                        )
+                                    };
+                                    push_toast(&ui_c, &toasts_c, msg, "error").await;
+                                }
+                                Err(e) => {
+                                    push_toast(
+                                        &ui_c,
+                                        &toasts_c,
+                                        format!(
+                                            "{}: {e}",
+                                            tr("Failed to rename conversation", "重命名对话失败")
+                                        ),
+                                        "error",
+                                    )
+                                    .await;
+                                }
                             }
-                            if let Ok(sess) = pool_c.fetch_sessions().await {
-                                let mut st = state_c.lock().await;
-                                st.sessions_list = sess.sessions;
-                                st.branches = sess.branches;
-                            }
-                            sync_sidebar(&ui_c, &state_c).await;
-                            sync_active_chat(&ui_c, &state_c, false).await;
-                            sync_footer(&ui_c, &state_c).await;
                         });
                     }
                 }
@@ -5567,16 +6000,34 @@ async fn handle_ui_command(
         }
         UiCommand::QuitApp => {
             let _ = cmd_tx.send(UiCommand::Shutdown);
+            let _ = slint::invoke_from_event_loop(|| {
+                let _ = slint::quit_event_loop();
+            });
         }
         UiCommand::SettingsSaveMcpJson(raw_json) => {
             let parsed: Value = match serde_json::from_str::<Value>(&raw_json) {
                 Ok(v) if v.is_object() => v,
                 Ok(_) => {
-                    push_toast(ui, toasts, "mcp.json must be a JSON object", "error").await;
+                    push_toast(
+                        ui,
+                        toasts,
+                        tr(
+                            "mcp.json must be a JSON object",
+                            "mcp.json 必须是 JSON 对象",
+                        ),
+                        "error",
+                    )
+                    .await;
                     return;
                 }
                 Err(e) => {
-                    push_toast(ui, toasts, format!("Invalid JSON: {e}"), "error").await;
+                    push_toast(
+                        ui,
+                        toasts,
+                        format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效")),
+                        "error",
+                    )
+                    .await;
                     return;
                 }
             };
@@ -5589,10 +6040,22 @@ async fn handle_ui_command(
                     Ok(cfg) => {
                         state_c.lock().await.config = cfg;
                         sync_settings(&ui_c, &state_c).await;
-                        push_toast(&ui_c, &toasts_c, "Global mcp.json saved", "success").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            tr("Global mcp.json saved", "已保存全局 mcp.json"),
+                            "success",
+                        )
+                        .await;
                     }
                     Err(e) => {
-                        push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                        push_toast(
+                            &ui_c,
+                            &toasts_c,
+                            format!("{}: {e}", tr("Save failed", "保存失败")),
+                            "error",
+                        )
+                        .await;
                     }
                 }
             });
@@ -5715,10 +6178,22 @@ async fn update_string_array_setting(
             Ok(cfg) => {
                 state_c.lock().await.config = cfg;
                 sync_settings(&ui_c, &state_c).await;
-                push_toast(&ui_c, &toasts_c, "Saved (click Reload to apply)", "info").await;
+                push_toast(
+                    &ui_c,
+                    &toasts_c,
+                    tr("Saved (click Reload to apply)", "已保存（请点击重载生效）"),
+                    "info",
+                )
+                .await;
             }
             Err(e) => {
-                push_toast(&ui_c, &toasts_c, format!("Update failed: {e}"), "error").await;
+                push_toast(
+                    &ui_c,
+                    &toasts_c,
+                    format!("{}: {e}", tr("Update failed", "更新失败")),
+                    "error",
+                )
+                .await;
             }
         }
     });
@@ -5759,7 +6234,13 @@ async fn save_project_settings_patch(
                 }
             }
             Err(e) => {
-                push_toast(&ui_c, &toasts_c, format!("Save failed: {e}"), "error").await;
+                push_toast(
+                    &ui_c,
+                    &toasts_c,
+                    format!("{}: {e}", tr("Save failed", "保存失败")),
+                    "error",
+                )
+                .await;
             }
         }
     });
@@ -5808,7 +6289,7 @@ async fn update_project_string_array(
         toasts,
         cwd,
         json!({ field: list }),
-        "Saved (click Reload to apply)",
+        tr("Saved (click Reload to apply)", "已保存（请点击重载生效）"),
     )
     .await;
 }
@@ -6314,7 +6795,14 @@ mod window_tests {
         assert_eq!(out[1].role, "assistant");
         assert_eq!(out[1].label, "visible answer");
         assert_eq!(out[1].kind, "message");
-        assert_eq!(out[1].process_summary, "过程 · 思考 · bash");
+        assert_eq!(
+            out[1].process_summary,
+            format!(
+                "{} · {} · bash",
+                super::tr("Process", "过程"),
+                super::tr("Thought", "思考")
+            )
+        );
         assert!(!out[1].label.contains("hidden thought"));
         assert!(!out[1].process_summary.contains("hidden thought"));
         let items = &out[1].process_items;
@@ -6379,7 +6867,7 @@ mod window_tests {
         );
         assert_eq!(
             super::default_session_title("abc\r\n\u{2028}def", 48),
-            "abcdef"
+            "abc def"
         );
         assert_eq!(
             super::default_session_title("一二三四五\n六", 4),
@@ -7060,7 +7548,7 @@ fn build_settings_effort_options(
     let active_lvl = current_default_thinking(st, target);
 
     let mut levels: Vec<String> = Vec::new();
-    if target == "project" {
+    if target == "project" || target.starts_with("project:") {
         levels.push("inherit".to_string());
     }
     for lvl in DEFAULT_LEVELS {
@@ -7118,7 +7606,7 @@ fn default_model_display_labels(
         display_name = Some(m.display_name().to_string());
     }
     let model_label = if model_id.is_empty() {
-        "(default)".to_string()
+        tr("(default)", "（默认）").to_string()
     } else {
         st.model_label(Some(provider_id), model_id, display_name.as_deref())
     };
@@ -7501,6 +7989,12 @@ fn build_model_options(st: &AppState, query: &str) -> (Vec<ModelOptionItem>, i32
             || q.contains("orchestrator")
             || tr("Orchestrator", "编排器").to_lowercase().contains(&q))
     {
+        if let Some((fp, fid)) = focused_target
+            && fp == "pi-harness"
+            && fid == "orchestrator"
+        {
+            focused_row_index = rows.len() as i32;
+        }
         rows.push(ModelOptionItem {
             row_kind: SharedString::from("model"),
             provider: SharedString::from("pi-harness"),
@@ -7639,10 +8133,18 @@ fn build_effort_options(
         return plan
             .levels
             .iter()
-            .map(|level| ThinkingLevelOptionItem {
-                id: SharedString::from(level.clone()),
-                label: SharedString::from(thinking_level_display(level)),
-                is_active: level == active_level,
+            .map(|level| {
+                let label = thinking_level_display(level);
+                let display = if label.is_empty() {
+                    level.clone()
+                } else {
+                    label.to_string()
+                };
+                ThinkingLevelOptionItem {
+                    id: SharedString::from(level.clone()),
+                    label: SharedString::from(display),
+                    is_active: level == active_level,
+                }
             })
             .collect();
     }
@@ -7825,7 +8327,7 @@ async fn run_models_mutation(
                 push_toast(
                     &ui_c,
                     &toasts_c,
-                    format!("Model update failed: {e}"),
+                    format!("{}: {e}", tr("Model update failed", "更新模型失败")),
                     "error",
                 )
                 .await;
@@ -8346,18 +8848,19 @@ fn tree_custom_message_row(entry: &Value, display: bool) -> Option<TreeRowData> 
     let custom_type = entry
         .get("customType")
         .and_then(Value::as_str)
-        .unwrap_or("custom");
+        .unwrap_or("")
+        .trim();
+    let role = if custom_type.is_empty() {
+        tr("Extension", "扩展").to_string()
+    } else {
+        custom_type.to_string()
+    };
     let text = tree_content_text(entry.get("content"));
     let text = text.trim();
     let label = if text.is_empty() {
-        custom_type.to_string()
+        role.clone()
     } else {
         clip_tree_text(text, TREE_MESSAGE_CHAR_LIMIT)
-    };
-    let role = if custom_type.is_empty() {
-        tr("Custom", "扩展").to_string()
-    } else {
-        custom_type.to_string()
     };
     Some(TreeRowData {
         role,
@@ -8578,17 +9081,25 @@ fn tree_row_from_entry(
             internal: true,
             ..Default::default()
         }),
-        "thinking_level_change" => Some(TreeRowData {
-            role: tr("Thinking", "思考").into(),
-            label: entry
+        "thinking_level_change" => {
+            let raw = entry
                 .get("thinkingLevel")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            kind: "entry".into(),
-            internal: true,
-            ..Default::default()
-        }),
+                .unwrap_or("");
+            let disp = thinking_level_display(raw);
+            let label = if disp.is_empty() {
+                raw.to_string()
+            } else {
+                disp.to_string()
+            };
+            Some(TreeRowData {
+                role: tr("Thinking effort", "推理强度").into(),
+                label,
+                kind: "entry".into(),
+                internal: true,
+                ..Default::default()
+            })
+        }
         "label" => Some(TreeRowData {
             role: tr("Label", "标签").into(),
             label: entry
@@ -8800,11 +9311,14 @@ fn collect_visible_tree_rows(
     }
     for row in out.iter_mut() {
         if row.kind == "group" {
-            row.process_summary = tr("Activity", "过程").to_string()
-                + " · "
-                + &row.process_items.len().to_string()
-                + " "
-                + &tr("items", "项");
+            let n = row.process_items.len();
+            row.process_summary = if crate::chinese_ui() {
+                format!("过程 · {n} 项")
+            } else if n == 1 {
+                "Activity · 1 item".to_string()
+            } else {
+                format!("Activity · {n} items")
+            };
         }
     }
 }
@@ -8820,12 +9334,35 @@ fn flatten_tree_nodes(
     collect_visible_tree_rows(&nodes, &roots, depth, leaf_id, out);
 }
 
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F
+            | 0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
 fn default_session_title(first_message: &str, limit: usize) -> String {
     let mut out = String::new();
     for line in first_message.split(['\r', '\n', '\u{2028}', '\u{2029}']) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
+        }
+        if let (Some(prev), Some(next)) = (out.chars().last(), trimmed.chars().next())
+            && !prev.is_whitespace()
+            && !next.is_whitespace()
+            && !is_cjk_char(prev)
+            && !is_cjk_char(next)
+        {
+            if out.chars().count() >= limit {
+                return out;
+            }
+            out.push(' ');
         }
         for ch in trimmed.chars() {
             if out.chars().count() >= limit {
@@ -9422,6 +9959,59 @@ async fn sync_active_chat(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>, a
     let _ = slint::invoke_from_event_loop(update);
 }
 
+fn format_duration_ui(dur_ms: u64) -> String {
+    if !crate::chinese_ui() {
+        return format_duration_human(dur_ms);
+    }
+    if dur_ms < 1_000 {
+        return "不足 1 秒".to_string();
+    }
+    let total_secs = dur_ms / 1_000;
+    if total_secs < 60 {
+        return format!("{total_secs} 秒");
+    }
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    if mins < 60 {
+        if secs == 0 {
+            format!("{mins} 分钟")
+        } else {
+            format!("{mins} 分 {secs} 秒")
+        }
+    } else {
+        let hours = mins / 60;
+        let rem_mins = mins % 60;
+        if rem_mins == 0 {
+            format!("{hours} 小时")
+        } else {
+            format!("{hours} 小时 {rem_mins} 分")
+        }
+    }
+}
+
+fn format_turn_time_ui(ts_ms: i64, now_ms: i64) -> String {
+    if !crate::chinese_ui() {
+        return format_turn_time(ts_ms, now_ms);
+    }
+    let diff_ms = now_ms.saturating_sub(ts_ms);
+    if diff_ms < 60_000 {
+        return "刚刚".to_string();
+    }
+    let mins = diff_ms / 60_000;
+    if mins < 60 {
+        return format!("{mins} 分钟前");
+    }
+    let hours = mins / 60;
+    if hours < 24 {
+        return format!("{hours} 小时前");
+    }
+    let days = hours / 24;
+    if days < 7 {
+        return format!("{days} 天前");
+    }
+    format_turn_time(ts_ms, now_ms)
+}
+
 async fn prepare_chat_update(
     ui: &Weak<MainWindow>,
     state: &Arc<Mutex<AppState>>,
@@ -9445,6 +10035,7 @@ async fn prepare_chat_update(
         retry_note: String,
         steering: Vec<String>,
         follow_up: Vec<String>,
+        todos: Vec<(String, bool)>,
         raw_messages: Vec<ChatMessageState>,
         visible_turn_limit: usize,
         expanded_work_segments: HashMap<String, bool>,
@@ -9562,6 +10153,7 @@ async fn prepare_chat_update(
                 ),
                 steering: sv.steering_queue.clone(),
                 follow_up: sv.follow_up_queue.clone(),
+                todos: sv.todos.clone(),
                 raw_messages,
                 visible_turn_limit: if sv.visible_turn_limit == 0 {
                     pi_desktop::state::INITIAL_VISIBLE_TURNS
@@ -9590,6 +10182,7 @@ async fn prepare_chat_update(
                 retry_note: String::new(),
                 steering: Vec::new(),
                 follow_up: Vec::new(),
+                todos: Vec::new(),
                 raw_messages: Vec::new(),
                 visible_turn_limit: pi_desktop::state::INITIAL_VISIBLE_TURNS,
                 expanded_work_segments: HashMap::new(),
@@ -9647,7 +10240,7 @@ async fn prepare_chat_update(
                     format!(
                         "{} {}",
                         tr("Worked for", "用时"),
-                        format_duration_human(dur_ms)
+                        format_duration_ui(dur_ms)
                     )
                 } else if has_tools {
                     tr("Worked", "已完成").to_string()
@@ -10011,7 +10604,7 @@ async fn prepare_chat_update(
                     meta_parts.push(last_model.to_string());
                 }
                 if let Some(lt) = last_ts {
-                    let rel = format_turn_time(lt, now_ms);
+                    let rel = format_turn_time_ui(lt, now_ms);
                     if !rel.is_empty() {
                         meta_parts.push(rel);
                     }
@@ -10102,6 +10695,36 @@ async fn prepare_chat_update(
                         &mut turns,
                     ),
                     RawEntry::Standalone(m) => {
+                        let zh = crate::chinese_ui();
+                        let (title, meta) = match m.role.as_str() {
+                            "compaction" => {
+                                let meta = if zh && m.meta_line.ends_with(" tok") {
+                                    format!("{} Token", m.meta_line.trim_end_matches(" tok"))
+                                } else {
+                                    m.meta_line
+                                };
+                                (tr("Context compacted", "上下文已压缩").to_string(), meta)
+                            }
+                            "branch" => (tr("Branch summary", "分支摘要").to_string(), m.meta_line),
+                            "bash" => {
+                                let meta = if zh {
+                                    if let Some(code) = m.meta_line.strip_prefix("exit ") {
+                                        format!("退出码 {code}")
+                                    } else if m.meta_line == "shell" {
+                                        "终端".to_string()
+                                    } else {
+                                        m.meta_line
+                                    }
+                                } else {
+                                    m.meta_line
+                                };
+                                (tr("Shell", "终端命令").to_string(), meta)
+                            }
+                            "custom" if m.model_label == "extension" => {
+                                (tr("Extension", "扩展").to_string(), m.meta_line)
+                            }
+                            _ => (m.model_label, m.meta_line),
+                        };
                         turns.push(ChatTurnItem {
                             id: SharedString::from(m.id),
                             kind: SharedString::from("standalone"),
@@ -10114,8 +10737,8 @@ async fn prepare_chat_update(
                             turn_meta: SharedString::from(""),
                             is_streaming: false,
                             standalone_role: SharedString::from(m.role),
-                            standalone_title: SharedString::from(m.model_label),
-                            standalone_meta: SharedString::from(m.meta_line),
+                            standalone_title: SharedString::from(title),
+                            standalone_meta: SharedString::from(meta),
                             standalone_text: SharedString::from(m.text),
                             standalone_is_error: m.is_error,
                             revision: SharedString::from(""),
@@ -10144,9 +10767,9 @@ async fn prepare_chat_update(
             let old_session = u.get_workbench_session();
             let session_key = SharedString::from(snap.session_key);
             if old_session != session_key {
-                // Close the departed session before changing the sender, so
-                // remove/reset addresses the old key rather than the new one.
-                u.invoke_terminal_event("remove".into(), old_session, 0, 0);
+                // Detach visible terminal rows without killing background PTYs
+                // belonging to the departed session.
+                u.invoke_terminal_event("detach".into(), old_session, 0, 0);
                 u.set_workbench_session(session_key.clone());
             }
             u.set_has_session(snap.has_session);
@@ -10188,6 +10811,15 @@ async fn prepare_chat_update(
             ) {
                 u.set_follow_up_queue(model);
             }
+            let todo_items: Vec<TodoDisplayItem> = snap
+                .todos
+                .into_iter()
+                .map(|(text, done)| TodoDisplayItem {
+                    text: text.into(),
+                    done,
+                })
+                .collect();
+            u.set_todo_items(ModelRc::from(Rc::new(VecModel::from(todo_items))));
             if auto_scroll {
                 u.invoke_follow_chat_bottom();
             }
@@ -10798,13 +11430,13 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         };
 
         let mut rendered = render_status_bar(&st.status_bar_config, &input);
-        if crate::chinese_ui() {
-            for chip in rendered
-                .left
-                .iter_mut()
-                .chain(rendered.right.iter_mut())
-                .chain(rendered.all.iter_mut())
-            {
+        for chip in rendered
+            .left
+            .iter_mut()
+            .chain(rendered.right.iter_mut())
+            .chain(rendered.all.iter_mut())
+        {
+            if crate::chinese_ui() {
                 chip.text = match chip.key.as_str() {
                     "tools" if total_tool_calls > 0 => format!(
                         "{} 个工具（调用 {total_tool_calls} 次）",
@@ -10813,7 +11445,30 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     "tools" => format!("{} 个工具", input.active_tools_count),
                     "workers" => format!("{} 个会话在线", input.sessions_active),
                     "costToday" => format!("今日 ${:.2}", cost_today.unwrap_or_default()),
+                    "cacheHit" => cache_hit_percent
+                        .map(|ch| format!("缓存 {ch:.0}%"))
+                        .unwrap_or_else(|| chip.text.clone()),
+                    "context" => {
+                        if let Some(prefix) = chip.text.strip_suffix(" left") {
+                            format!("{prefix} 剩余")
+                        } else {
+                            chip.text.clone()
+                        }
+                    }
                     _ => continue,
+                };
+            } else if chip.key == "tools" {
+                let n = input.active_tools_count;
+                let tool_word = if n == 1 { "tool" } else { "tools" };
+                chip.text = if total_tool_calls > 0 {
+                    let call_word = if total_tool_calls == 1 {
+                        "call"
+                    } else {
+                        "calls"
+                    };
+                    format!("{n} {tool_word} ({total_tool_calls} {call_word})")
+                } else {
+                    format!("{n} {tool_word}")
                 };
             }
         }
@@ -10835,15 +11490,18 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     },
                 );
             }
+            if let Some(chip) = rendered.all.iter_mut().find(|c| c.key == "project") {
+                chip.text = label.to_string();
+            }
         } else if is_unsent_draft
             && !rendered.left.iter().any(|c| c.key == "project")
-            && !cwd.is_empty()
+            && !display_cwd.is_empty()
         {
             rendered.left.insert(
                 0,
                 pi_desktop::status_bar::StatusChip {
                     key: "project".to_string(),
-                    text: folder_display_name(cwd),
+                    text: folder_display_name(display_cwd),
                     tone: "default".to_string(),
                 },
             );
@@ -10873,7 +11531,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             ("branch", tr("Branch", "分支")),
             ("tools", tr("Tools", "工具")),
             ("workers", tr("Active sessions", "在线会话")),
-            ("tps", "TPS"),
+            ("tps", tr("Speed (tok/s)", "速度（tok/s）")),
             ("cacheHit", tr("Cache hit", "缓存命中")),
             ("context", tr("Context", "上下文")),
             ("tokens", tr("Tokens", "Token")),
@@ -10982,30 +11640,44 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         let pct_display = format!("{pct_display:.0}% {}", tr("used", "已使用"));
         let tokens_summary = if has_ctx {
             format!(
-                "{} / {} tokens",
+                "{} / {} {}",
                 format_compact_tokens(used),
-                format_compact_tokens(context_window)
+                format_compact_tokens(context_window),
+                tr("tokens", "Token")
             )
         } else {
             String::new()
         };
         let session_tokens_sub = if input_tokens > 0 || output_tokens > 0 || cache_read_tokens > 0 {
-            format!(
-                "In {} · Out {} · CacheR {}",
-                format_compact_tokens(input_tokens),
-                format_compact_tokens(output_tokens),
-                format_compact_tokens(cache_read_tokens)
-            )
+            if crate::chinese_ui() {
+                format!(
+                    "输入 {} · 输出 {} · 缓存读 {}",
+                    format_compact_tokens(input_tokens),
+                    format_compact_tokens(output_tokens),
+                    format_compact_tokens(cache_read_tokens)
+                )
+            } else {
+                format!(
+                    "In {} · Out {} · CacheR {}",
+                    format_compact_tokens(input_tokens),
+                    format_compact_tokens(output_tokens),
+                    format_compact_tokens(cache_read_tokens)
+                )
+            }
         } else {
             String::new()
         };
+        let call_label = if crate::chinese_ui() {
+            format!("{total_tool_calls} 次工具调用")
+        } else if total_tool_calls == 1 {
+            "1 tool call".to_string()
+        } else {
+            format!("{total_tool_calls} tool calls")
+        };
         let speed_tools_sub = match (tps.filter(|v| *v > 0.0), total_tool_calls > 0) {
-            (Some(v), true) => format!(
-                "{v:.1} tok/s · {total_tool_calls} {}",
-                tr("tool calls", "次工具调用")
-            ),
+            (Some(v), true) => format!("{v:.1} tok/s · {call_label}"),
             (Some(v), false) => format!("{v:.1} tok/s"),
-            (None, true) => format!("{total_tool_calls} {}", tr("tool calls", "次工具调用")),
+            (None, true) => call_label,
             (None, false) => tr("No tool calls yet", "尚未调用工具").to_string(),
         };
         let pop = PopoverSnap {
@@ -11132,8 +11804,17 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                         "Account" => tr("Account", "账户").to_string(),
                         "Broadcast" => tr("Broadcast", "状态广播").to_string(),
                         "Stream" => tr("Stream", "流式响应").to_string(),
+                        "HTTP" => tr("HTTP", "HTTP 响应头").to_string(),
+                        "Key" => tr("API Key", "密钥额度").to_string(),
                         "API" => tr("Custom API", "自定义 API").to_string(),
-                        "Provider" => tr("Provider", "扩展").to_string(),
+                        "Provider" => tr("Provider", "服务商").to_string(),
+                        other => other.to_string(),
+                    };
+                    let window_title = match q.window.as_str() {
+                        "Credits" => tr("Credits", "余额").to_string(),
+                        "Quota" => tr("Quota", "额度").to_string(),
+                        "primary" => tr("Primary", "主窗口").to_string(),
+                        "secondary" => tr("Secondary", "次窗口").to_string(),
                         other => other.to_string(),
                     };
                     let mut detail = source;
@@ -11151,7 +11832,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                     quota_items.push(QuotaWindowItem {
                         provider: SharedString::from(q.provider),
                         show_provider,
-                        title: SharedString::from(q.window),
+                        title: SharedString::from(window_title),
                         detail: SharedString::from(detail),
                         percent_label: SharedString::from(format!("{:.0}%", 100.0 * q.remaining)),
                         remaining: q.remaining,
@@ -11237,23 +11918,37 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .max()
         .unwrap_or(1)
         .max(1) as f32;
+    let zh = crate::chinese_ui();
+    let tok_unit = tr("tok", "Token");
     let by_model: Vec<BreakdownRowItem> = data
         .by_model
         .iter()
         .take(10)
-        .map(|m| BreakdownRowItem {
-            title: SharedString::from(st_guard.model_label_for_ref(&m.model_key)),
-            subtitle: SharedString::from(format!(
-                "{} msgs · CH {:.0}%",
-                m.messages,
-                m.cache_hit_rate * 100.0
-            )),
-            metric_primary: SharedString::from(format!("${:.3}", m.cost_total)),
-            metric_secondary: SharedString::from(format!(
-                "{} tok",
-                format_compact_tokens(m.total_tokens)
-            )),
-            ratio: m.total_tokens as f32 / max_model,
+        .map(|m| {
+            let subtitle = if zh {
+                format!(
+                    "{} 条消息 · 缓存 {:.0}%",
+                    m.messages,
+                    m.cache_hit_rate * 100.0
+                )
+            } else {
+                let msg_word = if m.messages == 1 { "msg" } else { "msgs" };
+                format!(
+                    "{} {msg_word} · CH {:.0}%",
+                    m.messages,
+                    m.cache_hit_rate * 100.0
+                )
+            };
+            BreakdownRowItem {
+                title: SharedString::from(st_guard.model_label_for_ref(&m.model_key)),
+                subtitle: SharedString::from(subtitle),
+                metric_primary: SharedString::from(format!("${:.3}", m.cost_total)),
+                metric_secondary: SharedString::from(format!(
+                    "{} {tok_unit}",
+                    format_compact_tokens(m.total_tokens)
+                )),
+                ratio: m.total_tokens as f32 / max_model,
+            }
         })
         .collect();
 
@@ -11268,18 +11963,32 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .by_project
         .iter()
         .take(10)
-        .map(|p| BreakdownRowItem {
-            title: SharedString::from(folder_display_name(&p.cwd)),
-            subtitle: SharedString::from(format!(
-                "{} sessions · {} tools",
-                p.sessions, p.tool_calls
-            )),
-            metric_primary: SharedString::from(format!("${:.3}", p.cost_total)),
-            metric_secondary: SharedString::from(format!(
-                "{} tok",
-                format_compact_tokens(p.total_tokens)
-            )),
-            ratio: p.total_tokens as f32 / max_proj,
+        .map(|p| {
+            let subtitle = if zh {
+                format!("{} 个会话 · {} 次工具调用", p.sessions, p.tool_calls)
+            } else {
+                let sess_word = if p.sessions == 1 {
+                    "session"
+                } else {
+                    "sessions"
+                };
+                let call_word = if p.tool_calls == 1 {
+                    "tool call"
+                } else {
+                    "tool calls"
+                };
+                format!("{} {sess_word} · {} {call_word}", p.sessions, p.tool_calls)
+            };
+            BreakdownRowItem {
+                title: SharedString::from(folder_display_name(&p.cwd)),
+                subtitle: SharedString::from(subtitle),
+                metric_primary: SharedString::from(format!("${:.3}", p.cost_total)),
+                metric_secondary: SharedString::from(format!(
+                    "{} {tok_unit}",
+                    format_compact_tokens(p.total_tokens)
+                )),
+                ratio: p.total_tokens as f32 / max_proj,
+            }
         })
         .collect();
 
@@ -11303,20 +12012,38 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .collect();
 
     let kpi_cost_value = format!("${:.3}", t.cost_total);
-    let kpi_cost_sub = format!(
-        "{} ${:.3} · {} {}",
-        tr("Today", "今日"),
-        data.today.cost_total,
-        data.today.sessions,
-        tr("sessions", "个会话")
-    );
+    let kpi_cost_sub = if zh {
+        format!(
+            "今日 ${:.3} · {} 个会话",
+            data.today.cost_total, data.today.sessions
+        )
+    } else {
+        let sess_word = if data.today.sessions == 1 {
+            "session"
+        } else {
+            "sessions"
+        };
+        format!(
+            "Today ${:.3} · {} {sess_word}",
+            data.today.cost_total, data.today.sessions
+        )
+    };
     let kpi_tokens_value = format_compact_tokens(t.total_tokens);
-    let kpi_tokens_sub = format!(
-        "In {} · Out {} · CacheR {}",
-        format_compact_tokens(t.input_tokens),
-        format_compact_tokens(t.output_tokens),
-        format_compact_tokens(t.cache_read_tokens)
-    );
+    let kpi_tokens_sub = if zh {
+        format!(
+            "输入 {} · 输出 {} · 缓存读 {}",
+            format_compact_tokens(t.input_tokens),
+            format_compact_tokens(t.output_tokens),
+            format_compact_tokens(t.cache_read_tokens)
+        )
+    } else {
+        format!(
+            "In {} · Out {} · CacheR {}",
+            format_compact_tokens(t.input_tokens),
+            format_compact_tokens(t.output_tokens),
+            format_compact_tokens(t.cache_read_tokens)
+        )
+    };
     let kpi_cache_value = format!("{:.1}%", t.cache_hit_rate * 100.0);
     let kpi_cache_sub = format!(
         "{} ${:.3}",
@@ -11324,24 +12051,48 @@ async fn sync_analytics(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         t.estimated_cache_savings
     );
     let kpi_activity_value = t.sessions.to_string();
-    let kpi_activity_sub = format!(
-        "{} {} · {} {}",
-        t.assistant_messages,
-        tr("msgs", "条消息"),
-        t.tool_calls,
-        tr("tool calls", "次工具调用")
-    );
+    let kpi_activity_sub = if zh {
+        format!(
+            "{} 条消息 · {} 次工具调用",
+            t.assistant_messages, t.tool_calls
+        )
+    } else {
+        let msg_word = if t.assistant_messages == 1 {
+            "msg"
+        } else {
+            "msgs"
+        };
+        let call_word = if t.tool_calls == 1 {
+            "tool call"
+        } else {
+            "tool calls"
+        };
+        format!(
+            "{} {msg_word} · {} {call_word}",
+            t.assistant_messages, t.tool_calls
+        )
+    };
     let share_input = t.input_tokens as f32 / total_comp;
     let share_cache_read = t.cache_read_tokens as f32 / total_comp;
     let share_cache_write = t.cache_write_tokens as f32 / total_comp;
     let share_output = t.output_tokens as f32 / total_comp;
-    let token_legend = format!(
-        "In {} · CacheR {} · CacheW {} · Out {}",
-        format_compact_tokens(t.input_tokens),
-        format_compact_tokens(t.cache_read_tokens),
-        format_compact_tokens(t.cache_write_tokens),
-        format_compact_tokens(t.output_tokens)
-    );
+    let token_legend = if zh {
+        format!(
+            "输入 {} · 缓存读 {} · 缓存写 {} · 输出 {}",
+            format_compact_tokens(t.input_tokens),
+            format_compact_tokens(t.cache_read_tokens),
+            format_compact_tokens(t.cache_write_tokens),
+            format_compact_tokens(t.output_tokens)
+        )
+    } else {
+        format!(
+            "In {} · CacheR {} · CacheW {} · Out {}",
+            format_compact_tokens(t.input_tokens),
+            format_compact_tokens(t.cache_read_tokens),
+            format_compact_tokens(t.cache_write_tokens),
+            format_compact_tokens(t.output_tokens)
+        )
+    };
     drop(st_guard);
 
     let _ = slint::invoke_from_event_loop({
@@ -11511,16 +12262,16 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 
     let mut tool_toggles: Vec<SettingToggleItem> = KNOWN_BUILTIN_TOOLS
         .iter()
-        .map(|(k, desc)| SettingToggleItem {
+        .map(|(k, en, zh)| SettingToggleItem {
             key: SharedString::from(*k),
             label: SharedString::from(*k),
-            description: SharedString::from(*desc),
+            description: SharedString::from(tr(en, zh)),
             enabled: active_tools_set.contains(*k),
         })
         .collect();
     if let Some(sv) = st.active_session() {
         for t in &sv.telemetry.all_tools {
-            if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _)| *k == t.name) {
+            if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _, _)| *k == t.name) {
                 tool_toggles.push(SettingToggleItem {
                     key: SharedString::from(t.name.clone()),
                     label: SharedString::from(t.name.clone()),
@@ -11571,12 +12322,12 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .unwrap_or_default();
     let builtin_ext_toggles: Vec<SettingToggleItem> = BUILTIN_EXTENSIONS
         .iter()
-        .map(|(id, desc)| {
+        .map(|(id, en, zh)| {
             let disabled = ext_arr.iter().any(|e| e == &format!("-{id}"));
             SettingToggleItem {
                 key: SharedString::from(*id),
                 label: SharedString::from(*id),
-                description: SharedString::from(*desc),
+                description: SharedString::from(tr(en, zh)),
                 enabled: !disabled,
             }
         })
@@ -11609,13 +12360,13 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             let (name, description) = match *k {
                 "showProject" => ("项目名称", "当前工作目录名称"),
                 "showBranch" => ("Git 分支", "当前工作分支"),
-                "showContext" => ("上下文用量", "上下文窗口占用和进度条"),
+                "showContext" => ("上下文用量", "上下文窗口占用与进度条"),
                 "showCacheHit" => ("缓存命中率", "最近一轮的提示缓存命中比例"),
                 "showTps" => ("速度（tok/s）", "实时输出速度"),
-                "showTokens" => ("会话 Token", "会话输入和输出的 Token 总数"),
+                "showTokens" => ("会话 Token", "会话输入与输出的 Token 总数"),
                 "showCost" => ("会话费用", "当前会话的累计费用"),
                 "showCostToday" => ("今日费用", "今天所有会话的累计费用"),
-                "showTools" => ("工具数量", "启用的工具和累计调用次数"),
+                "showTools" => ("工具数量", "启用的工具与累计调用次数"),
                 "showWorkers" => ("常驻会话", "存活的后台 RPC 进程数"),
                 _ => (*label, *desc),
             };
@@ -11750,36 +12501,45 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
     } else {
         String::new()
     };
+    let global_src = &st.config.global_settings;
     let hide_thinking = src
         .get("hideThinkingBlock")
+        .or_else(|| global_src.get("hideThinkingBlock"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let steering_mode = get_str(src, "steeringMode", "inherit");
     let follow_up_mode = get_str(src, "followUpMode", "inherit");
 
     let compaction = src.get("compaction");
+    let global_compaction = global_src.get("compaction");
     let compaction_enabled = compaction
         .and_then(|c| c.get("enabled"))
+        .or_else(|| global_compaction.and_then(|c| c.get("enabled")))
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     let compaction_reserve = compaction
         .and_then(|c| c.get("reserveTokens"))
+        .or_else(|| global_compaction.and_then(|c| c.get("reserveTokens")))
         .and_then(|v| v.as_u64())
         .unwrap_or(16384)
         .to_string();
     let compaction_keep = compaction
         .and_then(|c| c.get("keepRecentTokens"))
+        .or_else(|| global_compaction.and_then(|c| c.get("keepRecentTokens")))
         .and_then(|v| v.as_u64())
         .unwrap_or(20000)
         .to_string();
 
     let retry = src.get("retry");
+    let global_retry = global_src.get("retry");
     let retry_enabled = retry
         .and_then(|r| r.get("enabled"))
+        .or_else(|| global_retry.and_then(|r| r.get("enabled")))
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     let retry_max = retry
         .and_then(|r| r.get("maxRetries"))
+        .or_else(|| global_retry.and_then(|r| r.get("maxRetries")))
         .and_then(|v| v.as_u64())
         .unwrap_or(3)
         .to_string();
@@ -11886,10 +12646,22 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         let st = state.lock().await;
         if let Some(req) = st.control_dialogs.first() {
             Some(("__control__".to_string(), req.clone()))
+        } else if let Some(active) = st.active_session_key.as_deref()
+            && let Some(req) = st
+                .sessions
+                .get(active)
+                .and_then(|sv| sv.pending_dialogs.first())
+        {
+            Some((active.to_string(), req.clone()))
         } else {
-            st.sessions
-                .iter()
-                .find_map(|(sk, sv)| sv.pending_dialogs.first().map(|r| (sk.clone(), r.clone())))
+            let mut keys: Vec<&String> = st.sessions.keys().collect();
+            keys.sort();
+            keys.into_iter().find_map(|sk| {
+                st.sessions
+                    .get(sk)
+                    .and_then(|sv| sv.pending_dialogs.first())
+                    .map(|r| (sk.clone(), r.clone()))
+            })
         }
     };
 
@@ -11899,6 +12671,17 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             let Some(u) = ui.upgrade() else { return };
             if let Some((sk, req)) = dialog_opt {
                 let prefill = req.prefill.unwrap_or_default();
+                let raw_title = req.title.unwrap_or_default();
+                let is_ask = matches!(req.method.as_str(), "select" | "input")
+                    && raw_title.starts_with("Question · ");
+                let title = if is_ask {
+                    raw_title
+                        .strip_prefix("Question · ")
+                        .unwrap_or(&raw_title)
+                        .to_string()
+                } else {
+                    raw_title
+                };
                 let options: Vec<SharedString> = req
                     .options
                     .unwrap_or_default()
@@ -11915,10 +12698,11 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 u.set_ext_dialog_input(SharedString::from(prefill.clone()));
                 u.set_ext_dialog(ExtensionDialogState {
                     visible: true,
+                    is_ask,
                     session_key: SharedString::from(sk),
                     id: SharedString::from(req.id),
                     method: SharedString::from(req.method),
-                    title: SharedString::from(req.title.unwrap_or_default()),
+                    title: SharedString::from(title),
                     message: SharedString::from(req.message.unwrap_or_default()),
                     placeholder: SharedString::from(req.placeholder.unwrap_or_default()),
                     prefill: SharedString::from(prefill),
@@ -11933,6 +12717,7 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
 }
 
 async fn maybe_rekey_ephemeral(
+    ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
     old_key: &str,
@@ -11973,6 +12758,15 @@ async fn maybe_rekey_ephemeral(
     if st.active_session_key.as_deref() == Some(old_key) {
         st.active_session_key = Some(real_path.clone());
     }
+    drop(st);
+    let old_k = old_key.to_string();
+    let new_k = real_path.clone();
+    let ui_c = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(u) = ui_c.upgrade() {
+            u.invoke_terminal_event("rekey".into(), format!("{old_k}\0{new_k}").into(), 0, 0);
+        }
+    });
     real_path
 }
 

@@ -44,13 +44,13 @@ export component AnalyticsView inherits Rectangle {
     in property <string> selected-range: "30d";
     in property <bool> is-loading: false;
     in property <string> kpi-cost-value: "$0.000";
-    in property <string> kpi-cost-sub: "Today $0.000";
+    in property <string> kpi-cost-sub: "";
     in property <string> kpi-tokens-value: "0";
-    in property <string> kpi-tokens-sub: "In 0 · Out 0";
+    in property <string> kpi-tokens-sub: "";
     in property <string> kpi-cache-value: "0%";
-    in property <string> kpi-cache-sub: "Est. saved $0.00";
+    in property <string> kpi-cache-sub: "";
     in property <string> kpi-activity-value: "0";
-    in property <string> kpi-activity-sub: "0 tool calls";
+    in property <string> kpi-activity-sub: "";
 
     in property <float> share-input: 0.25;
     in property <float> share-cache-read: 0.5;
@@ -300,8 +300,8 @@ export component AnalyticsView inherits Rectangle {
 
                 SectionCard {
                     horizontal-stretch: 1;
-                    title: @tr("By Workspace");
-                    if by-project.length == 0 : Text { text: @tr("No workspace records"); font-size: 13px; color: Theme.text-muted; }
+                    title: @tr("By Project");
+                    if by-project.length == 0 : Text { text: @tr("No project records"); font-size: 13px; color: Theme.text-muted; }
                     for row in by-project : VerticalLayout {
                         spacing: 4px;
                         HorizontalLayout {

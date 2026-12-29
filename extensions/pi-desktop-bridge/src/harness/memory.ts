@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
+import { envTranslator } from "./config.ts";
 
 export const MEMORY = "harness.memory";
 type RecordItem = { id: string; source: string; text: string; kind: string };
@@ -178,15 +179,19 @@ export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
       const hits = action === "search" ? findRecords(records, value) : records.slice(0, 40);
       return formatHits(hits).slice(0, 10000) || "—";
     }
-    if (!["save", "capture", "revise", "forget"].includes(action)) throw new Error("Expected list, search, save, capture, revise or forget");
+    const t = envTranslator();
+    if (!["save", "capture", "revise", "forget"].includes(action)) throw new Error(t("Expected list, search, save, capture, revise or forget", "支持的操作：list、search、save、capture、revise、forget"));
     const target = action === "save" ? undefined : value.split(/\s/)[0];
     const record = target && branchRecords(ctx, action === "capture").find(r => r.id === target);
-    if (action === "forget" && value !== target) throw new Error("Expected a single note ID");
-    if (action !== "save" && (!record || (action === "capture") === (record.kind === "note"))) throw new Error("No visible source on this branch");
+    if (action === "forget" && value !== target) throw new Error(t("Expected a single note ID", "请提供单个记忆 ID"));
+    if (action !== "save" && (!record || (action === "capture") === (record.kind === "note"))) throw new Error(t("No visible source on this branch", "当前分支上未找到对应的可见来源"));
     const replaces = action === "capture" ? undefined : target;
     const source = record ? record.source : ctx.sessionManager.getLeafId();
     const text = action === "forget" ? undefined : value.slice(target?.length ?? 0).trim();
-    if (text !== undefined && (!text || text.length > 1200 || sensitive.test(text))) throw new Error("Expected a non-sensitive note (1–1200 characters)");
+    if (text !== undefined) {
+      if (!text || text.length > 1200) throw new Error(t("Note must be between 1 and 1200 characters", "记忆内容长度须在 1 到 1200 个字符之间"));
+      if (sensitive.test(text)) throw new Error(t("Note contains sensitive content and cannot be saved", "记忆内容疑似包含敏感信息，无法保存"));
+    }
     pi.appendEntry(MEMORY, { text, replaces, source });
     return action === "forget" ? `− ${replaces}` : `+ ${ctx.sessionManager.getLeafId()}`;
   };

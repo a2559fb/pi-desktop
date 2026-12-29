@@ -113,16 +113,21 @@ pub enum FolderPickResult {
 
 /// Pick one or more project folders. The first selected folder becomes the project root.
 pub async fn pick_folders_dialog() -> FolderPickResult {
+    pick_folders_dialog_localized("Open Project Folder").await
+}
+
+pub async fn pick_folders_dialog_localized(title: &str) -> FolderPickResult {
     #[cfg(target_os = "linux")]
     {
         // Zenity supports selecting multiple directories in one dialog.
+        let title_arg = format!("--title={title}");
         if let Ok(out) = Command::new("zenity")
             .args([
                 "--file-selection",
                 "--directory",
                 "--multiple",
                 "--separator=\n",
-                "--title=Open Project Folder",
+                &title_arg,
             ])
             .output()
             .await
@@ -143,7 +148,7 @@ pub async fn pick_folders_dialog() -> FolderPickResult {
         }
         // KDialog only exposes a single-directory picker.
         if let Ok(out) = Command::new("kdialog")
-            .args(["--getexistingdirectory", "."])
+            .args(["--getexistingdirectory", ".", "--title", title])
             .output()
             .await
         {
@@ -159,11 +164,10 @@ pub async fn pick_folders_dialog() -> FolderPickResult {
     }
     #[cfg(target_os = "macos")]
     {
+        let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("POSIX path of (choose folder with prompt \"{escaped}\")");
         if let Ok(out) = Command::new("osascript")
-            .args([
-                "-e",
-                "POSIX path of (choose folder with prompt \"Open Project Folder\")",
-            ])
+            .args(["-e", &script])
             .output()
             .await
         {
@@ -179,6 +183,7 @@ pub async fn pick_folders_dialog() -> FolderPickResult {
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = title;
         let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"#;
         if let Ok(out) = Command::new("powershell")
             .args(["-NoProfile", "-Command", script])
@@ -251,15 +256,22 @@ pub fn send_system_notification(title: &str, body: &str) {
 }
 
 pub async fn pick_session_file_dialog() -> Option<PathBuf> {
+    pick_session_file_dialog_localized("Import Pi Session", "Pi Session (*.jsonl)", "All files")
+        .await
+}
+
+pub async fn pick_session_file_dialog_localized(
+    title: &str,
+    session_filter: &str,
+    all_filter: &str,
+) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
+        let title_arg = format!("--title={title}");
+        let session_arg = format!("--file-filter={session_filter} | *.jsonl");
+        let all_arg = format!("--file-filter={all_filter} | *");
         if let Ok(out) = Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--title=Import Pi Session",
-                "--file-filter=Pi Session (*.jsonl) | *.jsonl",
-                "--file-filter=All files | *",
-            ])
+            .args(["--file-selection", &title_arg, &session_arg, &all_arg])
             .output()
             .await
             && out.status.success()
@@ -267,14 +279,9 @@ pub async fn pick_session_file_dialog() -> Option<PathBuf> {
             let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
             return (!path.is_empty()).then(|| PathBuf::from(path));
         }
+        let kfilter = format!("*.jsonl|{session_filter}");
         if let Ok(out) = Command::new("kdialog")
-            .args([
-                "--getopenfilename",
-                ".",
-                "*.jsonl|Pi Session (*.jsonl)",
-                "--title",
-                "Import Pi Session",
-            ])
+            .args(["--getopenfilename", ".", &kfilter, "--title", title])
             .output()
             .await
             && out.status.success()
@@ -286,13 +293,11 @@ pub async fn pick_session_file_dialog() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = (session_filter, all_filter);
+        let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let prompt = format!("set f to choose file with prompt \"{escaped}\"");
         if let Ok(out) = Command::new("osascript")
-            .args([
-                "-e",
-                "set f to choose file with prompt \"Import Pi Session\"",
-                "-e",
-                "POSIX path of f",
-            ])
+            .args(["-e", &prompt, "-e", "POSIX path of f"])
             .output()
             .await
             && out.status.success()
@@ -304,6 +309,7 @@ pub async fn pick_session_file_dialog() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = (title, session_filter, all_filter);
         let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Pi Session (*.jsonl)|*.jsonl|All files|*.*'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"#;
         if let Ok(out) = Command::new("powershell")
             .args(["-NoProfile", "-Command", script])
@@ -318,20 +324,49 @@ pub async fn pick_session_file_dialog() -> Option<PathBuf> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
+        let _ = (title, session_filter, all_filter);
         None
     }
 }
 
 pub async fn pick_image_files_dialog() -> Vec<PathBuf> {
+    pick_image_files_dialog_localized("Attach Images", "Images").await
+}
+
+pub async fn pick_image_files_dialog_localized(title: &str, images_filter: &str) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
+        let title_arg = format!("--title={title}");
+        let filter_arg = format!("--file-filter={images_filter} | *.png *.jpg *.jpeg *.webp *.gif");
         if let Ok(out) = Command::new("zenity")
             .args([
                 "--file-selection",
                 "--multiple",
                 "--separator=\n",
-                "--title=Attach Images",
-                "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.gif",
+                &title_arg,
+                &filter_arg,
+            ])
+            .output()
+            .await
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
+        }
+        let kfilter = format!("*.png *.jpg *.jpeg *.webp *.gif|{images_filter}");
+        if let Ok(out) = Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                ".",
+                &kfilter,
+                "--multiple",
+                "--separate-output",
+                "--title",
+                title,
             ])
             .output()
             .await
@@ -348,26 +383,42 @@ pub async fn pick_image_files_dialog() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = images_filter;
+        let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "set fs to choose file of type {{\"public.image\"}} with prompt \"{escaped}\" with multiple selections allowed"
+        );
         if let Ok(out) = Command::new("osascript")
             .args([
                 "-e",
-                "set f to choose file of type {\"public.image\"} with prompt \"Attach Image\"",
+                &script,
                 "-e",
-                "POSIX path of f",
+                "set out to \"\"",
+                "-e",
+                "repeat with f in fs",
+                "-e",
+                "set out to out & (POSIX path of f) & linefeed",
+                "-e",
+                "end repeat",
+                "-e",
+                "return out",
             ])
             .output()
             .await
             && out.status.success()
         {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return vec![PathBuf::from(p)];
-            }
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
         }
         Vec::new()
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = (title, images_filter);
         let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Images|*.png;*.jpg;*.jpeg;*.webp;*.gif'; $d.Multiselect = $true; if ($d.ShowDialog() -eq 'OK') { $d.FileNames }"#;
         if let Ok(out) = Command::new("powershell")
             .args(["-NoProfile", "-Command", script])

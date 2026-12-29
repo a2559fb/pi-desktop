@@ -182,12 +182,14 @@ async fn bug_report_uses_output_card_without_worker() {
         tx,
     ));
     let toasts: Arc<Mutex<Vec<ToastRecord>>> = Arc::default();
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
     execute(
         UiCommand::BugReport("describe the issue".into()),
         &Weak::default(),
         &pool,
         &state,
         &toasts,
+        &cmd_tx,
     )
     .await;
     let st = state.lock().await;
@@ -338,11 +340,14 @@ fn ordered_entries_hide_internal_rows_and_attach_tool_results() {
     assert_eq!(tool.entry_id, "r1");
     assert!(tool.detail.contains("\"command\": \"ls\""));
     assert!(tool.detail.contains("tool output"));
-    assert_eq!(rows[3].process_items[0].title, "标签");
-    assert_eq!(rows[3].process_items[1].title, "上下文");
+    assert_eq!(rows[3].process_items[0].title, tr("Label", "标签"));
+    assert_eq!(rows[3].process_items[1].title, tr("Context", "上下文"));
     assert!(rows[3].process_items[1].summary.contains("12"));
     assert!(!rows[3].process_items[1].detail.contains("hidden summary"));
-    assert_eq!(rows[4].label, "next question\n1 张图片");
+    assert_eq!(
+        rows[4].label,
+        format!("next question\n{}", tr("1 image", "1 张图片"))
+    );
     assert_eq!(rows[5].label, "");
     assert_eq!(rows[5].kind, "group");
     assert_eq!(rows[5].process_items.len(), 4);

@@ -43,20 +43,11 @@ msgstr "隐藏已归档项目"
 msgid "Show archived projects"
 msgstr "显示已归档项目"
 
-msgid "Sort workspaces"
-msgstr "项目排序"
-
-msgid "Open workspace folder"
-msgstr "打开项目文件夹"
-
 msgid "No projects yet"
 msgstr "暂无项目"
 
 msgid "Click the folder icon to add one"
 msgstr "点击文件夹图标添加项目"
-
-msgid "Add folder to project"
-msgstr "将文件夹加入此项目"
 
 msgid "Unpin project"
 msgstr "取消置顶"
@@ -69,15 +60,6 @@ msgstr "取消归档"
 
 msgid "Archive project"
 msgstr "归档项目"
-
-msgid "Project settings"
-msgstr "项目设置"
-
-msgid "New conversation in workspace"
-msgstr "在此目录新建对话"
-
-msgid "Detach folder"
-msgstr "将文件夹拆为独立项目"
 
 msgid "Analytics"
 msgstr "用量统计"
@@ -102,33 +84,6 @@ msgstr "输出"
 
 msgid "Copy output"
 msgstr "复制输出"
-
-msgid "Working… ⌄"
-msgstr "处理中… ⌄"
-
-msgid "Worked"
-msgstr "已完成"
-
-msgid "Open a workspace or send a message below"
-msgstr "打开项目或在下方发送消息"
-
-msgid "Explore codebase"
-msgstr "了解代码库"
-
-msgid "Give me a concise architectural overview of this project."
-msgstr "请简要介绍这个项目的架构。"
-
-msgid "Review git diff"
-msgstr "审查改动"
-
-msgid "Inspect git status and git diff, then summarize the changes and any risks."
-msgstr "请检查 git status 和 git diff，概述改动和潜在风险。"
-
-msgid "Run tests"
-msgstr "运行测试"
-
-msgid "Find and run the project's test suite and report results."
-msgstr "请找到并运行项目的测试，报告结果。"
 
 msgid "Loading earlier messages…"
 msgstr "正在加载更早的消息…"
@@ -179,28 +134,25 @@ msgid "Remove attachment"
 msgstr "移除附件"
 
 msgid "Send a steering instruction (Enter) or follow-up (Alt+Enter)…"
-msgstr "发送引导指令（Enter）或追加消息（Alt+Enter）…"
+msgstr "发送引导消息（Enter）或追加消息（Alt+Enter）…"
 
 msgid "Ask anything, / for commands, ! for shell…"
-msgstr "输入问题，/ 查看命令，Tab 补全，Shift+Enter 换行，! 执行命令…"
+msgstr "输入问题，/ 命令，! 终端命令…"
 
 msgid "Attach image"
 msgstr "添加图片"
 
 msgid "Select model & reasoning effort"
-msgstr "选择模型和推理强度"
-
-msgid "Context window and usage"
-msgstr "上下文窗口和用量"
+msgstr "选择模型与推理强度"
 
 msgid "Context window & usage"
-msgstr "上下文窗口和用量"
+msgstr "上下文窗口与用量"
 
 msgid "Stop"
 msgstr "停止"
 
 msgid "Send steering instruction (Enter)"
-msgstr "发送引导指令（Enter）"
+msgstr "发送引导消息（Enter）"
 
 msgid "Send message (Enter)"
 msgstr "发送消息（Enter）"
@@ -262,23 +214,11 @@ msgstr "所选时间范围内没有数据"
 msgid "Token volume by day"
 msgstr "每日 Token 用量"
 
-msgid "Extension Statuses"
-msgstr "扩展状态"
-
-msgid "Active status lines published by installed Pi extensions"
-msgstr "已安装的 Pi 扩展发布的状态信息"
-
 msgid "By Model"
 msgstr "按模型"
 
 msgid "No model records"
 msgstr "暂无模型记录"
-
-msgid "By Workspace"
-msgstr "按项目"
-
-msgid "No workspace records"
-msgstr "暂无项目记录"
 
 msgid "Top Tool Calls"
 msgstr "常用工具"
@@ -290,13 +230,13 @@ msgid "General"
 msgstr "常规"
 
 msgid "Tools & Context"
-msgstr "工具和上下文"
+msgstr "工具与上下文"
 
 msgid "Extensions"
 msgstr "扩展"
 
 msgid "Providers & Models"
-msgstr "服务商和模型"
+msgstr "服务商与模型"
 
 msgid "Composer Bar"
 msgstr "输入栏"
@@ -305,7 +245,7 @@ msgid "Reload"
 msgstr "重新加载"
 
 msgid "Appearance & Desktop"
-msgstr "外观和桌面"
+msgstr "外观与桌面"
 
 msgid "Stored in ~/.pi/agent/pi-desktop.json without altering Pi core"
 msgstr "保存在 ~/.pi/agent/pi-desktop.json，不修改 Pi 核心"
@@ -332,16 +272,13 @@ msgid "pi (auto-detect)"
 msgstr "pi（自动检测）"
 
 msgid "Global Model & Interaction Defaults"
-msgstr "全局模型和交互默认值"
+msgstr "全局模型与交互默认值"
 
 msgid "Auto-saves to ~/.pi/agent/settings.json (preserving unknown keys). Configure providers and models visually in the Providers & Models tab."
-msgstr "自动保存至 ~/.pi/agent/settings.json 并保留未知字段。在“服务商和模型”中管理模型。"
+msgstr "自动保存至 ~/.pi/agent/settings.json 并保留未知字段。可在“服务商与模型”中管理模型。"
 
 msgid "Default Model"
 msgstr "默认模型"
-
-msgid "Default Thinking Level"
-msgstr "默认推理强度"
 
 msgid "Hide thinking blocks by default"
 msgstr "默认隐藏思考过程"
@@ -359,7 +296,7 @@ msgid "Default project trust"
 msgstr "默认项目信任状态"
 
 msgid "Default & Active Tools"
-msgstr "默认和当前工具"
+msgstr "默认与当前工具"
 
 msgid "Saved to defaultTools and applied live to the active session"
 msgstr "保存至 defaultTools，立即应用于当前会话"
@@ -380,7 +317,7 @@ msgid "Keep recent tokens"
 msgstr "保留最近的 Token 数"
 
 msgid "Network & Retries"
-msgstr "网络和重试"
+msgstr "网络与重试"
 
 msgid "Auto retry transient failures"
 msgstr "遇到临时故障自动重试"
@@ -419,7 +356,7 @@ msgid "Add Provider"
 msgstr "添加服务商"
 
 msgid "Refresh providers & models"
-msgstr "刷新服务商和模型"
+msgstr "刷新服务商与模型"
 
 msgid "Refreshing catalog…"
 msgstr "正在刷新目录…"
@@ -491,7 +428,7 @@ msgid "Models"
 msgstr "模型"
 
 msgid "Toggle which models appear in the chat picker via settings.json enabledModels, or customize metadata & effort mapping per model"
-msgstr "通过 settings.json 的 enabledModels 控制可选模型，也可以逐个配置模型信息和推理强度映射"
+msgstr "通过 settings.json 的 enabledModels 控制可选模型，也可逐个配置模型信息与推理强度映射"
 
 msgid "Filter models…"
 msgstr "筛选模型…"
@@ -524,7 +461,7 @@ msgid "Composer Tray Bar Preview"
 msgstr "输入栏预览"
 
 msgid "Integrated directly above the input card — organized solely by pi-desktop from bridge telemetry & Pi RPC"
-msgstr "显示在输入框上方，由桌面端根据桥接遥测和 Pi RPC 数据生成"
+msgstr "显示在输入框上方，由桌面端根据桥接遥测与 Pi RPC 数据生成"
 
 msgid "Context style:"
 msgstr "上下文样式："
@@ -538,20 +475,11 @@ msgstr "Token 数"
 msgid "Remaining"
 msgstr "剩余量"
 
-msgid "Context Alert Thresholds"
-msgstr "上下文警告阈值"
-
 msgid "Warning at %"
 msgstr "警告阈值 %"
 
 msgid "Critical at %"
 msgstr "严重阈值 %"
-
-msgid "Composer Bar Modules"
-msgstr "输入栏模块"
-
-msgid "Saved under statusBar in ~/.pi/agent/pi-desktop.json"
-msgstr "保存至 ~/.pi/agent/pi-desktop.json 的 statusBar 字段"
 
 msgid "Cancel"
 msgstr "取消"
@@ -674,25 +602,13 @@ msgid "No active window"
 msgstr "无活动窗口"
 
 msgid "Instructions and tools"
-msgstr "指令和工具"
+msgstr "指令与工具"
 
 msgid "Conversation"
 msgstr "对话"
 
 msgid "Free"
 msgstr "可用"
-
-msgid "Usage"
-msgstr "用量"
-
-msgid "Current Session"
-msgstr "当前会话"
-
-msgid "Prompt cache"
-msgstr "提示缓存"
-
-msgid "Session spend"
-msgstr "会话费用"
 
 msgid "Open full Analytics"
 msgstr "查看完整统计"
@@ -717,9 +633,6 @@ msgstr "推理强度"
 
 msgid "Orchestrator effort"
 msgstr "编排器推理强度"
-
-msgid "Workspace"
-msgstr "项目"
 
 msgid "Standalone conversation"
 msgstr "独立对话"
@@ -746,7 +659,7 @@ msgid "Project Trust"
 msgstr "项目信任"
 
 msgid "Controls whether project-local .pi settings, extensions, and MCP servers are loaded automatically"
-msgstr "控制是否自动加载项目 .pi 目录中的设置、扩展和 MCP 服务"
+msgstr "控制是否自动加载项目 .pi 目录中的设置、扩展与 MCP 服务"
 
 msgid "Trust status"
 msgstr "信任状态"
@@ -761,22 +674,19 @@ msgid "Untrusted"
 msgstr "不信任"
 
 msgid "Model & Interaction Overrides"
-msgstr "模型和交互覆盖项"
+msgstr "模型与交互覆盖项"
 
 msgid "Auto-saves changes to .pi/settings.json. Choose 'Inherit global default' or 'inherit' to fall back to global defaults"
 msgstr "自动保存到 .pi/settings.json。选择“继承全局默认值”或 inherit 使用全局设置"
-
-msgid "Thinking Level"
-msgstr "推理强度"
 
 msgid "Hide thinking blocks"
 msgstr "隐藏思考过程"
 
 msgid "Compaction, Retries & Transport"
-msgstr "压缩、重试和传输"
+msgstr "压缩、重试与传输"
 
 msgid "Project Extensions & Packages"
-msgstr "项目扩展和包"
+msgstr "项目扩展与包"
 
 msgid "Stored in .pi/settings.json for this project only"
 msgstr "保存到 .pi/settings.json，仅对本项目生效"
@@ -861,36 +771,6 @@ msgstr "今天想做些什么？"
 
 msgid "Extension Prompt"
 msgstr "扩展提示"
-
-msgid "Preparing tool call…"
-msgstr "正在准备工具调用…"
-
-msgid "Preparing"
-msgstr "准备中"
-
-msgid "Inherit global"
-msgstr "继承全局"
-
-msgid "Process"
-msgstr "过程"
-
-msgid "Generating output…"
-msgstr "正在生成输出…"
-
-msgid "Preparing tool call"
-msgstr "正在准备工具调用"
-
-msgid "Running tool"
-msgstr "正在执行工具"
-
-msgid "Calling tool"
-msgstr "正在调用工具"
-
-msgid "Called tool"
-msgstr "已调用工具"
-
-msgid "Tool failed"
-msgstr "工具调用失败"
 
 msgid "Open"
 msgstr "打开"
@@ -979,9 +859,6 @@ msgstr "分支记忆"
 msgid "Revert files"
 msgstr "回退文件"
 
-msgid "Search"
-msgstr "搜索"
-
 msgid "Save note"
 msgstr "保存记忆"
 
@@ -993,15 +870,6 @@ msgstr "遗忘记忆"
 
 msgid "Search notes and conversation"
 msgstr "搜索记忆与对话"
-
-msgid "Clear conversation"
-msgstr "清空旁路对话"
-
-msgid "Terminate shell"
-msgstr "终止终端进程"
-
-msgid "You"
-msgstr "你"
 
 msgid "Assistant"
 msgstr "助手"
@@ -1015,17 +883,11 @@ msgstr "取消暂存"
 msgid "Subscription quota"
 msgstr "订阅额度"
 
-msgid "No quota reported by the current provider"
-msgstr "当前服务商暂未提供可用的额度数据"
-
-msgid "Remaining by window · independent of the selected date range"
-msgstr "各时间窗口剩余额度 · 不受统计日期范围影响"
-
 msgid "Fixed roles"
 msgstr "固定角色"
 
 msgid "Adaptive (experimental)"
-msgstr "自主选型（实验性）"
+msgstr "自适应（实验性）"
 
 msgid "Pi default"
 msgstr "Pi 默认"
@@ -1035,9 +897,6 @@ msgstr "仅手动"
 
 msgid "Confirm first"
 msgstr "先确认"
-
-msgid "Current model"
-msgstr "当前模型"
 
 msgid "Repair pi-harness.json before changing extension settings."
 msgstr "请先修复 pi-harness.json 再修改扩展设置。"
@@ -1055,10 +914,7 @@ msgid "Model delegation"
 msgstr "模型分工"
 
 msgid "Choose a model and effort, or restore the global role."
-msgstr "覆盖角色的模型与思考强度，或恢复继承全局配置。"
-
-msgid "Roles use fixed models. Adaptive lets the main model choose for each consultation."
-msgstr "固定角色使用指定模型，自主选型由主模型在每次咨询时选择。"
+msgstr "覆盖角色的模型与推理强度，或恢复继承全局配置。"
 
 msgid "Delegation mode"
 msgstr "分工模式"
@@ -1096,9 +952,6 @@ msgstr "提示词模板路径"
 msgid "Excluded skill names"
 msgstr "排除的技能名称"
 
-msgid "available"
-msgstr "可用"
-
 msgid "Command output"
 msgstr "命令输出"
 
@@ -1119,9 +972,6 @@ msgstr "始终允许在输入框上方浮窗中填写自定义文本答案"
 
 msgid "Automatic conversation title"
 msgstr "自动命名对话"
-
-msgid "Auxiliary model roles"
-msgstr "辅助模型角色"
 
 msgid "Changes, staging, discard and commits across project repositories"
 msgstr "跨项目仓库查看更改、暂存、放弃更改与提交"
@@ -1165,9 +1015,6 @@ msgstr "按会话保活、支持多实例的交互式 PTY"
 msgid "Pi tool boundaries, not an operating-system sandbox."
 msgstr "规则用于 Pi 工具边界，不是操作系统沙箱。"
 
-msgid "Provider-reported windows in Analytics, never guessed from local cost"
-msgstr "在用量统计中展示服务商报告的额度窗口，不根据本地费用猜测"
-
 msgid "Read-only conversation context, separate from the main transcript"
 msgstr "只读访问当前对话上下文，与主对话分离"
 
@@ -1175,22 +1022,13 @@ msgid "Recall saved notes"
 msgstr "自动召回已存记忆"
 
 msgid "Save, search, revise and forget notes on the native branch"
-msgstr "在原生分支上保存、检索、修订和遗忘记忆"
-
-msgid "Show live progress above the composer"
-msgstr "在输入框上方实时显示进度"
-
-msgid "Single click selects; double click opens with the system default"
-msgstr "单击选中；双击使用系统默认应用打开"
+msgstr "在原生分支上保存、检索、修订与遗忘记忆"
 
 msgid "Task list · todo"
 msgstr "任务清单 · todo"
 
 msgid "Workspace tools"
 msgstr "工作台工具"
-
-msgid "Clear tasks"
-msgstr "清除任务"
 
 msgid "Current decision"
 msgstr "当前决策"
@@ -1207,14 +1045,8 @@ msgstr "提问"
 msgid "Submit answer"
 msgstr "提交回答"
 
-msgid "Tasks"
-msgstr "任务"
-
 msgid "Type your own answer…"
 msgstr "输入你的回答…"
-
-msgid "Configure composer bar"
-msgstr "配置输入栏"
 
 msgid "Expanded"
 msgstr "展开显示"
@@ -1228,15 +1060,6 @@ msgstr "没有状态项"
 msgid "On bar"
 msgstr "直接显示"
 
-msgid "Plan model"
-msgstr "规划模型"
-
-msgid "Status bar items"
-msgstr "状态栏项目"
-
-msgid "Usage by period"
-msgstr "分时用量"
-
 msgid "Assistance"
 msgstr "对话辅助"
 
@@ -1244,7 +1067,7 @@ msgid "Atomic save for global Model Context Protocol servers"
 msgstr "原子保存全局 Model Context Protocol 服务配置"
 
 msgid "Disable optional workbench and model-assisted features. Native Pi tools, providers, appearance and project trust are unchanged. Saved role models, prompts, skills and approval rules are preserved."
-msgstr "关闭可选工作台与模型辅助能力。原生 Pi 工具、服务商、外观和项目信任保持不变；已保存的角色模型、提示词、技能与审批规则会保留。"
+msgstr "关闭可选工作台与模型辅助能力。原生 Pi 工具、服务商、外观与项目信任保持不变；已保存的角色模型、提示词、技能与审批规则会保留。"
 
 msgid "Enhanced capabilities"
 msgstr "增强能力"
@@ -1291,9 +1114,6 @@ msgstr "提交已暂存更改"
 msgid "Cut"
 msgstr "剪切"
 
-msgid "Delete terminal"
-msgstr "删除终端"
-
 msgid "Discard changes"
 msgstr "放弃更改"
 
@@ -1318,17 +1138,8 @@ msgstr "关闭终端"
 msgid "Show a collapsible progress list at the bottom of the conversation"
 msgstr "在对话底部显示可折叠的任务进度列表"
 
-msgid "All status items"
-msgstr "全部状态项"
-
-msgid "Built-in statuses and extension broadcasts share one three-state visibility setting (direct / expanded / hidden) in ~/.pi/agent/pi-desktop.json"
-msgstr "内置状态与扩展广播共用一套三态可见性配置（直接显示 / 展开显示 / 完全隐藏），保存在 ~/.pi/agent/pi-desktop.json"
-
 msgid "Provider quota"
 msgstr "服务商额度"
-
-msgid "No quota windows reported by this provider"
-msgstr "当前服务商未报告额度窗口"
 
 msgid "Left status bar"
 msgstr "左侧状态栏"
@@ -1351,14 +1162,11 @@ msgstr "独立配置上下文环、详情弹层样式与告警阈值"
 msgid "Show context window button"
 msgstr "显示上下文窗口按钮"
 
-msgid "Thought"
-msgstr "思考"
-
 msgid "Edit and resend"
 msgstr "编辑并重发"
 
 msgid "Todo"
-msgstr "Todo"
+msgstr "待办"
 
 msgid "Provider-reported windows in the Context Window popover; never guessed from local cost or rate limits"
 msgstr "在上下文窗口弹窗中展示服务商报告的额度窗口，不根据本地费用或限速推测"
@@ -1374,12 +1182,6 @@ msgstr "自定义额度 HTTP API（JSON 数组）"
 
 msgid "Each entry reads provider, url, optional env (environment variable name for the key), format, window and JSON mapping paths. Only HTTPS or localhost HTTP is allowed; credentials stay in environment variables."
 msgstr "每项填写 provider、url，可选 env（密钥所在环境变量名）、format、window 及 JSON 映射路径。只允许 HTTPS 或本机 HTTP，凭据仅从环境变量读取。"
-
-msgid "Broadcast"
-msgstr "状态广播"
-
-msgid "Custom API"
-msgstr "自定义 API"
 
 msgid "Source Control"
 msgstr "源代码管理"
@@ -1405,9 +1207,6 @@ msgstr "全部暂存"
 msgid "Discard all"
 msgstr "全部放弃"
 
-msgid "Toggle timeline"
-msgstr "折叠/展开时间线"
-
 msgid "Timeline"
 msgstr "时间线"
 
@@ -1432,41 +1231,9 @@ msgstr "上下文已压缩"
 msgid "No summary content"
 msgstr "无摘要内容"
 
-msgid "Show full text"
-msgstr "展开全文"
-
-msgid "Show less"
-msgstr "收起全文"
-
-msgid "Details"
-msgstr "详情"
-
-msgid "Completed"
-msgstr "已完成"
-
-msgid "Failed"
-msgstr "失败"
-
-msgid "Cancelled"
-msgstr "已中止"
-
-msgid "Orchestrator"
-msgstr "编排器"
-
-msgid "Expand"
-msgstr "展开"
-
-msgid "Collapse"
-msgstr "收起"
-
 msgid "Tool"
 msgstr "工具"
 
-msgid "Activity"
-msgstr "过程"
-
-msgid "items"
-msgstr "项"
 msgid "Adaptive budget and resource limits"
 msgstr "自适应预算与资源限制"
 
@@ -1685,3 +1452,84 @@ msgstr "上下文消息"
 
 msgid "Adaptive runtime"
 msgstr "自适应运行时"
+
+msgid " · default "
+msgstr " · 默认 "
+
+msgid "$OPENAI_API_KEY or literal key"
+msgstr "$OPENAI_API_KEY 或 API 密钥"
+
+msgid "By Project"
+msgstr "按项目"
+
+msgid "Compact"
+msgstr "精简"
+
+msgid "Concise"
+msgstr "简略"
+
+msgid "Custom"
+msgstr "自定义"
+
+msgid "Default model"
+msgstr "默认模型"
+
+msgid "Double click opens with the system default"
+msgstr "双击用系统默认应用打开"
+
+msgid "Fixed roles assign dedicated models. Adaptive lets the main model choose a model for each consultation."
+msgstr "固定角色使用指定模型；自适应模式由主模型在每次咨询时选择模型。"
+
+msgid "Inherit default"
+msgstr "继承默认"
+
+msgid "Inherit provider"
+msgstr "继承服务商"
+
+msgid "New conversation in project"
+msgstr "在此项目新建对话"
+
+msgid "No project records"
+msgstr "暂无项目记录"
+
+msgid "Open a project or send a message below"
+msgstr "打开项目或在下方发送消息"
+
+msgid "Open project folder"
+msgstr "打开项目文件夹"
+
+msgid "Override"
+msgstr "覆盖"
+
+msgid "Project"
+msgstr "项目"
+
+msgid "Provider Details"
+msgstr "服务商详情"
+
+msgid "Reset provider override"
+msgstr "重置服务商覆盖"
+
+msgid "Reset this built-in provider's custom override?"
+msgstr "确定重置此内置服务商的自定义覆盖？"
+
+msgid "Shell"
+msgstr "终端命令"
+
+msgid "Sort projects"
+msgstr "项目排序"
+
+msgid "Status items"
+msgstr "状态项"
+
+msgid "User"
+msgstr "用户"
+
+msgid "e.g. gpt-5, qwen3-coder"
+msgstr "例如 gpt-5、qwen3-coder"
+
+msgid "e.g. ollama, my-proxy, openai"
+msgstr "例如 ollama、my-proxy、openai"
+
+msgid "{} available"
+msgstr "{} 个可用"

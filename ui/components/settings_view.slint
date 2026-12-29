@@ -52,7 +52,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> new-ext-path-input: "";
     in-out property <string> mcp-json: "{}";
 
-    // Visual Providers & Models Manager (Tab 3)
+    // Visual Providers & Models Manager (Tab 5)
     in property <[CatalogProviderItem]> catalog-providers;
     in property <[CatalogModelItem]> catalog-models;
     in property <bool> catalog-loading: false;
@@ -68,7 +68,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> edit-provider-auth-header: true;
     in-out property <string> edit-provider-auth-status: "none";
 
-    // Bridge-Native Composer Bar Editor (Tab 4)
+    // Bridge-Native Composer Bar Editor (Tab 6)
     in property <[StatusChipItem]> preview-left-chips;
     in property <[StatusChipItem]> preview-right-chips;
     in property <[StatusEntryItem]> left-status-entries;
@@ -629,14 +629,14 @@ export component SettingsView inherits Rectangle {
                         SectionCard {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            title: root.provider-is-new ? @tr("New Custom Provider") : (root.edit-provider-name != "" ? root.edit-provider-name : "Provider Details");
+                            title: root.provider-is-new ? @tr("New Custom Provider") : (root.edit-provider-name != "" ? root.edit-provider-name : @tr("Provider Details"));
                             subtitle: @tr("Changes save atomically to ~/.pi/agent/models.json (auth.json secrets are never read or exposed)");
 
                             HorizontalLayout {
                                 height: 36px;
                                 alignment: space-between;
                                 Text { text: @tr("Provider ID"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                                FlatInput { width: 320px; placeholder: "e.g. ollama, my-proxy, openai"; text <=> root.edit-provider-id; }
+                                FlatInput { width: 320px; placeholder: @tr("e.g. ollama, my-proxy, openai"); text <=> root.edit-provider-id; }
                             }
                             HorizontalLayout {
                                 height: 36px;
@@ -664,7 +664,7 @@ export component SettingsView inherits Rectangle {
                                 height: 36px;
                                 alignment: space-between;
                                 Text { text: @tr("API Key / Env Var"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                                FlatInput { width: 320px; placeholder: "$OPENAI_API_KEY or literal key"; text <=> root.edit-provider-api-key; }
+                                FlatInput { width: 320px; placeholder: @tr("$OPENAI_API_KEY or literal key"); text <=> root.edit-provider-api-key; }
                             }
                             HorizontalLayout {
                                 height: 30px;
@@ -766,11 +766,11 @@ export component SettingsView inherits Rectangle {
                                                 horizontal-stretch: 1;
                                                 min-width: 0px;
                                                 Text { text: m.name; font-size: 13.5px; font-weight: 600; color: Theme.text-primary; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
-                                                if m.is-custom : TagBadge { label: "custom"; tone: "muted"; }
-                                                if m.has-override : TagBadge { label: "override"; tone: "accent"; }
+                                                if m.is-custom : TagBadge { label: @tr("Custom"); tone: "muted"; }
+                                                if m.has-override : TagBadge { label: @tr("Override"); tone: "accent"; }
                                             }
                                             Text {
-                                                text: m.id + @tr(" · ctx ") + m.context-label + @tr(" · max ") + m.max-tokens-label + (m.reasoning ? @tr(" · reasoning") : "") + (m.default-effort != "" && m.default-effort != "inherit" ? " · default " + m.default-effort : "");
+                                                text: m.id + @tr(" · ctx ") + m.context-label + @tr(" · max ") + m.max-tokens-label + (m.reasoning ? @tr(" · reasoning") : "") + (m.default-effort != "" && m.default-effort != "inherit" ? @tr(" · default ") + m.default-effort : "");
                                                 font-family: Theme.font-mono;
                                                 font-size: 12px;
                                                 color: Theme.text-muted;

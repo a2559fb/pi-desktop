@@ -2002,8 +2002,8 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     ui.set_workbench_output("".into());
     ui.set_workbench_root_name("project".into());
     ui.set_workbench_terminals(ModelRc::from(Rc::new(VecModel::from(vec![
-        "Terminal 1".into(),
-        "Terminal 2".into(),
+        "1".into(),
+        "2".into(),
     ]))));
     ui.set_terminal_active("1".into());
     ui.set_workbench_rows(ModelRc::default());
@@ -2043,8 +2043,9 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     .expect("write workbench approval preview");
     ui.set_ext_dialog(ExtensionDialogState {
         visible: true,
+        is_ask: true,
         method: "select".into(),
-        title: "Question · Which target should receive this change?".into(),
+        title: "Which target should receive this change?".into(),
         message: "Select a preset or type your own option below.".into(),
         placeholder: "Type your own answer…".into(),
         options: ModelRc::from(Rc::new(VecModel::from(vec![

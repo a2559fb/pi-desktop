@@ -257,7 +257,7 @@ export component Composer inherits Rectangle {
                         vertical-alignment: center;
                     }
                     Text {
-                        text: root.command-suggestions.length + @tr(" available");
+                        text: @tr("{} available", root.command-suggestions.length);
                         font-size: 11px;
                         color: Theme.text-muted;
                         vertical-alignment: center;
@@ -720,7 +720,7 @@ export component Composer inherits Rectangle {
                                         border-radius: 16px;
                                         background: ctx-highlighted ? Theme.ring-halo : transparent;
                                         accessible-role: button;
-                                        accessible-label: @tr("Context window and usage");
+                                        accessible-label: @tr("Context window & usage");
 
                                         RingProgress {
                                             x: (parent.width - self.width) / 2;

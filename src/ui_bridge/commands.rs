@@ -67,8 +67,8 @@ pub(super) async fn show_output(
 
 fn hotkeys_text() -> String {
     tr(
-        "Pi Desktop shortcuts\n\nEnter — Send message\nShift+Enter — Insert newline\nAlt+Enter — Queue follow-up while running\nEscape — Abort active run\nTab — Complete selected slash command\nUp / Down — Move through command suggestions\nCtrl? Copy / dismiss cards use their buttons\n\n/ Slash commands  ·  ! shell command  ·  !! shell command without context",
-        "Pi Desktop 快捷键\n\nEnter — 发送消息\nShift+Enter — 插入换行\nAlt+Enter — 运行中排队跟进消息\nEscape — 中止当前运行\nTab — 补全选中的斜杠指令\n上 / 下方向键 — 在指令建议间移动\n输出卡片可通过按钮复制或关闭\n\n/ 斜杠指令  ·  ! shell 指令  ·  !! 不加入上下文的 shell 指令",
+        "Pi Desktop shortcuts\n\nEnter — Send message\nShift+Enter — Insert newline\nAlt+Enter — Queue follow-up while running\nEscape — Abort active run\nTab — Complete selected slash command\nUp / Down — Move through command suggestions\nUse the card buttons to copy or dismiss output\n\n/ Slash commands  ·  ! shell command  ·  !! shell command without context",
+        "Pi Desktop 快捷键\n\nEnter — 发送消息\nShift+Enter — 插入换行\nAlt+Enter — 运行中排队后续消息\nEscape — 中止当前运行\nTab — 补全选中的斜杠命令\n上 / 下方向键 — 在命令建议间移动\n使用输出卡片上的按钮复制或关闭\n\n/ 斜杠命令  ·  ! Shell 命令  ·  !! 不加入上下文的 Shell 命令",
     )
     .to_string()
 }
@@ -95,7 +95,13 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
             kind: "logout".into(),
             arg: args.trim().to_string(),
         },
-        "new" if bare => NewChatInProject(sv.cwd.clone()),
+        "new" if bare => {
+            if sv.cwd.trim().is_empty() {
+                NewChatGlobal
+            } else {
+                NewChatInProject(sv.cwd.clone())
+            }
+        }
         "fork" if bare => OpenForkModal,
         "tree" if bare => OpenTreeModal,
         "clone" if bare => TreeClone,
@@ -141,20 +147,27 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
                 .unwrap_or_else(|| tr("Unnamed session", "未命名会话").into()),
         ),
         "name" => SetSessionName(args.into()),
-        "session" if bare => ShowOutput(
-            tr("Session", "会话").to_string(),
-            format!(
-                "{} · {} {} · {} tokens · ${:.4}",
-                sv.state
-                    .session_name
-                    .as_deref()
-                    .unwrap_or(tr("Session", "会话")),
-                sv.messages.len(),
-                tr("messages", "条消息"),
-                sv.stats.tokens.total,
-                sv.stats.cost
-            ),
-        ),
+        "session" if bare => {
+            let msg_count = sv.messages.len();
+            let msg_word = if msg_count == 1 {
+                tr("message", "条消息")
+            } else {
+                tr("messages", "条消息")
+            };
+            ShowOutput(
+                tr("Session", "会话").to_string(),
+                format!(
+                    "{} · {msg_count} {msg_word} · {} {} · ${:.4}",
+                    sv.state
+                        .session_name
+                        .as_deref()
+                        .unwrap_or(tr("Session", "会话")),
+                    sv.stats.tokens.total,
+                    tr("tokens", "Token"),
+                    sv.stats.cost
+                ),
+            )
+        }
         "copy" if bare => CommandCopy(
             sv.messages
                 .iter()
@@ -191,22 +204,22 @@ pub(super) fn route(sv: &SessionViewState) -> Result<Option<UiCommand>, &'static
                 .as_ref()
                 .filter(|_| sv.available_thinking_levels.iter().any(|l| l == args))
                 .ok_or(tr(
-                    "Choose an available thinking level with /model.",
-                    "请通过 /model 选择可用思考级别。",
+                    "Choose an available thinking effort with /model.",
+                    "请通过 /model 选择可用的推理强度。",
                 ))?;
             SelectModelWithEffort(model.provider.clone(), model.id.clone(), args.into(), true)
         }
         "new" | "fork" | "tree" | "clone" | "settings" | "reload" | "copy" | "session"
         | "scoped-models" | "share" | "hotkeys" | "changelog" | "quit" | "trust" | "mcp" => {
-            return Err(tr("This command takes no arguments.", "此指令不接受参数。"));
+            return Err(tr("This command takes no arguments.", "此命令不接受参数。"));
         }
-        _ if name.starts_with("desktop:") => return Err(tr("Internal command", "这是内部指令。")),
+        _ if name.starts_with("desktop:") => return Err(tr("Internal command", "这是内部命令。")),
         _ if sv.commands.iter().any(|c| c.name == name) => return Ok(None),
         _ if name.contains('/') => return Ok(None), // absolute file path
         _ => {
             return Err(tr(
                 "Unknown command. Check the spelling or run /reload. Nothing sent.",
-                "未找到指令，请检查拼写或执行 /reload。未发送消息。",
+                "未找到命令，请检查拼写或执行 /reload。未发送消息。",
             ));
         }
     };
@@ -250,7 +263,7 @@ pub(super) async fn send_prompt(
             "{}",
             tr(
                 "Command changed. Run /reload before retrying.",
-                "指令已变化，请执行 /reload 后重试。"
+                "命令已变化，请执行 /reload 后重试。"
             )
         );
     }
@@ -266,7 +279,8 @@ async fn rpc(worker: &RpcWorker, payload: Value) -> Result<Value> {
     ensure!(
         r.success,
         "{}",
-        r.error.unwrap_or_else(|| "Pi command failed".into())
+        r.error
+            .unwrap_or_else(|| tr("Pi command failed", "Pi 命令执行失败").into())
     );
     Ok(r.data.unwrap_or_default())
 }
@@ -307,7 +321,7 @@ async fn tree_nodes(worker: &RpcWorker, fork_only: bool) -> Result<Vec<TreeRowDa
         let data = rpc(worker, json!({"type":"get_tree"})).await?;
         let tree = data["tree"]
             .as_array()
-            .ok_or_else(|| anyhow!("Invalid session tree"))?;
+            .ok_or_else(|| anyhow!("{}", tr("Invalid session tree", "会话树数据无效")))?;
         let mut results = HashMap::new();
         collect_tree_tool_results_nested(tree, &mut results);
         flatten_tree_nodes(
@@ -431,7 +445,9 @@ impl Context {
                 ensure!(
                     response.success,
                     "{}",
-                    response.error.unwrap_or_else(|| "Fork failed".into())
+                    response
+                        .error
+                        .unwrap_or_else(|| tr("Fork failed", "分叉失败").into())
                 );
                 let data = response.data.unwrap_or_default();
                 if data["cancelled"] == true {
@@ -461,7 +477,12 @@ impl Context {
                     .map(|sv| sv.cwd.clone())
                     .unwrap_or_default();
                 let selected = if path.trim().is_empty() {
-                    super::pick_session_file_dialog().await
+                    super::pick_session_file_dialog_localized(
+                        tr("Import Pi Session", "导入 Pi 会话"),
+                        tr("Pi Session (*.jsonl)", "Pi 会话 (*.jsonl)"),
+                        tr("All files", "所有文件"),
+                    )
+                    .await
                 } else {
                     let raw = PathBuf::from(path.trim());
                     Some(if raw.is_absolute() {
@@ -478,7 +499,8 @@ impl Context {
                 };
                 ensure!(
                     selected.is_file(),
-                    "Session file not found: {}",
+                    "{}: {}",
+                    tr("Session file not found", "未找到会话文件"),
                     selected.display()
                 );
                 let selected = selected.to_string_lossy().to_string();
@@ -499,7 +521,7 @@ impl Context {
                 }
                 Ok(Some((
                     title(tr("Import session", "导入会话")),
-                    format!("Opened session: {selected}"),
+                    format!("{}: {selected}", tr("Opened session", "已打开会话")),
                 )))
             }
             ExportJsonl(path) => {
@@ -548,7 +570,7 @@ impl Context {
                 tokio::fs::copy(&source, &target).await?;
                 Ok(Some((
                     title(tr("Export session", "导出会话")),
-                    format!("Exported to {}", target.display()),
+                    format!("{} {}", tr("Exported to", "已导出至"), target.display()),
                 )))
             }
             ShareSession => {
@@ -577,7 +599,7 @@ impl Context {
                         let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
                         let _ = tokio::fs::remove_dir_all(&temp).await;
                         if url.is_empty() {
-                            format!("Shared: {exported}")
+                            format!("{}: {exported}", tr("Shared", "已分享"))
                         } else {
                             url
                         }
@@ -585,19 +607,30 @@ impl Context {
                     Ok(Ok(out)) => {
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                         format!(
-                            "Exported to {exported}\nGitHub CLI share failed: {}",
+                            "{} {exported}\n{}: {}",
+                            tr("Exported to", "已导出至"),
+                            tr("GitHub CLI share failed", "GitHub CLI 分享失败"),
                             if err.is_empty() {
-                                "unknown error"
+                                tr("unknown error", "未知错误")
                             } else {
                                 &err
                             }
                         )
                     }
                     Ok(Err(e)) => {
-                        format!("Exported to {exported}\nGitHub CLI (gh) is not available: {e}")
+                        format!(
+                            "{} {exported}\n{}: {e}",
+                            tr("Exported to", "已导出至"),
+                            tr("GitHub CLI (gh) is not available", "GitHub CLI（gh）不可用")
+                        )
                     }
                     Err(_) => format!(
-                        "Exported to {exported}\nSharing timed out; the export is still available at this path."
+                        "{} {exported}\n{}",
+                        tr("Exported to", "已导出至"),
+                        tr(
+                            "Sharing timed out; the export is still available at this path.",
+                            "分享超时，导出文件仍保存在上述路径。"
+                        )
                     ),
                 };
                 Ok(Some((title(tr("Share session", "分享会话")), text)))
@@ -632,7 +665,9 @@ impl Context {
                 .session_file
                 .clone()
                 .filter(|p| !p.is_empty())
-                .ok_or_else(|| anyhow!("Missing Pi session path"))?;
+                .ok_or_else(|| {
+                    anyhow!("{}", tr("Missing Pi session path", "缺少 Pi 会话文件路径"))
+                })?;
             let mut new =
                 SessionViewState::new(path.clone(), source.cwd.clone(), Some(path.clone()));
             new.telemetry = source.telemetry.clone();
@@ -649,7 +684,8 @@ impl Context {
             }
             ensure!(
                 self.pool.rekey_worker(&self.key, &new.session_key).await,
-                "Cannot switch session worker"
+                "{}",
+                tr("Cannot switch session worker", "无法切换会话进程")
             );
             new.draft_text = fork_draft.unwrap_or_default();
             apply_handshake(&mut new, hs);
@@ -803,19 +839,30 @@ pub(super) async fn open_dialog(
                 })
                 .map(|p| {
                     let configured = p.auth_status == "configured";
-                    let subtitle = if configured {
-                        format!("Authenticated · {} models", p.models.len())
-                    } else if p.has_models_json_config || p.is_custom {
-                        format!("Configured in models.json · {} models", p.models.len())
+                    let n = p.models.len();
+                    let models_label = if crate::chinese_ui() {
+                        format!("{n} 个模型")
+                    } else if n == 1 {
+                        "1 model".to_string()
                     } else {
-                        format!("Not configured · {} models", p.models.len())
+                        format!("{n} models")
+                    };
+                    let subtitle = if configured {
+                        format!("{} · {models_label}", tr("Authenticated", "已认证"))
+                    } else if p.has_models_json_config || p.is_custom {
+                        format!(
+                            "{} · {models_label}",
+                            tr("Configured in models.json", "已在 models.json 配置")
+                        )
+                    } else {
+                        format!("{} · {models_label}", tr("Not configured", "未配置"))
                     };
                     let (trailing, action) = if kind == "llama" {
-                        ("Configure", "configure")
+                        (tr("Configure", "配置"), "configure")
                     } else if configured || p.has_models_json_config || p.is_custom {
-                        ("Sign Out", "logout")
+                        (tr("Sign Out", "退出登录"), "logout")
                     } else {
-                        ("Configure", "configure")
+                        (tr("Configure", "配置"), "configure")
                     };
                     dialog_item(
                         p.id.clone(),
@@ -838,7 +885,7 @@ pub(super) async fn open_dialog(
                     tr("Local llama.cpp", "本地 llama.cpp"),
                     tr(
                         "Configure local GGUF models in Providers & Models",
-                        "在 Providers & Models 中配置本地 GGUF 模型",
+                        "在“服务商与模型”中配置本地 GGUF 模型",
                     ),
                     tr("Configure", "配置"),
                     "configure",
@@ -847,11 +894,23 @@ pub(super) async fn open_dialog(
             } else if rows.is_empty() && !filter.is_empty() {
                 for p in &st.models_catalog.providers {
                     let configured = p.auth_status == "configured";
+                    let n = p.models.len();
+                    let models_label = if crate::chinese_ui() {
+                        format!("{n} 个模型")
+                    } else if n == 1 {
+                        "1 model".to_string()
+                    } else {
+                        format!("{n} models")
+                    };
                     rows.push(dialog_item(
                         p.id.clone(),
                         p.name.clone(),
-                        format!("{} models", p.models.len()),
-                        if configured { "Sign Out" } else { "Configure" },
+                        models_label,
+                        if configured {
+                            tr("Sign Out", "退出登录")
+                        } else {
+                            tr("Configure", "配置")
+                        },
                         if configured { "logout" } else { "configure" },
                         false,
                     ));
@@ -859,24 +918,24 @@ pub(super) async fn open_dialog(
             }
             let (title, subtitle) = match kind {
                 "logout" => (
-                    tr("Sign Out of Provider", "退出 Provider 登录"),
+                    tr("Sign Out of Provider", "退出服务商登录"),
                     tr(
                         "Choose a provider to sign out of Pi authentication.",
-                        "选择要退出 Pi 认证的 Provider。",
+                        "选择要退出 Pi 认证的服务商。",
                     ),
                 ),
                 "llama" => (
-                    tr("Local llama.cpp Providers", "本地 llama.cpp Provider"),
+                    tr("Local llama.cpp Providers", "本地 llama.cpp 服务商"),
                     tr(
                         "Manage local model providers and open the provider editor.",
-                        "管理本地模型 Provider 并打开配置编辑器。",
+                        "管理本地模型服务商并打开配置编辑器。",
                     ),
                 ),
                 _ => (
-                    tr("Provider Login", "Provider 登录"),
+                    tr("Provider Login", "服务商登录"),
                     tr(
                         "Choose a provider to configure or sign out. Provider settings live in models.json; credentials remain managed by Pi auth.",
-                        "选择要配置或退出登录的 Provider。Provider 配置保存在 models.json，凭据由 Pi 认证管理。",
+                        "选择要配置或退出登录的服务商。服务商配置保存在 models.json，凭据由 Pi 认证管理。",
                     ),
                 ),
             };
@@ -1149,11 +1208,19 @@ pub(super) async fn dialog_action(
                         st.project_config.trust_decision = Some(id.to_string());
                     }
                     show_command_dialog(ui, state, None).await;
+                    let trust_label = match id {
+                        "trusted" => tr("Trusted", "信任"),
+                        "untrusted" => tr("Untrusted", "不信任"),
+                        _ => tr("Ask", "询问"),
+                    };
                     show_command_output(
                         ui,
                         state,
                         tr("Project Trust", "项目信任"),
-                        format!("{}: {id}", tr("Project trust updated", "已更新项目信任")),
+                        format!(
+                            "{}: {trust_label}",
+                            tr("Project trust updated", "已更新项目信任")
+                        ),
                     )
                     .await;
                 }
@@ -1193,7 +1260,13 @@ pub(super) async fn dialog_action(
             show_command_dialog(ui, state, None).await;
             let (text, kind) = match result {
                 Ok(msg) => (
-                    format!("{msg}\nRun /reload to refresh provider state."),
+                    format!(
+                        "{msg}\n{}",
+                        tr(
+                            "Run /reload to refresh provider state.",
+                            "执行 /reload 以刷新服务商状态。"
+                        )
+                    ),
                     "success",
                 ),
                 Err(e) => (e.to_string(), "error"),
@@ -1272,7 +1345,7 @@ pub(super) async fn dialog_save_text(
         }
         Err(e) => {
             dialog.text = text.to_string();
-            dialog.subtitle = format!("Invalid JSON: {e}");
+            dialog.subtitle = format!("{}: {e}", tr("Invalid JSON", "JSON 格式无效"));
             show_command_dialog(ui, state, Some(dialog)).await;
             return;
         }
@@ -1283,7 +1356,7 @@ pub(super) async fn dialog_save_text(
         pool.save_config("projectMcp", parsed, true, Some(cwd))
             .await
     } else {
-        Err(anyhow!("Invalid MCP target"))
+        Err(anyhow!("{}", tr("Invalid MCP target", "无效的 MCP 目标")))
     };
     match result {
         Ok(cfg) => {
@@ -1307,7 +1380,7 @@ pub(super) async fn dialog_save_text(
         }
         Err(e) => {
             dialog.text = text.to_string();
-            dialog.subtitle = format!("Save failed: {e}");
+            dialog.subtitle = format!("{}: {e}", tr("Save failed", "保存失败"));
             show_command_dialog(ui, state, Some(dialog)).await;
         }
     }
@@ -1319,6 +1392,7 @@ pub(super) async fn execute(
     pool: &Arc<SessionPool>,
     state: &Arc<Mutex<AppState>>,
     toasts: &Arc<Mutex<Vec<ToastRecord>>>,
+    cmd_tx: &mpsc::UnboundedSender<UiCommand>,
 ) {
     match &cmd {
         UiCommand::BugReport(hint) => {
@@ -1328,7 +1402,11 @@ pub(super) async fn execute(
             let path = std::env::temp_dir().join("pi-desktop-bug-report.txt");
             let saved = tokio::fs::write(&path, &text).await.is_ok();
             let text = if saved {
-                format!("{text}\n\nSaved to {}", path.display())
+                format!(
+                    "{text}\n\n{} {}",
+                    tr("Saved to", "已保存至"),
+                    path.display()
+                )
             } else {
                 text
             };
@@ -1341,7 +1419,13 @@ pub(super) async fn execute(
             let result = pool.auth_logout(&provider).await;
             let (text, kind) = match result {
                 Ok(msg) => (
-                    format!("{msg}\nRun /reload to refresh provider state."),
+                    format!(
+                        "{msg}\n{}",
+                        tr(
+                            "Run /reload to refresh provider state.",
+                            "执行 /reload 以刷新服务商状态。"
+                        )
+                    ),
                     "success",
                 ),
                 Err(e) => (e.to_string(), "error"),
@@ -1351,6 +1435,7 @@ pub(super) async fn execute(
             } else {
                 show_command_output(ui, state, tr("Sign out", "退出登录"), text).await;
             }
+            let _ = cmd_tx.send(UiCommand::RefreshCatalog);
             return;
         }
         _ => {}
@@ -1362,7 +1447,7 @@ pub(super) async fn execute(
         show_command_output(
             ui,
             state,
-            tr("Command", "指令"),
+            tr("Command", "命令"),
             tr("Session disconnected", "会话已断开"),
         )
         .await;
@@ -1417,7 +1502,7 @@ pub(super) async fn execute(
                 show_command_output(
                     &ctx.ui,
                     &ctx.state,
-                    tr("Command failed", "指令执行失败"),
+                    tr("Command failed", "命令执行失败"),
                     e.to_string(),
                 )
                 .await;

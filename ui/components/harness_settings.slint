@@ -157,7 +157,7 @@ export component HarnessConversationCards inherits VerticalLayout {
         }
         HorizontalLayout {
             Text { text: @tr("Resource descriptions"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: ["full", "minimal"]; current-value: root.data.adaptive-resource-descriptions; selected(v) => { root.save("models.adaptive.resourceDescriptions", v); } }
+            FlatSelect { width: 180px; kind: "description"; options: ["full", "minimal"]; current-value: root.data.adaptive-resource-descriptions; selected(v) => { root.save("models.adaptive.resourceDescriptions", v); } }
         }
         HorizontalLayout {
             Text { text: @tr("Max concurrency"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
@@ -286,7 +286,7 @@ export component HarnessToolCards inherits VerticalLayout {
         if root.data.permissions-enabled : VerticalLayout {
             for rule in root.data.rules : HorizontalLayout {
             Text { text: rule.label; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
+            FlatSelect { width: 180px; kind: rule.action == "permissions.default" ? "" : "rule"; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
             }
         }
     }
@@ -330,7 +330,7 @@ export component HarnessCards inherits VerticalLayout {
     }
     if root.data.roles.length > 0 || (!root.project && !root.data.invalid) : SectionCard {
         title: root.project ? @tr("Project role overrides") : @tr("Model delegation");
-        subtitle: root.project ? @tr("Choose a model and effort, or restore the global role.") : @tr("Roles use fixed models. Adaptive lets the main model choose for each consultation.");
+        subtitle: root.project ? @tr("Choose a model and effort, or restore the global role.") : @tr("Fixed roles assign dedicated models. Adaptive lets the main model choose a model for each consultation.");
         if !root.project : HorizontalLayout {
             Text { text: @tr("Delegation mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
             FlatSelect { width: 180px; options: ["off", "roles", "adaptive"]; current-value: root.data.mode; selected(v) => { root.save("models.mode", v); } }
@@ -349,7 +349,7 @@ export component HarnessCards inherits VerticalLayout {
         title: @tr("Tool approvals"); subtitle: @tr("Applies to Pi tool calls, not a shell sandbox.");
         for rule in root.data.rules : HorizontalLayout {
             Text { text: rule.label; font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
+            FlatSelect { width: 180px; kind: rule.action == "permissions.default" ? "" : "rule"; options: rule.action == "permissions.default" ? ["ask", "allow", "deny"] : ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
         }
     }
     if root.data.custom : SectionCard {

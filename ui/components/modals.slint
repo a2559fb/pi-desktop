@@ -15,17 +15,30 @@ export component AskPopover inherits Rectangle {
         drop-shadow-blur: 20px; drop-shadow-offset-y: 4px; drop-shadow-color: Theme.is-dark ? #00000055 : #00000016;
         body := VerticalLayout {
             padding: 14px; spacing: 10px;
+            if root.dialog.title != "" : Text { text: @tr("Question"); color: Theme.text-muted; font-size: Theme.text-xs; font-weight: 500; }
             Text { text: root.dialog.title != "" ? root.dialog.title : @tr("Question"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; wrap: word-wrap; min-width: 0px; }
             if root.dialog.message != "" : Text { text: root.dialog.message; color: Theme.text-secondary; font-size: Theme.text-sm; wrap: word-wrap; min-width: 0px; }
-            if root.dialog.options.length > 0 : VerticalLayout {
-                spacing: 4px;
-                for opt in root.dialog.options : Rectangle {
-                    height: 34px; border-radius: 8px; background: opt-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
-                    opt-ta := TouchArea { changed pressed => { Interaction.pointer-down = self.pressed; } mouse-cursor: pointer; clicked => { root.respond-value(opt); } }
-                    HorizontalLayout { padding-left: 11px; padding-right: 11px; Text { text: opt; min-width: 0px; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; overflow: elide; } }
+            if root.dialog.options.length > 0 : ask-opts := ScrollView {
+                height: Math.min(200px, root.dialog.options.length * 38px);
+                content-width: self.visible-width;
+                content-height: ask-opts-body.preferred-height;
+                ask-opts-body := VerticalLayout {
+                    width: ask-opts.visible-width;
+                    spacing: 4px;
+                    alignment: start;
+                    for opt in root.dialog.options : Rectangle {
+                        height: 34px; border-radius: 8px; background: opt-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input;
+                        opt-ta := TouchArea { changed pressed => { Interaction.pointer-down = self.pressed; } mouse-cursor: pointer; clicked => { root.respond-value(opt); } }
+                        HorizontalLayout { padding-left: 11px; padding-right: 11px; Text { text: opt; min-width: 0px; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; overflow: elide; } }
+                    }
                 }
             }
-            FlatTextArea { horizontal-stretch: 1; height: 68px; text <=> root.input-text; placeholder: root.dialog.placeholder != "" ? root.dialog.placeholder : @tr("Type your own answer…"); monospace: false; }
+            FlatTextArea {
+                horizontal-stretch: 1; height: 68px; text <=> root.input-text;
+                placeholder: root.dialog.placeholder != "" ? root.dialog.placeholder : @tr("Type your own answer…");
+                monospace: false; submit-shortcut: true;
+                submitted(v) => { if (v != "") { root.respond-value(v); } }
+            }
             HorizontalLayout { alignment: end; spacing: 6px; ActionButton { label: @tr("Cancel"); clicked => { root.respond-cancel(); } } ActionButton { label: @tr("Submit answer"); primary: true; disabled: root.input-text == ""; clicked => { root.respond-value(root.input-text); } } }
         }
     }
@@ -56,7 +69,7 @@ export component TodoProgress inherits Rectangle {
                             alignment: center;
                             Image { width: 12px; height: 12px; source: root.collapsed ? @image-url("../../assets/icons/chevron-right.svg") : @image-url("../../assets/icons/chevron-down.svg"); colorize: Theme.text-muted; }
                         }
-                        Text { text: "Todo (" + root.items.length + ")"; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: @tr("Todo") + " (" + root.items.length + ")"; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                     }
                 }
                 if !root.collapsed : VerticalLayout {
@@ -88,7 +101,7 @@ export component ExtensionDialogModal inherits Rectangle {
     callback respond-confirm(bool);
     callback respond-cancel;
 
-    visible: dialog.visible && !(dialog.method == "select" && dialog.title.starts-with("Question · "));
+    visible: dialog.visible && !dialog.is-ask;
     background: Theme.bg-modal-backdrop;
 
     TouchArea {
@@ -185,8 +198,7 @@ export component ExtensionDialogModal inherits Rectangle {
 
                 ActionButton { label: @tr("Cancel"); clicked => { root.respond-cancel(); } }
 
-                if dialog.method == "confirm" : ActionButton { label: @tr("Deny"); danger: true; clicked => { root.respond-confirm(false); } }
-                if dialog.method == "confirm" : ActionButton { label: @tr("Allow"); primary: true; clicked => { root.respond-confirm(true); } }
+                if dialog.method == "confirm" : ActionButton { label: @tr("Confirm"); primary: true; clicked => { root.respond-confirm(true); } }
                 if dialog.method == "input" || dialog.method == "editor" : ActionButton { label: @tr("Submit"); primary: true; clicked => { root.respond-value(root.input-text); } }
             }
         }
@@ -306,7 +318,10 @@ export component SessionTreeModal inherits Rectangle {
                                     }
                                     VerticalLayout {
                                         alignment: center;
-                                        TagBadge { label: n.role; tone: n.is-leaf ? "accent" : "muted"; }
+                                        TagBadge {
+                                            label: n.role == "user" ? @tr("User") : n.role == "assistant" ? @tr("Assistant") : n.role == "bash" ? @tr("Shell") : n.role;
+                                            tone: n.is-leaf ? "accent" : "muted";
+                                        }
                                     }
                                     if !row.details-open : Text {
                                         text: n.label != "" ? n.label : n.process-summary;
@@ -809,7 +824,7 @@ export component ModelConfigModal inherits Rectangle {
                         height: 36px;
                         alignment: space-between;
                         Text { text: @tr("Model ID"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
-                        FlatInput { width: 320px; placeholder: "e.g. gpt-5, qwen3-coder"; text <=> root.model-id; }
+                        FlatInput { width: 320px; placeholder: @tr("e.g. gpt-5, qwen3-coder"); text <=> root.model-id; }
                     }
                     HorizontalLayout {
                         height: 36px;
@@ -823,6 +838,7 @@ export component ModelConfigModal inherits Rectangle {
                         Text { text: @tr("API Override"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; }
                         FlatSelect {
                             width: 320px;
+                            kind: "provider";
                             options: ["inherit", "openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
                             current-value <=> root.model-api;
                         }

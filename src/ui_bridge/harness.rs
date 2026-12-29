@@ -63,11 +63,7 @@ pub(super) fn settings_with_providers(
             ),
             "",
         ),
-        (
-            "quota",
-            tr("Subscription quota in Analytics", "用量统计 · 订阅额度"),
-            "",
-        ),
+        ("quota", tr("Subscription quota", "订阅额度"), ""),
     ] {
         if key == "memory.autoRecall" && !enabled("memory.enabled") {
             continue;
@@ -101,7 +97,7 @@ pub(super) fn settings_with_providers(
         ("plan", tr("Planning", "规划")),
         ("executor", tr("Executor", "执行")),
         ("side", tr("Side question", "旁路提问")),
-        ("title", tr("Conversation title", "会话标题")),
+        ("title", tr("Conversation title", "对话标题")),
     ] {
         if !match role {
             "side" => enabled("models.side"),
@@ -123,6 +119,10 @@ pub(super) fn settings_with_providers(
             .as_str()
             .or_else(|| global["models"]["efforts"][role].as_str())
             .unwrap_or("");
+        let effort_display = {
+            let label = thinking_level_display(effort);
+            if label.is_empty() { effort } else { label }
+        };
         roles.push(WorkbenchRow {
             label: label.into(),
             action: role.into(),
@@ -132,7 +132,7 @@ pub(super) fn settings_with_providers(
             } else {
                 value.into()
             },
-            detail: effort.into(),
+            detail: effort_display.into(),
             meta: "".into(),
         });
     }
@@ -363,39 +363,53 @@ pub(super) fn role<'a>(st: &'a AppState, target: &str) -> Option<(&'a str, &'a s
     };
     Some((
         layer["models"]["roles"][role].as_str().unwrap_or(""),
-        layer["models"]["efforts"][role].as_str().unwrap_or("off"),
+        layer["models"]["efforts"][role]
+            .as_str()
+            .unwrap_or(if scope == "project" { "inherit" } else { "off" }),
     ))
 }
 
 fn parse_adaptive_int(text: &str, min: u64, max: u64, field: &str) -> Result<Value, String> {
-    let val = text
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| format!("Invalid models.adaptive.{field}"))?;
+    let val = text.trim().parse::<u64>().map_err(|_| {
+        format!(
+            "{}: {field}",
+            tr("Invalid adaptive setting", "自适应设置值无效")
+        )
+    })?;
     if val < min || val > max {
-        return Err(format!(
-            "models.adaptive.{field} must be between {min} and {max}"
-        ));
+        return Err(tr(
+            format!("models.adaptive.{field} must be between {min} and {max}").as_str(),
+            format!("{field} 的取值范围须在 {min} 到 {max} 之间").as_str(),
+        )
+        .to_string());
     }
     Ok(json!(val))
 }
 
 fn parse_adaptive_float(text: &str, field: &str) -> Result<Value, String> {
-    let val = text
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| format!("Invalid models.adaptive.{field}"))?;
+    let val = text.trim().parse::<f64>().map_err(|_| {
+        format!(
+            "{}: {field}",
+            tr("Invalid adaptive setting", "自适应设置值无效")
+        )
+    })?;
     if !val.is_finite() || val < 0.0 {
-        return Err(format!(
-            "models.adaptive.{field} must be a non-negative number"
-        ));
+        return Err(if crate::chinese_ui() {
+            format!("{field} 须为非负数")
+        } else {
+            format!("models.adaptive.{field} must be a non-negative number")
+        });
     }
     Ok(json!(val))
 }
 
 fn parse_adaptive_enum(text: &str, allowed: &[&str], field: &str) -> Result<Value, String> {
     if !allowed.contains(&text) {
-        return Err(format!("Invalid models.adaptive.{field}"));
+        return Err(if crate::chinese_ui() {
+            format!("无效的自适应设置：{field}")
+        } else {
+            format!("Invalid models.adaptive.{field}")
+        });
     }
     Ok(json!(text))
 }
@@ -414,7 +428,11 @@ fn valid_resource_id(item: &str) -> bool {
 pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, String> {
     if let Some(field) = key.strip_prefix("models.adaptive.") {
         if project && field != "allowedResources" {
-            return Err("Only allowedResources may be overridden per project".to_string());
+            return Err(tr(
+                "Only allowedResources may be overridden per project",
+                "项目级仅允许覆盖允许的资源列表（allowedResources）",
+            )
+            .to_string());
         }
         let val = match field {
             "allowedResources" => {
@@ -425,7 +443,11 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
                     .collect();
                 for item in &items {
                     if !valid_resource_id(item) {
-                        return Err(format!("Invalid resource id in allowedResources: {item}"));
+                        return Err(if crate::chinese_ui() {
+                            format!("允许的资源列表包含无效 ID：{item}")
+                        } else {
+                            format!("Invalid resource id in allowedResources: {item}")
+                        });
                     }
                 }
                 if project && items.is_empty() {
@@ -482,13 +504,24 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
             | "projectHistoryIndex"
             | "archivalHint"
             | "inferenceFrames" => json!(text == "true"),
-            _ => return Err(format!("Unknown adaptive setting: {field}")),
+            _ => {
+                return Err(if crate::chinese_ui() {
+                    format!("未知的自适应设置项：{field}")
+                } else {
+                    format!("Unknown adaptive setting: {field}")
+                });
+            }
         };
         return Ok(json!({"models": {"adaptive": {(field): val}}}));
     }
     if key == "quotaApis" && !project {
-        let value: Value = serde_json::from_str(text)
-            .map_err(|_| "Custom quota APIs must be a valid JSON array".to_string())?;
+        let value: Value = serde_json::from_str(text).map_err(|_| {
+            tr(
+                "Custom quota APIs must be a valid JSON array",
+                "自定义额度 API 必须是有效的 JSON 数组",
+            )
+            .to_string()
+        })?;
         validate_quota_apis(&value)?;
         return Ok(json!({"quotaApis": value}));
     }
@@ -497,7 +530,7 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
             || provider.chars().count() > 128
             || provider.chars().any(|c| c.is_control())
         {
-            return Err("Invalid provider name".to_string());
+            return Err(tr("Invalid provider name", "服务商名称无效").to_string());
         }
         return Ok(json!({"quotaProviders": {provider: text == "true"}}));
     }
@@ -513,7 +546,23 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
         }));
     }
     let value = match key {
-        "models.maxCalls" => json!(text.parse::<u32>().unwrap_or(0)),
+        "models.maxCalls" => {
+            let n = text.trim().parse::<u32>().map_err(|_| {
+                tr(
+                    "Consultations per run must be a positive integer (1–50)",
+                    "每次任务的咨询次数上限须为 1 到 50 之间的整数",
+                )
+                .to_string()
+            })?;
+            if !(1..=50).contains(&n) {
+                return Err(tr(
+                    "Consultations per run must be between 1 and 50",
+                    "每次任务的咨询次数上限须在 1 到 50 之间",
+                )
+                .to_string());
+            }
+            json!(n)
+        }
         "customize.skillPaths" | "customize.promptPaths" | "customize.disabledSkills" => {
             let lines: Vec<_> = text
                 .lines()
@@ -559,12 +608,26 @@ fn valid_path_text(value: &str) -> bool {
 
 fn validate_quota_apis(value: &Value) -> Result<(), String> {
     let Some(items) = value.as_array() else {
-        return Err("Custom quota APIs must be a JSON array".to_string());
+        return Err(tr(
+            "Custom quota APIs must be a JSON array",
+            "自定义额度 API 必须是 JSON 数组",
+        )
+        .to_string());
     };
     if items.len() > 16 {
-        return Err("At most 16 custom quota APIs are allowed".to_string());
+        return Err(tr(
+            "At most 16 custom quota APIs are allowed",
+            "最多支持配置 16 个自定义额度 API",
+        )
+        .to_string());
     }
-    let error = || "Invalid custom quota API definition".to_string();
+    let error = || {
+        tr(
+            "Invalid custom quota API definition",
+            "自定义额度 API 配置格式无效",
+        )
+        .to_string()
+    };
     for item in items {
         let obj = item.as_object().ok_or_else(error)?;
         for key in obj.keys() {
@@ -599,7 +662,11 @@ fn validate_quota_apis(value: &Value) -> Result<(), String> {
         let _ = provider;
         let url = obj.get("url").and_then(Value::as_str).ok_or_else(error)?;
         if !pi_desktop::protocol::valid_quota_url(url) {
-            return Err("Quota API URLs must use HTTPS, or HTTP on localhost".to_string());
+            return Err(tr(
+                "Quota API URLs must use HTTPS, or HTTP on localhost",
+                "额度 API 地址必须使用 HTTPS，或本机 HTTP",
+            )
+            .to_string());
         }
         if let Some(env) = obj.get("env") {
             let env = env.as_str().ok_or_else(error)?;
@@ -610,7 +677,11 @@ fn validate_quota_apis(value: &Value) -> Result<(), String> {
                 && env.len() <= 64
                 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
             if !valid {
-                return Err("Quota API env must be an environment variable name".to_string());
+                return Err(tr(
+                    "Quota API env must be an environment variable name",
+                    "额度 API 的 env 字段须为有效的环境变量名",
+                )
+                .to_string());
             }
         }
         if let Some(header) = obj.get("authHeader") {
@@ -713,8 +784,8 @@ pub(super) async fn save(
                 &ui,
                 &toasts,
                 tr(
-                    "Could not save extension settings",
-                    "无法保存扩展设置，请检查参数和配置文件",
+                    "Could not save extension settings. Check values and config file.",
+                    "无法保存扩展设置，请检查参数与配置文件。",
                 ),
                 "error",
             )

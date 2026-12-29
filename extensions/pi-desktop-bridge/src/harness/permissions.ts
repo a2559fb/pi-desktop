@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readHarness } from "./config.ts";
+import { envTranslator, readHarness } from "./config.ts";
 import { workspaceRoots } from "./workspace.ts";
 
 type Decision = "allow" | "ask" | "deny";
@@ -54,18 +54,27 @@ export function installPermissions(pi: ExtensionAPI, options: PermissionOptions)
     const subject = command || path || JSON.stringify(input);
     const safe = subject.replace(/\x1b|[\u202a-\u202e\u2066-\u2069]/g, "?").replace(/(token|password|api[_-]?key|bearer)\s*[:= ]\s*\S+/ig, "$1 ***");
     if (safe.length > 2048) return blocked("Operation exceeds approval preview limit");
-    const choices = ["Deny", "Allow once", "Allow this exact operation for this session"];
+    const t = envTranslator();
+    const choices = [
+      t("Deny", "拒绝"),
+      t("Allow once", "仅允许此次"),
+      t("Allow this exact operation for this session", "本会话允许此操作"),
+    ];
     const choice = await ctx.ui.select(`${ctx.cwd}\n${toolName} · ${digest.slice(0, 10)}\n${safe}`, choices, {
       blockedKind: "permission", signal: ctx.signal, timeout: 120000,
     }).catch(() => undefined);
-    if (ctx.signal?.aborted || (choice !== choices[1] && choice !== choices[2])) return blocked("Permission denied or cancelled");
+    if (ctx.signal?.aborted || (choice !== choices[1] && choice !== choices[2])) return blocked(t("Permission denied or cancelled", "权限被拒绝或已取消"));
     if (choice === choices[2]) grants.add(digest);
   });
   pi.registerCommand("permissions", {
     description: "List policy and session grant count; /permissions reset clears grants",
     handler: async (args, ctx) => {
+      const t = envTranslator();
       if (args.trim() === "reset") reset();
-      ctx.ui.notify(`Default: ${options.default} · Grants: ${grants.size}\n${JSON.stringify(options.rules)}\nTool approval is not a sandbox.`);
+      ctx.ui.notify(t(
+        `Default: ${options.default} · Grants: ${grants.size}\n${JSON.stringify(options.rules)}\nTool approval is not a sandbox.`,
+        `默认策略：${options.default} · 临时授权：${grants.size}\n${JSON.stringify(options.rules)}\n工具审批仅用于工具调用边界，不是操作系统沙箱。`,
+      ));
     },
   });
 }

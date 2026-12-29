@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
-import { readHarness } from "./config.ts";
+import { envTranslator, readHarness } from "./config.ts";
 import { available, installOrchestrator, key, physical, type RoutingRuntime } from "./model-routing.ts";
 import { installAdaptive, type AdaptiveHandle } from "./adaptive/index.ts";
 import { adaptiveDefaults, type AdaptiveOptions, type ComputeExecutor } from "./adaptive/types.ts";
@@ -246,10 +246,11 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
       if (!setPlanEffort) throw new Error("Orchestrator is not active");
       return setPlanEffort(ctx, input);
     }
-    if (!options.side) throw new Error("Side question is disabled");
+    const t = envTranslator();
+    if (!options.side) throw new Error(t("Side question is disabled", "旁路提问未启用"));
     if (action === "clear") { sideTurns = []; return ""; }
     if (action === "transcript") return JSON.stringify(sideTurns);
-    if (action !== "side" || !input.trim() || input.length > 16000) throw new Error("Expected 1–16000 characters");
+    if (action !== "side" || !input.trim() || input.length > 16000) throw new Error(t("Expected 1–16000 characters", "请输入 1 到 16000 个字符"));
     const thread = sideTurns;
     const model = resolveRoleModel(ctx, "side");
     const prompt = JSON.stringify({
@@ -280,7 +281,7 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
         if (scope.aborted || pi.getSessionName() || answer.truncated) return;
         const name = answer.text.split("\n")[0].replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80);
         if (name) pi.setSessionName(name);
-      } catch { if (!scope.aborted) ctx.ui.notify("Automatic title unavailable", "warning"); }
+      } catch { if (!scope.aborted) ctx.ui.notify(envTranslator()("Automatic title unavailable", "自动命名暂不可用"), "warning"); }
     });
   }
   const runner: ModelRunner = run;

@@ -646,9 +646,10 @@ export component TooltipOverlay inherits Rectangle {
 export component FlatSelect inherits Rectangle {
     // Only translate the display text, never the configuration value.
     pure function display(value: string) -> string {
-        return value == "inherit" ? @tr("inherit")
+        return value == "inherit"
+            ? (root.kind == "provider" ? @tr("Inherit provider") : root.kind == "rule" ? @tr("Inherit default") : @tr("inherit"))
             : value == "off" ? @tr("off")
-            : value == "minimal" ? @tr("minimal")
+            : value == "minimal" ? (root.kind == "description" ? @tr("Concise") : @tr("minimal"))
             : value == "low" ? @tr("low")
             : value == "medium" ? @tr("medium")
             : value == "high" ? @tr("high")
@@ -664,6 +665,7 @@ export component FlatSelect inherits Rectangle {
             : value == "isolated" ? @tr("Isolated worktree")
             : value == "shared" ? @tr("Shared workspace")
             : value == "summary" ? @tr("Summary")
+            : value == "compact" ? @tr("Compact")
             : value == "full" ? @tr("Full")
             : value == "observations" ? @tr("Observations")
             : value == "knowledge" ? @tr("Knowledge")
@@ -696,6 +698,7 @@ export component FlatSelect inherits Rectangle {
             : value == "default" ? @tr("default")
             : value == "custom" ? @tr("custom") : value;
     }
+    in property <string> kind: "";
     in property <[string]> options;
     in-out property <string> current-value: "";
     in property <length> select-height: 34px;

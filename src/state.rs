@@ -212,6 +212,7 @@ pub struct SessionViewState {
     pub retry_note: Option<String>,
     pub draft_text: String,
     pub attachments: Vec<PendingAttachment>,
+    pub todos: Vec<(String, bool)>,
 }
 
 /// Whether each assistant entry on the current branch was produced while the

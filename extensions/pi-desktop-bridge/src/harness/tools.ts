@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { readHarness } from "./config.ts";
+import { envTranslator, readHarness } from "./config.ts";
 
 export interface ToolOptions { ask: boolean; todo: boolean }
 type Todo = { id: number; text: string; done: boolean };
@@ -23,9 +23,9 @@ export function installTools(pi: ExtensionAPI, options: ToolOptions) {
       return { content: textResult(answer ?? "Cancelled or no interactive UI"), details: { cancelled: answer === undefined } };
     },
   });
-  if (!options.todo) return async () => { throw new Error("Todo is disabled"); };
+  if (!options.todo) return async () => { throw new Error(envTranslator()("Todo is disabled", "任务清单未启用")); };
   let todos: Todo[] = [];
-  const list = () => todos.map(t => `${t.done ? "[x]" : "[ ]"} #${t.id} ${t.text}`).join("\n") || "No tasks";
+  const list = () => todos.map(t => `${t.done ? "[x]" : "[ ]"} #${t.id} ${t.text}`).join("\n") || envTranslator()("No tasks", "暂无任务");
   const progress = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.notify(`todo-progress:${JSON.stringify(todos)}`); };
   function restore(ctx: ExtensionContext) {
     todos = [];
@@ -38,11 +38,6 @@ export function installTools(pi: ExtensionAPI, options: ToolOptions) {
   pi.on("session_start", (_e, ctx) => { restore(ctx); progress(ctx); });
   pi.on("session_tree", (_e, ctx) => { restore(ctx); progress(ctx); });
   pi.registerCommand("todos", { description: "Show current branch tasks", handler: async (_, ctx) => ctx.ui.notify(list()) });
-  return async (ctx: ExtensionContext, action: string) => {
-    if (action !== "clear") throw new Error("Unknown todo action");
-    todos = [];
-    progress(ctx);
-  };
   pi.registerTool({
     name: "todo", label: "Todo", executionMode: "sequential", description: "Manage up to 64 tasks on this conversation branch.",
     parameters: Type.Object({
@@ -59,10 +54,15 @@ export function installTools(pi: ExtensionAPI, options: ToolOptions) {
         if (i < 0) throw new Error("Task not found");
         if (p.action === "remove") todos.splice(i, 1);
         else todos[i].done = !todos[i].done;
-      } else if (p.action === "clear") todos = [];
+      }
       progress(ctx);
       return { content: textResult(list()), details: { todos: structuredClone(todos) } };
     },
   });
+  return async (ctx: ExtensionContext, action: string) => {
+    if (action !== "clear") throw new Error(envTranslator()("Unknown todo action", "未知的任务操作"));
+    todos = [];
+    progress(ctx);
+  };
 }
 export default function tools(pi: ExtensionAPI) { installTools(pi, readHarness().tools); }

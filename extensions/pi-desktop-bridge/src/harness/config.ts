@@ -41,6 +41,8 @@ export const defaults: HarnessOptions = {
 
 // Only the user owns the policy. Never merge a checkout's .pi settings into it.
 export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+export const isChineseEnv = () => process.env.PI_DESKTOP_LANGUAGE?.toLowerCase().startsWith("zh") === true;
+export const envTranslator = () => (en: string, zh: string) => isChineseEnv() ? zh : en;
 const path = () => join(agentDir(), "pi-harness.json");
 type Dict = Record<string, unknown>;
 function object(value: unknown): value is Dict {

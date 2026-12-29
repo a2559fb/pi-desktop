@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
 import type { TelemetryTracker } from "../telemetry.ts";
-import { readHarness, type HarnessOptions } from "./config.ts";
+import { envTranslator, readHarness, type HarnessOptions } from "./config.ts";
 import { installTools } from "./tools.ts";
 import { installCustomize } from "./customize.ts";
 import { installHistory } from "./history.ts";
@@ -14,9 +14,10 @@ import workspace, { explorer, gitPanel, type Panel, type Translator } from "./wo
 export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
   let config: HarnessOptions;
   try { config = readHarness(); } catch {
-    pi.on("tool_call", () => ({ block: true, reason: "Repair pi-harness.json and reload" }));
-    pi.on("session_start", (_, ctx) => ctx.ui.notify("Invalid pi-harness.json. Tools blocked until repaired and reloaded.", "error"));
-    return async (): Promise<Panel> => { throw new Error("Repair pi-harness.json and reload"); };
+    const t = envTranslator();
+    pi.on("tool_call", () => ({ block: true, reason: t("Repair pi-harness.json and reload", "请先修复 pi-harness.json 并重新加载") }));
+    pi.on("session_start", (_, ctx) => ctx.ui.notify(t("Invalid pi-harness.json. Tools blocked until repaired and reloaded.", "pi-harness.json 格式无效，修复并重新加载前已阻止工具调用。"), "error"));
+    return async (): Promise<Panel> => { throw new Error(t("Repair pi-harness.json and reload", "请先修复 pi-harness.json 并重新加载")); };
   }
   installPermissions(pi, config.permissions);
   const todo = installTools(pi, config.tools);
@@ -60,7 +61,7 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
       else if (input.trim()) await models(ctx, "side", input);
       const turns = JSON.parse(await models(ctx, "transcript", "")) as {question:string; answer:string; thinking?:string; model?:string}[];
       return {
-        text: turns.length ? "" : t("Ask about the visible conversation. This side thread stays separate from the main dialogue until you switch branches or reload.", "围绕当前可见对话提问。旁路问答与主对话分离，切换分支或重载后移除。"),
+        text: turns.length ? "" : t("Ask about the visible conversation. This side thread stays separate from the main dialogue until you switch branches or reload.", "围绕当前可见对话提问。旁路问答与主对话分离，切换分支或重新加载后清空。"),
         side: turns,
         rows: [],
       };
@@ -72,16 +73,26 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
       } else if (op === "save" || op === "revise" || op === "capture") await memory(ctx, op, input);
       const records = branchRecords(ctx, op === "search");
       const items = op === "search" ? findRecords(records, input) : records.slice(0, 40);
+      const kindLabel = (kind: string) => {
+        if (kind === "user") return t("User", "用户");
+        if (kind === "assistant") return t("Assistant", "助手");
+        if (kind === "bash") return t("Shell", "终端");
+        if (kind === "compaction") return t("Compaction", "上下文压缩");
+        if (kind === "branch_summary") return t("Branch summary", "分支摘要");
+        if (kind === "custom") return t("Extension", "扩展");
+        if (kind.startsWith("tool:")) return `${t("Tool", "工具")}: ${kind.slice(5)}`;
+        return kind;
+      };
       return {
-        text: items.length ? "" : op === "search" ? t("No matches on this branch", "当前分支没有匹配结果") : t("Save decisions here, or search the conversation and turn an excerpt into a note.", "在这里记录分支决策，或搜索对话，将摘录保存为记忆。"),
+        text: items.length ? "" : op === "search" ? t("No matches on this branch", "当前分支没有匹配结果。") : t("Save decisions here, or search the conversation and turn an excerpt into a note.", "在此记录分支决策，或搜索对话并将摘录保存为记忆。"),
         rows: items.map(r => ({
           label:r.kind === "note" ? records.find(n => n.id === r.id)!.text : r.text,
-          detail:r.kind === "note" ? `${t("From", "来源")} · ${r.source}` : `${r.kind} · ${r.id}`,
+          detail:r.kind === "note" ? `${t("From", "来源")} · ${r.source}` : `${kindLabel(r.kind)} · ${r.id}`,
           value:r.id, action:r.kind === "note" ? "note" : "source",
         })),
       };
     }
-    if (history && action === "history:revert" && input) return {text: await history(ctx, "revert", input)};
+    if (history && action === "history:revert" && input) return {text: await history(ctx, "revert", input, t)};
     throw new Error(t("Unavailable. Check global settings and project trust.", "功能不可用，请检查全局设置与项目信任。"));
   };
 }

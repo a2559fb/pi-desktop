@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isAbsolute } from "node:path";
-import { readHarness } from "./config.ts";
+import { envTranslator, readHarness } from "./config.ts";
 
 export interface CustomOptions {
   enabled: boolean;
@@ -26,20 +26,34 @@ export function installCustomize(pi: ExtensionAPI, options: CustomOptions) {
   pi.on("input", (event, ctx) => {
     const name = event.text.trimStart().match(/^\/skill:(\S+)/)?.[1];
     if (name && disabled.has(name)) {
-      if (ctx.hasUI) ctx.ui.notify(`Disabled skill: ${name}`, "warning");
+      if (ctx.hasUI) ctx.ui.notify(envTranslator()(`Disabled skill: ${name}`, `已禁用技能：${name}`), "warning");
       return { action: "handled" as const };
     }
   });
   pi.on("session_before_compact", async (event, ctx) => {
     if (event.reason === "manual" || options.compaction === "native") return;
+    const t = envTranslator();
+    const reason = event.reason === "threshold"
+      ? t("threshold", "达到阈值")
+      : event.reason === "overflow"
+        ? t("overflow", "上下文溢出")
+        : event.reason;
     if (options.compaction === "confirm" && ctx.hasUI && await ctx.ui.confirm(
-      "Compact context?", `Pi requested ${event.reason} compaction.`, { signal: event.signal },
+      t("Compact context?", "压缩上下文？"),
+      t(`Pi requested ${reason} compaction.`, `Pi 请求执行上下文压缩（原因：${reason}）。`),
+      { signal: event.signal },
     )) return;
     return { cancel: true };
   });
   pi.registerCommand("customize", {
     description: "Show resource and compaction policy",
-    handler: async (_, ctx) => ctx.ui.notify(`Compaction: ${options.compaction} · Disabled skills: ${[...disabled].join(", ") || "—"}`),
+    handler: async (_, ctx) => {
+      const t = envTranslator();
+      ctx.ui.notify(t(
+        `Compaction: ${options.compaction} · Disabled skills: ${[...disabled].join(", ") || "—"}`,
+        `压缩策略：${options.compaction} · 已禁用技能：${[...disabled].join("、") || "—"}`,
+      ));
+    },
   });
 }
 export default function customize(pi: ExtensionAPI) { installCustomize(pi, readHarness().customize); }

@@ -674,6 +674,8 @@ export class ComputeRuntime {
     const rec = this.#agents.get(agentId);
     if (!rec) throw new AgentNotFoundError(agentId);
     if (rec.view.status === "running" || rec.view.status === "queued") {
+      rec.view.status = "cancelled";
+      rec.view.finishedAt = Date.now();
       rec.controller.abort(new CancelledError(reason));
     }
     return structuredClone(rec.view);

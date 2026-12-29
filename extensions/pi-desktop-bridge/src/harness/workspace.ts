@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, open, opendir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { agentDir, readHarness, type HarnessOptions } from "./config.ts";
+import { agentDir, envTranslator, readHarness, type HarnessOptions } from "./config.ts";
 import { readJsonFile } from "../config-core.ts";
 
 export interface Row { label: string; action: string; value: string; detail?: string; depth?: number; meta?: string }
@@ -26,11 +26,12 @@ export function workspaceSuffix(root: string) {
 }
 
 export async function workspaceRoots(cwd: string): Promise<Map<string, string>> {
+  const t = envTranslator();
   const base = await realpath(cwd);
   if (dirname(base) !== resolve(agentDir(), "pi-desktop-workspaces")) return new Map([["", base]]);
   const projects = (readJsonFile(join(agentDir(), "pi-desktop.json")).projects ?? {}) as Record<string, {parent?: string}>;
   const primary = Object.keys(projects).find(path => !projects[path]?.parent && basename(base).endsWith(workspaceSuffix(path)));
-  if (!primary) throw new Error("Unregistered workspace");
+  if (!primary) throw new Error(t("Unregistered workspace", "未注册的工作区"));
   const members = new Set<string>();
   for (const path of Object.keys(projects)) {
     if (path !== primary && projects[path]?.parent !== primary) continue;
@@ -43,19 +44,20 @@ export async function workspaceRoots(cwd: string): Promise<Map<string, string>> 
     const target = await realpath(join(base, dirent.name)).catch(() => "");
     if (members.has(target) && (await lstat(target)).isDirectory()) roots.set(dirent.name, target);
   }
-  if (!roots.size) throw new Error("No registered project folders in this workspace");
+  if (!roots.size) throw new Error(t("No registered project folders in this workspace", "此工作区中没有已注册的项目文件夹"));
   return roots;
 }
 
 export async function checkedPath(base: string, path: string, missing = false) {
+  const t = envTranslator();
   let file = base;
   const parts = path ? path.split("/") : [];
   for (const [i, part] of parts.entries()) {
-    if (!allowed(part)) throw new Error("Protected or invalid path");
+    if (!allowed(part)) throw new Error(t("Protected or invalid path", "受保护或无效的路径"));
     file = join(file, part);
     try {
       const stat = await lstat(file);
-      if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()) || (stat.isFile() && stat.nlink > 1)) throw new Error("Links and special files are excluded");
+      if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()) || (stat.isFile() && stat.nlink > 1)) throw new Error(t("Links and special files are excluded", "不支持符号链接和特殊文件"));
     } catch (err) {
       if (!(missing && i === parts.length - 1 && (err as NodeJS.ErrnoException).code === "ENOENT")) throw err;
     }
@@ -64,22 +66,24 @@ export async function checkedPath(base: string, path: string, missing = false) {
 }
 
 async function preview(path: string): Promise<string> {
+  const t = envTranslator();
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    if (!(await file.stat()).isFile()) throw new Error("Not a regular file");
+    if (!(await file.stat()).isFile()) throw new Error(t("Not a regular file", "不是普通文件"));
     const buffer = Buffer.alloc(32769);
     const { bytesRead } = await file.read(buffer);
     const data = buffer.subarray(0, bytesRead);
-    if (data.includes(0)) throw new Error("Binary preview disabled");
+    if (data.includes(0)) throw new Error(t("Binary preview disabled", "不支持预览二进制文件"));
     return data.toString("utf8", 0, 32768) + (bytesRead > 32768 ? "\n… [32 KiB]" : "");
   } finally { await file.close(); }
 }
-async function confirm(ctx: ExtensionCommandContext, title: string, detail: string) {
-  if (!ctx.hasUI || !(await ctx.ui.confirm(title, detail, { timeout: 90000 }))) throw new Error("Cancelled");
+async function confirm(ctx: ExtensionCommandContext, title: string, detail: string, t: Translator) {
+  if (!ctx.hasUI || !(await ctx.ui.confirm(title, detail, { timeout: 90000 }))) throw new Error(t("Cancelled", "已取消"));
 }
 async function copyTree(source: string, target: string) {
+  const t = envTranslator();
   const stat = await lstat(source);
-  if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) throw new Error("Links and special files are excluded");
+  if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) throw new Error(t("Links and special files are excluded", "不支持符号链接和特殊文件"));
   if (stat.isFile()) return copyFile(source, target, constants.COPYFILE_EXCL);
   await mkdir(target);
   for await (const item of await opendir(source)) {
@@ -91,12 +95,12 @@ async function copyTree(source: string, target: string) {
 export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) {
   let root = "";
   return async (ctx: ExtensionCommandContext, action: string, input: string, t: Translator): Promise<Panel> => {
-    if (!config.git || !ctx.isProjectTrusted()) throw new Error(t("Enable Git and trust the project", "请启用 Git 并确认项目信任"));
+    if (!config.git || !ctx.isProjectTrusted()) throw new Error(t("Enable Git and trust the project", "请先启用 Git 并信任此项目"));
     const roots = await workspaceRoots(ctx.cwd);
     const multi = !roots.has("");
     if (action === "git:back") { root = ""; return multi ? {text:t("Choose a repository folder", "选择仓库文件夹"),root:"",rows:[...roots.keys()].map(label=>({label,action:"git:select",value:label}))} : list(t); }
     if (action === "git:select") {
-      if (!roots.has(input)) throw new Error("Unknown workspace folder");
+      if (!roots.has(input)) throw new Error(t("Unknown workspace folder", "未知的项目文件夹"));
       root = input;
     }
     if (multi && !root) return {text:t("Choose a repository folder", "选择仓库文件夹"), root:"", rows:[...roots.keys()].map(label=>({label,action:"git:select",value:label}))};
@@ -105,27 +109,46 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
     const row = (label:string, op:string, value="", detail=""):Row => ({label,action:`git:${op}`,value,detail});
     const git = async (...args: string[]) => {
       const result = await pi.exec("git", ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", ...args], {cwd,signal:ctx.signal,maxBuffer:262144,timeout:15000});
-      if (result.truncated || result.killed) throw new Error("Git output exceeded 256 KiB or 15 s");
-      if (result.code !== 0) throw new Error(`Git ${args[0]} failed (${result.code})`);
+      if (result.truncated || result.killed) throw new Error(t("Git output exceeded 256 KiB or 15 s", "Git 输出超过 256 KiB 或超时 15 秒"));
+      if (result.code !== 0) throw new Error(t(`Git ${args[0]} failed (${result.code})`, `Git ${args[0]} 执行失败（退出码 ${result.code}）`));
       return result.stdout;
     };
     if ((await git("rev-parse","--show-prefix")).trim()) throw new Error(t("Open the Git root folder", "请打开 Git 仓库根目录"));
+    const relative = (value:string) => root && value.startsWith(`${root}/`) ? value.slice(root.length+1) : value;
     const [area, op="list"] = action.split(":");
     if (area === "git" && (op === "diff" || op === "index")) {
-      const file = await checkedPath(cwd,input,true);
-      const diff = (...opts:string[]) => git("diff","--no-ext-diff","--no-textconv","--no-color",...opts,"--",input);
+      const rel = relative(input);
+      const file = await checkedPath(cwd,rel,true);
+      const diff = (...opts:string[]) => git("diff","--no-ext-diff","--no-textconv","--no-color",...opts,"--",rel);
       const patch = op === "index" ? await diff("--cached") : await diff();
-      return {text:input,root,actions:[row(t("Back","返回"),"back-diff"),row(op === "index" ? t("Unstage","取消暂存") : t("Stage","暂存"),op === "index" ? "unstage":"stage",input),...(op === "diff" ? [row(t("Discard changes","放弃更改"),"discard",input)] : [])],rows:(patch || await preview(file)).split("\n").slice(0,1000).map(label=>({label,action:"line",value:""}))};
+      const actions = [row(t("Back","返回"),"back-diff"),row(op === "index" ? t("Unstage","取消暂存") : t("Stage","暂存"),op === "index" ? "unstage":"stage",rel),...(op === "diff" ? [row(t("Discard changes","放弃更改"),"discard",rel)] : [])];
+      if (patch) {
+        const allLines = patch.split("\n");
+        const rows = allLines.slice(0,1000).map(label=>({label,action:"line",value:""}));
+        if (allLines.length > 1000) rows.push({label:t("… [truncated at 1000 lines]","… [仅显示前 1000 行]"),action:"text",value:""});
+        return {text:rel,root,actions,rows};
+      }
+      try {
+        const content = await preview(file);
+        const allLines = content.split("\n");
+        const rows = allLines.slice(0,1000).map(label=>({label,action:"text",value:""}));
+        if (allLines.length > 1000) rows.push({label:t("… [truncated at 1000 lines]","… [仅显示前 1000 行]"),action:"text",value:""});
+        return {text:rel,root,actions,rows};
+      } catch {
+        return {text:rel,root,actions,rows:[{label:t("Binary or non-text file preview is not available","无法预览二进制或非文本文件"),action:"text",value:""}]};
+      }
     }
     if (area === "git" && (op === "commit-view" || op === "show")) {
       const hash = input.trim();
-      if (!/^[0-9a-f]{7,40}$/i.test(hash)) throw new Error("Invalid commit");
+      if (!/^[0-9a-f]{7,40}$/i.test(hash)) throw new Error(t("Invalid commit", "无效的提交哈希"));
       const show = await git("show","--no-ext-diff","--no-textconv","--no-color","--format=fuller","--stat","--patch",hash,"--");
       const subject = (await git("log","-1","--pretty=%s",hash)).trim();
-      return {text:`${hash.slice(0,8)} · ${subject}`,root,actions:[row(t("Back","返回"),"back-diff")],rows:show.split("\n").slice(0,1000).map(label=>({label,action:"line",value:""}))};
+      const allLines = show.split("\n");
+      const rows = allLines.slice(0,1000).map(label=>({label,action:"line",value:""}));
+      if (allLines.length > 1000) rows.push({label:t("… [truncated at 1000 lines]","… [仅显示前 1000 行]"),action:"text",value:""});
+      return {text:`${hash.slice(0,8)} · ${subject}`,root,actions:[row(t("Back","返回"),"back-diff")],rows};
     }
     if (area === "git" && op === "back-diff") return {...await list(t),root};
-    const relative = (value:string) => root && value.startsWith(`${root}/`) ? value.slice(root.length+1) : value;
     const target = relative(input);
     if (area === "git" && ["stage","unstage","discard","stage-all","unstage-all","discard-all"].includes(op)) {
       if (op === "stage" || op === "unstage" || op === "discard") await checkedPath(cwd,target,true);
@@ -134,7 +157,7 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       else if (op === "stage-all") await git("add","-A","--",".");
       else if (op === "unstage-all") await git("reset","-q","--",".");
       else {
-        await confirm(ctx,t("Discard changes?","放弃更改？"),op === "discard" ? target : t("All unstaged changes and untracked files in this repository. This cannot be undone.","此仓库的全部未暂存更改和未跟踪文件。此操作无法撤销。"));
+        await confirm(ctx,t("Discard changes?","放弃更改？"),op === "discard" ? target : t("Discard all unstaged changes and delete untracked files in this repository? This cannot be undone.","将放弃此仓库中的全部未暂存更改并删除未跟踪文件，此操作无法撤销。"),t);
         if (op === "discard") {
           const state = await git("status","--porcelain=v1","--no-renames","-z","--",target);
           if (state.startsWith("?? ")) {
@@ -160,8 +183,8 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
     }
     if (area === "git" && op === "commit") {
       const message = input.trim();
-      if (!message || message.length > 8000) throw new Error(t("Enter a commit message","请输入提交消息"));
-      await confirm(ctx,t("Commit staged changes?","提交已暂存的更改？"),message);
+      if (!message || message.length > 8000) throw new Error(t("Enter a commit message","请输入提交说明"));
+      await confirm(ctx,t("Commit staged changes?","提交已暂存的更改？"),message,t);
       await git("commit","-m",message,"--");
       return list(t);
     }
@@ -182,7 +205,7 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
           group.push(row(name,isStaged?"index":"diff",name,status === "?" ? "U" : status));
         }
         if (isStaged) staged = count; else changes = count;
-        if (group.length) rows.push({label:isStaged?t("Staged Changes","暂存的更改"):t("Changes","更改"),action:"group",value:isStaged?"index":"diff",detail:String(count)},...group);
+        if (group.length) rows.push({label:isStaged?t("Staged Changes","已暂存的更改"):t("Changes","更改"),action:"group",value:isStaged?"index":"diff",detail:String(count)},...group);
       }
       const branch = (await git("branch","--show-current")).trim() || (await git("rev-parse","--short","--verify","--quiet","HEAD").catch(()=>"HEAD")).trim() || "HEAD";
       const commits:GitCommit[] = [];
@@ -209,7 +232,7 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       } catch { /* An initialized repository may not have a first commit yet. */ }
       const repo = basename(cwd);
       return {text:`${repo} · ${branch}`,root,rows,git:{repo,branch,staged,changes,commits},actions:[
-        row(t("Stage all","全部暂存"),"stage-all"),row(t("Unstage all","全部取消暂存"),"unstage-all"),row(t("Discard all","全部放弃"),"discard-all"),row(staged?t("Commit staged","提交暂存"):t("Nothing staged","没有暂存"),"commit"),
+        row(t("Stage all","全部暂存"),"stage-all"),row(t("Unstage all","全部取消暂存"),"unstage-all"),row(t("Discard all","全部放弃"),"discard-all"),row(staged?t("Commit staged","提交暂存"):t("Nothing staged","暂无已暂存更改"),"commit"),
       ]};
     }
   };
@@ -219,23 +242,23 @@ export function explorer(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
   const expanded = new Set<string>();
   let selected = "", clipboard:{path:string;cut:boolean}|undefined;
   return async (ctx:ExtensionCommandContext, action:string, input:string, t:Translator):Promise<Panel> => {
-    if (!config.files || !ctx.isProjectTrusted()) throw new Error(t("Enable files and trust the project","请启用文件并确认项目信任"));
+    if (!config.files || !ctx.isProjectTrusted()) throw new Error(t("Enable files and trust the project","请先启用文件管理并信任此项目"));
     const roots = await workspaceRoots(ctx.cwd);
     if (!selected) selected = roots.keys().next().value!;
     const [area,op="list"] = action.split(":");
-    if (area !== "files") throw new Error("Unknown file action");
-    if (action === "files" && input) throw new Error("Choose a file from the tree");
+    if (area !== "files") throw new Error(t("Unknown file action", "未知的文件操作"));
+    if (action === "files" && input) throw new Error(t("Choose a file from the tree", "请从文件树中选择文件"));
     if (action === "files:select") {
       selected = input;
       const root = roots.has("") ? "" : input.split("/")[0];
       const cwd = roots.get(root);
-      if (!cwd) throw new Error("Unknown workspace folder");
+      if (!cwd) throw new Error(t("Unknown workspace folder", "未知的项目文件夹"));
       await checkedPath(cwd,root ? input.slice(root.length+1) : input);
     }
     if (action === "files:open") {
       const root = roots.has("") ? "" : input.split("/")[0];
       const cwd = roots.get(root);
-      if (!cwd) throw new Error("Unknown workspace folder");
+      if (!cwd) throw new Error(t("Unknown workspace folder", "未知的项目文件夹"));
       const relative = root ? input.slice(root.length+1) : input;
       return {text:await checkedPath(cwd,relative), rows:[], actions:[]};
     }
@@ -244,19 +267,22 @@ export function explorer(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       if (expanded.has(input)) expanded.delete(input); else expanded.add(input);
     }
     if (["new","mkdir","rename","delete","copy","cut","paste"].includes(op)) {
-      const root = input.split("/")[0] && roots.has("") ? "" : input.split("/")[0];
+      const root = roots.has("") ? "" : input.split("/")[0];
       const cwd = roots.get(root);
-      if (!cwd) throw new Error("Unknown workspace folder");
+      if (!cwd) throw new Error(t("Unknown workspace folder", "未知的项目文件夹"));
       const relative = root ? input.slice(root.length+1) : input;
+      if (!relative && ["rename","delete","copy","cut"].includes(op)) {
+        throw new Error(t("Cannot modify a workspace root folder", "无法直接修改项目根目录"));
+      }
       if (op === "paste") {
         if (!clipboard) throw new Error(t("Copy or cut a file first","请先复制或剪切文件"));
-        const sourceRoot = clipboard.path.split("/")[0] && roots.has("") ? "" : clipboard.path.split("/")[0];
+        const sourceRoot = roots.has("") ? "" : clipboard.path.split("/")[0];
         const sourceBase = roots.get(sourceRoot);
-        if (!sourceBase) throw new Error("Clipboard source left the workspace");
+        if (!sourceBase) throw new Error(t("Clipboard source left the workspace", "剪贴板中的源路径已不在当前工作区"));
         const sourceRel = sourceRoot ? clipboard.path.slice(sourceRoot.length+1) : clipboard.path;
         const source = await checkedPath(sourceBase,sourceRel);
         const destination = await checkedPath(cwd,relative);
-        if (!(await lstat(destination)).isDirectory() || source === destination || destination.startsWith(`${source}/`)) throw new Error("Invalid paste destination");
+        if (!(await lstat(destination)).isDirectory() || source === destination || destination.startsWith(`${source}/`)) throw new Error(t("Invalid paste destination", "无效的粘贴目标位置"));
         const target = await checkedPath(cwd,pathOf(relative,basename(source)),true);
         if (clipboard.cut) { await rename(source,target); clipboard = undefined; }
         else await copyTree(source,target);
@@ -264,14 +290,22 @@ export function explorer(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
         await checkedPath(cwd,relative); clipboard = {path:input,cut:op === "cut"};
       } else {
         const file = await checkedPath(cwd,relative,op === "new" || op === "mkdir");
-        if (op === "delete") { await confirm(ctx,t("Delete this item?","删除这个项目？"),relative); await rm(file,{recursive:true}); }
+        if (op === "delete") { await confirm(ctx,t("Delete this item?","确定删除此项？"),relative,t); await rm(file,{recursive:true}); }
         if (op === "rename") {
           const name = ctx.hasUI && await ctx.ui.input(t("New name","新名称"),basename(file));
-          if (name) { if (!allowed(name)) throw new Error("Invalid name"); await rename(file,await checkedPath(cwd,pathOf(dirname(relative) === "." ? "" : dirname(relative),name),true)); }
+          if (name) { if (!allowed(name)) throw new Error(t("Invalid name", "名称无效")); await rename(file,await checkedPath(cwd,pathOf(dirname(relative) === "." ? "" : dirname(relative),name),true)); }
         }
         if (op === "new" || op === "mkdir") {
           const name = ctx.hasUI && await ctx.ui.input(op === "new" ? t("New file name","新文件名") : t("New folder name","新文件夹名"));
-          if (name) { if (!allowed(name)) throw new Error("Invalid name"); if (op === "mkdir") await mkdir(join(file,name)); else await writeFile(join(file,name),"",{flag:"wx"}); }
+          if (name) {
+            if (!allowed(name)) throw new Error(t("Invalid name", "名称无效"));
+            try {
+              if (op === "mkdir") await mkdir(join(file,name)); else await writeFile(join(file,name),"",{flag:"wx"});
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new Error(t("An item with that name already exists", "同名文件或文件夹已存在"));
+              throw err;
+            }
+          }
         }
       }
     }
@@ -319,6 +353,11 @@ export function explorer(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       );
       if (selectedIsDirectory) actions.push({label:t("Paste","粘贴"),action:"files:paste",value:selected});
       actions.push({label:t("Delete","删除"),action:"files:delete",value:selected});
+    } else if (roots.has("")) {
+      actions.push(
+        {label:t("New file","新建文件"),action:"files:new",value:""},
+        {label:t("New folder","新建文件夹"),action:"files:mkdir",value:""},
+      );
     }
     return {text:previewText,rows,actions};
   };

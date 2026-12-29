@@ -333,7 +333,7 @@ fn run(
     drop(pair.master);
     let _ = child.kill();
     let _ = child.wait();
-    parser.process(b"\r\n[Shell exited]\r\n");
+    parser.process(tr("\r\n[Shell exited]\r\n", "\r\n[终端已退出]\r\n").as_bytes());
     post(ui, session, instance, frame(parser.screen()), &cache);
     Ok(())
 }
@@ -352,6 +352,34 @@ pub(super) fn bind(ui: &MainWindow) {
             shells.clear();
             sessions.clear();
             u.set_terminal_runs(ModelRc::default());
+            return;
+        }
+        if op_in == "detach" {
+            u.set_terminal_runs(ModelRc::default());
+            return;
+        }
+        if op_in == "rekey" {
+            if let Some((old_key, new_key)) = text_in.split_once('\0')
+                && !old_key.is_empty()
+                && !new_key.is_empty()
+                && old_key != new_key
+            {
+                let old_prefix = format!("{old_key}\0");
+                let moved: Vec<(String, Shell)> = shells
+                    .extract_if(|key, _| key.starts_with(&old_prefix))
+                    .collect();
+                for (key, shell) in moved {
+                    if let Some(inst) = key.strip_prefix(&old_prefix) {
+                        shells.insert(format!("{new_key}\0{inst}"), shell);
+                    }
+                }
+                if let Some(sess) = sessions.remove(old_key) {
+                    sessions.insert(new_key.to_string(), sess);
+                }
+                if u.get_workbench_session().as_str() == old_key {
+                    u.invoke_rekey_workbench_session(old_key.into(), new_key.into());
+                }
+            }
             return;
         }
         if op_in == "remove" || op_in == "reset" {
@@ -377,11 +405,7 @@ pub(super) fn bind(ui: &MainWindow) {
             if u.get_terminal_active().as_str() != state.active {
                 u.set_terminal_active(state.active.as_str().into());
             }
-            let names: Vec<SharedString> = state
-                .names
-                .iter()
-                .map(|n| format!("Terminal {n}").into())
-                .collect();
+            let names: Vec<SharedString> = state.names.iter().map(|n| n.as_str().into()).collect();
             if let Some(model) = update_vec_model_in_place(&u.get_workbench_terminals(), names) {
                 u.set_workbench_terminals(model);
             }
@@ -487,7 +511,7 @@ pub(super) fn bind(ui: &MainWindow) {
             .is_err()
             {
                 let mut screen = Parser::new(2, 32, 0);
-                screen.process(b"Cannot start shell");
+                screen.process(tr("Cannot start shell", "无法启动终端").as_bytes());
                 post(&weak, &session, &instance, frame(screen.screen()), &cache);
             }
             alive.store(false, Ordering::Release);
