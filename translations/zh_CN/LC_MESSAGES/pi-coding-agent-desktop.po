@@ -1416,3 +1416,222 @@ msgstr "暂无提交"
 
 msgid "No changes"
 msgstr "没有更改"
+
+msgid "Adaptive budget and resource limits"
+msgstr "自适应预算与资源限制"
+
+msgid "Limits apply to the adaptive compute runtime. Set 0 for unbounded tokens, cost, or deadline."
+msgstr "限制应用于自适应算力运行时。Token、费用或截止时间设为 0 表示不限制。"
+
+msgid "Tool exposure"
+msgstr "工具暴露方式"
+
+msgid "Resource descriptions"
+msgstr "资源描述粒度"
+
+msgid "Max concurrency"
+msgstr "最大并发数"
+
+msgid "Max requests"
+msgstr "最大请求数"
+
+msgid "Max spawned agents"
+msgstr "最大子智能体数"
+
+msgid "Default timeout (ms)"
+msgstr "默认超时（毫秒）"
+
+msgid "Max timeout (ms)"
+msgstr "最大超时（毫秒）"
+
+msgid "Max non-cached tokens"
+msgstr "最大非缓存 Token"
+
+msgid "Max cost (USD)"
+msgstr "最大费用（美元）"
+
+msgid "Task deadline (ms)"
+msgstr "任务截止时间（毫秒）"
+
+msgid "Allowed resources (one provider/model per line)"
+msgstr "允许的资源列表（每行一个 provider/model）"
+
+msgid "Subagent and control safety"
+msgstr "子智能体与控制安全"
+
+msgid "Default policies favor read-only delegation, explicit checkpoints, and zero silent repo pollution."
+msgstr "默认策略优先采用只读委托、显式检查点且不静默污染业务仓库。"
+
+msgid "Subagent workspace ceiling"
+msgstr "子智能体工作区权限上限"
+
+msgid "Auto-return recovery limit"
+msgstr "自动回退恢复次数上限"
+
+msgid "Workspace boundary guard"
+msgstr "工作区边界守卫"
+
+msgid "Block tool reads/writes outside cwd and shell snooping"
+msgstr "拦截越界路径读写与环境/数据库窥探命令"
+
+msgid "Seal children on handoff"
+msgstr "移交控制权后封禁子智能体"
+
+msgid "Disallow spawning new subagents after transferring control"
+msgstr "控制权移交后禁止继续派生新子智能体"
+
+msgid "Post-upgrade lock"
+msgstr "升级后策略锁定"
+
+msgid "Enforce handoff policy checks after controller upgrades"
+msgstr "在主控模型升级后强制执行交接策略校验"
+
+msgid "Trace telemetry"
+msgstr "轨迹遥测记录"
+
+msgid "Write JSONL trace logs under ~/.pi/agent/pi-adaptive"
+msgstr "在 ~/.pi/agent/pi-adaptive 下写入 JSONL 轨迹日志"
+
+msgid "Index runtime observations"
+msgstr "索引运行时观测"
+
+msgid "Record execution events and evaluations into SQLite"
+msgstr "将执行事件与评估结果记录到 SQLite"
+
+msgid "Verification evidence injection"
+msgstr "验证证据注入"
+
+msgid "Unified memory and project history"
+msgstr "统一记忆与项目历史"
+
+msgid "Stored externally per project in SQLite FTS5 with CJK bigram search."
+msgstr "按项目外部存储于 SQLite FTS5，支持中文二元词检索。"
+
+msgid "Memory mode"
+msgstr "记忆模式"
+
+msgid "Session journal mode"
+msgstr "会话日志模式"
+
+msgid "Project history index (O+G+J)"
+msgstr "项目历史索引（O+G+J）"
+
+msgid "Opt-in BM25 index over observations, git commits/docs, and sessions"
+msgstr "可选启用观测、Git 提交/文档与会话日志的 BM25 索引"
+
+msgid "Recall delivery"
+msgstr "召回注入位置"
+
+msgid "Memory disclosure"
+msgstr "记忆披露模式"
+
+msgid "In-place supersession rewrite"
+msgstr "就地覆盖改写"
+
+msgid "Experimental mechanisms"
+msgstr "实验性机制"
+
+msgid "Disabled by default based on adaptive-pi empirical ablations."
+msgstr "依据 adaptive-pi 实证消融结果默认关闭。"
+
+msgid "Hide experimental switches"
+msgstr "隐藏实验性开关"
+
+msgid "Show experimental switches"
+msgstr "显示实验性开关"
+
+msgid "Archival hint prompt"
+msgstr "归档提示词"
+
+msgid "Remind the model to persist key decisions via memory_write"
+msgstr "提醒模型通过 memory_write 持久化关键决策"
+
+msgid "Pre-delivery diff review"
+msgstr "交付前 Diff 审查"
+
+msgid "Inference frames"
+msgstr "单次推理帧"
+
+msgid "Expose bounded single-shot run_frame tool"
+msgstr "暴露受限的单次推理 run_frame 工具"
+
+msgid "Peer communication"
+msgstr "对等通信"
+
+msgid "Project adaptive resource override"
+msgstr "项目级自适应资源覆盖"
+
+msgid "Optionally narrow allowed provider/model IDs for this project. Clear to inherit the global allowlist."
+msgstr "可选收窄当前项目允许的 provider/model 列表。留空以继承全局白名单。"
+
+msgid "Read-only"
+msgstr "只读"
+
+msgid "Isolated worktree"
+msgstr "隔离工作树"
+
+msgid "Shared workspace"
+msgstr "共享工作区"
+
+msgid "Summary"
+msgstr "摘要"
+
+msgid "Full"
+msgstr "完整"
+
+msgid "Observations"
+msgstr "仅观测"
+
+msgid "Knowledge"
+msgstr "仅知识"
+
+msgid "Auto recall"
+msgstr "自动召回"
+
+msgid "References"
+msgstr "仅引用"
+
+msgid "Indexed"
+msgstr "已索引"
+
+msgid "Counts"
+msgstr "计数"
+
+msgid "Recall"
+msgstr "召回摘要"
+
+msgid "Entity counts"
+msgstr "实体计数"
+
+msgid "Mark stale"
+msgstr "标记过期"
+
+msgid "Replace value"
+msgstr "替换值"
+
+msgid "Tool only"
+msgstr "仅工具"
+
+msgid "Delivery gate"
+msgstr "交付门禁"
+
+msgid "Terminal only"
+msgstr "仅终端回报"
+
+msgid "Bidirectional"
+msgstr "双向"
+
+msgid "Root star"
+msgstr "主控星型"
+
+msgid "All directed"
+msgstr "全向点对点"
+
+msgid "System prompt"
+msgstr "系统提示词"
+
+msgid "Context message"
+msgstr "上下文消息"
+
+msgid "Adaptive runtime"
+msgstr "自适应运行时"

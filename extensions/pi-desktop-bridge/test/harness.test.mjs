@@ -377,28 +377,32 @@ test("workspace previews, exclusive create and literal Git paths, no automatic e
   await assert.rejects(run("git"),/trust/);
 });
 
-test("adaptive delegation, side context, title and unlimited subagent", async t => {
-  const {ctx, pi, events, append, entries, tools} = harness(t);
-  const models = ["main", "helper"].map(id => ({id, provider:"fixture",api:"openai",contextWindow:8192,cost:{input:1,output:1}}));
+test("adaptive delegation, side context, title and adaptive-pi runtime", async t => {
+  const {ctx, pi, events, append, entries, tools, dir} = harness(t);
+  const models = ["main", "helper"].map(id => ({id, provider:"fixture",api:"openai",contextWindow:8192,maxTokens:4096,cost:{input:1,output:1}}));
   const inputs = [];
   ctx.model = models[0]; ctx.scopedModels = [];
   ctx.modelRegistry = {getAvailable: () => models, complete: async (model, prompt, opts) => {
     inputs.push([model.id, prompt, opts]);
     return { provider:model.provider, model:model.id, usage:{input:1,output:2,totalTokens:3}, content:[{type:"text", text:"Title"}],stopReason:"stop" };
   }};
-  const run = installModels(pi, parseHarness({models:{mode:"adaptive", maxCalls:1, title:true, side:true, roles:{executor:"fixture/helper", review:"fixture/helper", title:"fixture/helper"}}}).models);
-  assert.ok(tools.subagent && tools.harness_consult && tools.harness_resources);
+  const opts = parseHarness({models:{mode:"adaptive", maxCalls:1, title:true, side:true, roles:{executor:"fixture/helper", review:"fixture/helper", title:"fixture/helper"}}}).models;
+  opts.adaptive.maxRequests = 1;
+  const run = installModels(pi, opts, { adaptiveBaseDir: join(dir, "adaptive-data") });
+  assert.ok(tools.get_resources && tools.consult_model && tools.spawn_agent && tools.handoff && tools.memory_search);
+  assert.equal(tools.subagent, undefined);
+  assert.equal(tools.harness_consult, undefined);
   append({type:"message", message:{role:"user",content:"hello"}});
   const longReply = "START-" + "x".repeat(3000) + "-END";
   append({type:"message", message:{role:"assistant",stopReason:"stop",content:[{type:"text",text:longReply},{type:"thinking",thinking:"hidden"}]}});
-  const consult = () => tools.harness_consult.execute("x",{model:"fixture/helper",prompt:"patch"},undefined,undefined,ctx);
-  await consult(); await assert.rejects(consult(),/budget/);
-  const agent = await tools.subagent.execute("s",{action:"consult",role:"review",prompt:"review"},undefined,undefined,ctx);
-  assert.match(agent.content[0].text,/fixture\/helper/);
-  const created = await tools.subagent.execute("s",{action:"create",role:"executor",prompt:"start"},undefined,undefined,ctx);
-  const id = created.details.agent_id;
-  await tools.subagent.execute("s",{action:"send",agent_id:id,prompt:"continue"},undefined,undefined,ctx);
-  assert.match((await tools.subagent.execute("s",{action:"list"},undefined,undefined,ctx)).content[0].text,new RegExp(id));
+  const resources = JSON.parse((await tools.get_resources.execute("r",{},undefined,undefined,ctx)).content[0].text);
+  assert.equal(resources.budget.defaultTimeoutMs, 120000);
+  assert.equal(resources.budget.maxTimeoutMs, 600000);
+  const consult = () => tools.consult_model.execute("x",{resourceId:"fixture/helper",prompt:"patch"},undefined,undefined,ctx);
+  const res = JSON.parse((await consult()).content[0].text);
+  assert.equal(res.resourceId, "fixture/helper");
+  assert.equal(res.usage.rawUsage, undefined);
+  await assert.rejects(consult(), /budget/i);
   await run(ctx,"side","clarify");
   await events.agent_settled({},ctx);
   assert.equal(pi.getSessionName(), "Title");
@@ -408,10 +412,9 @@ test("adaptive delegation, side context, title and unlimited subagent", async t 
   assert.match(JSON.stringify(inputs.at(-1)),/clarify/);
   assert.match(JSON.stringify(inputs.at(-1)),/START-.*-END/);
   assert.equal(JSON.parse(await run(ctx,"transcript","")).length,2);
-  // Subagent and adaptive consult have no default maxTokens or timeout options.
-  assert.ok(inputs.some(([, , opts]) => opts && !("maxTokens" in opts)));
   events.session_tree();
   assert.deepEqual(JSON.parse(await run(ctx,"transcript","")),[]);
+  events.session_shutdown();
 });
 
 test("fixed modes allow silent switches, replanning and iterative review", async t => {
@@ -889,6 +892,11 @@ test("project settings cannot grant capabilities and reset to global model and e
   patchProject(cwd,{models:{roles:{executor:null},efforts:{executor:null}}});
   assert.equal(harnessLayers(cwd).effective.models.efforts.executor,"high");
   assert.equal(harnessLayers(cwd).effective.models.roles.executor,"test/global");
+  patchHarness({models:{adaptive:{allowedResources:["a/1","a/2"],maxConcurrency:4}}});
+  patchProject(cwd,{models:{adaptive:{allowedResources:["a/2","b/1"],maxConcurrency:16}}});
+  const narrowed = harnessLayers(cwd).effective.models.adaptive;
+  assert.deepEqual(narrowed.allowedResources, ["a/2"]);
+  assert.equal(narrowed.maxConcurrency, 4);
 });
 
 test("native quota distinguishes subscription windows from RPM and missing data", () => {

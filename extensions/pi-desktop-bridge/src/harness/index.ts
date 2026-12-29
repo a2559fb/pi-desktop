@@ -52,6 +52,9 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
       await models(ctx, "effort", input);
       return {text: "", rows: []};
     }
+    if (area === "adaptive" && models?.adaptiveWorkbench) {
+      return models.adaptiveWorkbench(ctx, op, input, t);
+    }
     if (area === "side" && models && config.models.side) {
       if (op === "clear") await models(ctx, "clear", "");
       else if (input.trim()) await models(ctx, "side", input);

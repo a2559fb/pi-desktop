@@ -24,6 +24,7 @@ export interface TelemetrySnapshot {
   model?: string;
   thinkingLevel?: string;
   modelsSignature?: string;
+  adaptive?: import("./harness/adaptive/types.ts").AdaptiveTelemetrySnapshot;
 }
 
 function computeModelsSignature(ctx: ExtensionContext): string {
@@ -49,6 +50,7 @@ function computeModelsSignature(ctx: ExtensionContext): string {
 
 export class TelemetryTracker {
   orchestration?: (ctx: ExtensionContext) => TelemetrySnapshot["orchestration"];
+  adaptive?: (ctx: ExtensionContext) => TelemetrySnapshot["adaptive"];
   quotas: TelemetrySnapshot["quotas"] = [];
   private turnStartMs = 0;
   private streamStartMs = 0;
@@ -257,6 +259,7 @@ export class TelemetryTracker {
       model: ctx.model?.id,
       thinkingLevel: ctx.thinkingLevel,
       modelsSignature: computeModelsSignature(ctx),
+      adaptive: this.adaptive?.(ctx),
     };
   }
 

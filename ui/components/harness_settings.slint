@@ -11,6 +11,35 @@ export struct HarnessSettings {
     recall-enabled: bool, history-enabled: bool, ask-enabled: bool, todo-enabled: bool,
     permissions-enabled: bool, customize-enabled: bool, title-enabled: bool,
     quota-providers: [SettingToggleItem], quota-apis: string,
+    adaptive-compute-exposure: string,
+    adaptive-resource-descriptions: string,
+    adaptive-max-concurrency: string,
+    adaptive-max-requests: string,
+    adaptive-max-agents: string,
+    adaptive-default-timeout-ms: string,
+    adaptive-max-timeout-ms: string,
+    adaptive-max-tokens: string,
+    adaptive-max-cost-usd: string,
+    adaptive-deadline-ms: string,
+    adaptive-allowed-resources: string,
+    adaptive-subagent-workspace: string,
+    adaptive-recovery-limit: string,
+    adaptive-workspace-guard: bool,
+    adaptive-handoff-seal-children: bool,
+    adaptive-post-upgrade-lock: bool,
+    adaptive-telemetry-enabled: bool,
+    adaptive-index-observations: bool,
+    adaptive-verification-evidence: string,
+    adaptive-memory-mode: string,
+    adaptive-journal-mode: string,
+    adaptive-project-history-index: bool,
+    adaptive-memory-disclosure: string,
+    adaptive-memory-inplace-supersession: string,
+    adaptive-recall-delivery: string,
+    adaptive-archival-hint: bool,
+    adaptive-pre-delivery-review: string,
+    adaptive-inference-frames: bool,
+    adaptive-peer-communication: string,
 }
 
 export component RoleModelButton inherits Rectangle {
@@ -97,6 +126,7 @@ export component HarnessConversationCards inherits VerticalLayout {
     in property <HarnessSettings> data;
     callback save(string, string);
     callback pick(string, length, length, length);
+    private property <bool> show-experimental: false;
     spacing: 16px;
     SectionCard {
         title: @tr("Conversation assistance"); subtitle: @tr("No additional model calls unless the relevant option is enabled.");
@@ -116,6 +146,129 @@ export component HarnessConversationCards inherits VerticalLayout {
             height: 38px; spacing: 10px;
             Text { text: role.label; color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
             RoleModelButton { role: role; parent-width: root.width; pick(a,x,y,z) => { root.pick(a,x,y,z); } }
+        }
+    }
+    if root.data.mode == "adaptive" : SectionCard {
+        title: @tr("Adaptive budget and resource limits");
+        subtitle: @tr("Limits apply to the adaptive compute runtime. Set 0 for unbounded tokens, cost, or deadline.");
+        HorizontalLayout {
+            Text { text: @tr("Tool exposure"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["full", "compact"]; current-value: root.data.adaptive-compute-exposure; selected(v) => { root.save("models.adaptive.computeExposure", v); } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Resource descriptions"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["full", "minimal"]; current-value: root.data.adaptive-resource-descriptions; selected(v) => { root.save("models.adaptive.resourceDescriptions", v); } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Max concurrency"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-max-concurrency; committed(v) => { if v != root.data.adaptive-max-concurrency { root.save("models.adaptive.maxConcurrency", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Max requests"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-max-requests; committed(v) => { if v != root.data.adaptive-max-requests { root.save("models.adaptive.maxRequests", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Max spawned agents"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-max-agents; committed(v) => { if v != root.data.adaptive-max-agents { root.save("models.adaptive.maxAgents", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Default timeout (ms)"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-default-timeout-ms; committed(v) => { if v != root.data.adaptive-default-timeout-ms { root.save("models.adaptive.defaultTimeoutMs", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Max timeout (ms)"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-max-timeout-ms; committed(v) => { if v != root.data.adaptive-max-timeout-ms { root.save("models.adaptive.maxTimeoutMs", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Max non-cached tokens"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-max-tokens; committed(v) => { if v != root.data.adaptive-max-tokens { root.save("models.adaptive.maxTokens", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Max cost (USD)"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-max-cost-usd; committed(v) => { if v != root.data.adaptive-max-cost-usd { root.save("models.adaptive.maxCostUsd", v); } } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Task deadline (ms)"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-deadline-ms; committed(v) => { if v != root.data.adaptive-deadline-ms { root.save("models.adaptive.deadlineMs", v); } } }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: @tr("Allowed resources (one provider/model per line)"); color: Theme.text-secondary; font-size: Theme.text-sm; }
+            FlatTextArea {
+                height: 84px;
+                text: root.data.adaptive-allowed-resources;
+                monospace: true;
+                committed(v) => { if v != root.data.adaptive-allowed-resources { root.save("models.adaptive.allowedResources", v); } }
+            }
+        }
+    }
+    if root.data.mode == "adaptive" : SectionCard {
+        title: @tr("Subagent and control safety");
+        subtitle: @tr("Default policies favor read-only delegation, explicit checkpoints, and zero silent repo pollution.");
+        HorizontalLayout {
+            Text { text: @tr("Subagent workspace ceiling"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["readonly", "isolated", "shared"]; current-value: root.data.adaptive-subagent-workspace; selected(v) => { root.save("models.adaptive.subagentWorkspace", v); } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Auto-return recovery limit"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatInput { width: 110px; text: root.data.adaptive-recovery-limit; committed(v) => { if v != root.data.adaptive-recovery-limit { root.save("models.adaptive.recoveryLimit", v); } } }
+        }
+        CapabilityToggle { label: @tr("Workspace boundary guard"); description: @tr("Block tool reads/writes outside cwd and shell snooping"); enabled: root.data.adaptive-workspace-guard; toggled(v) => { root.save("models.adaptive.workspaceGuard", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Seal children on handoff"); description: @tr("Disallow spawning new subagents after transferring control"); enabled: root.data.adaptive-handoff-seal-children; toggled(v) => { root.save("models.adaptive.handoffSealChildren", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Post-upgrade lock"); description: @tr("Enforce handoff policy checks after controller upgrades"); enabled: root.data.adaptive-post-upgrade-lock; toggled(v) => { root.save("models.adaptive.postUpgradeLock", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Trace telemetry"); description: @tr("Write JSONL trace logs under ~/.pi/agent/pi-adaptive"); enabled: root.data.adaptive-telemetry-enabled; toggled(v) => { root.save("models.adaptive.telemetryEnabled", v ? "true" : "false"); } }
+        CapabilityToggle { label: @tr("Index runtime observations"); description: @tr("Record execution events and evaluations into SQLite"); enabled: root.data.adaptive-index-observations; toggled(v) => { root.save("models.adaptive.indexObservations", v ? "true" : "false"); } }
+        HorizontalLayout {
+            Text { text: @tr("Verification evidence injection"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "summary"]; current-value: root.data.adaptive-verification-evidence; selected(v) => { root.save("models.adaptive.verificationEvidence", v); } }
+        }
+    }
+    if root.data.mode == "adaptive" : SectionCard {
+        title: @tr("Unified memory and project history");
+        subtitle: @tr("Stored externally per project in SQLite FTS5 with CJK bigram search.");
+        HorizontalLayout {
+            Text { text: @tr("Memory mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "knowledge", "observations", "full", "auto_recall"]; current-value: root.data.adaptive-memory-mode; selected(v) => { root.save("models.adaptive.memoryMode", v); } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Session journal mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "refs", "indexed"]; current-value: root.data.adaptive-journal-mode; selected(v) => { root.save("models.adaptive.journalMode", v); } }
+        }
+        CapabilityToggle { label: @tr("Project history index (O+G+J)"); description: @tr("Opt-in BM25 index over observations, git commits/docs, and sessions"); enabled: root.data.adaptive-project-history-index; toggled(v) => { root.save("models.adaptive.projectHistoryIndex", v ? "true" : "false"); } }
+        HorizontalLayout {
+            Text { text: @tr("Recall delivery"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["message", "system"]; current-value: root.data.adaptive-recall-delivery; selected(v) => { root.save("models.adaptive.recallDelivery", v); } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("Memory disclosure"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "counts", "recall", "entity_counts"]; current-value: root.data.adaptive-memory-disclosure; selected(v) => { root.save("models.adaptive.memoryDisclosure", v); } }
+        }
+        HorizontalLayout {
+            Text { text: @tr("In-place supersession rewrite"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+            FlatSelect { width: 180px; options: ["off", "mark_only", "replace_value"]; current-value: root.data.adaptive-memory-inplace-supersession; selected(v) => { root.save("models.adaptive.memoryInplaceSupersession", v); } }
+        }
+    }
+    if root.data.mode == "adaptive" : SectionCard {
+        title: @tr("Experimental mechanisms");
+        subtitle: @tr("Disabled by default based on adaptive-pi empirical ablations.");
+        ActionButton {
+            label: root.show-experimental ? @tr("Hide experimental switches") : @tr("Show experimental switches");
+            btn-height: 28px;
+            font-size: 12px;
+            clicked => { root.show-experimental = !root.show-experimental; }
+        }
+        if root.show-experimental : VerticalLayout {
+            spacing: 10px;
+            CapabilityToggle { label: @tr("Archival hint prompt"); description: @tr("Remind the model to persist key decisions via memory_write"); enabled: root.data.adaptive-archival-hint; toggled(v) => { root.save("models.adaptive.archivalHint", v ? "true" : "false"); } }
+            HorizontalLayout {
+                Text { text: @tr("Pre-delivery diff review"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                FlatSelect { width: 180px; options: ["off", "tool_only", "gate"]; current-value: root.data.adaptive-pre-delivery-review; selected(v) => { root.save("models.adaptive.preDeliveryReview", v); } }
+            }
+            CapabilityToggle { label: @tr("Inference frames"); description: @tr("Expose bounded single-shot run_frame tool"); enabled: root.data.adaptive-inference-frames; toggled(v) => { root.save("models.adaptive.inferenceFrames", v ? "true" : "false"); } }
+            HorizontalLayout {
+                Text { text: @tr("Peer communication"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                FlatSelect { width: 180px; options: ["off", "terminal_only", "bidirectional", "root_star", "all_directed"]; current-value: root.data.adaptive-peer-communication; selected(v) => { root.save("models.adaptive.peerCommunication", v); } }
+            }
         }
     }
 
@@ -215,6 +368,16 @@ export component HarnessCards inherits VerticalLayout {
             spacing: 6px;
             Text { text: field.label; color: Theme.text-secondary; font-size: Theme.text-sm; }
             FlatTextArea { height: field.id == "customize.prompt" ? 112px : 72px; text: field.value; monospace: field.id != "customize.prompt"; committed(v) => { if v != field.value { root.save(field.id, v); } } }
+        }
+    }
+    if root.project && root.data.mode == "adaptive" : SectionCard {
+        title: @tr("Project adaptive resource override");
+        subtitle: @tr("Optionally narrow allowed provider/model IDs for this project. Clear to inherit the global allowlist.");
+        FlatTextArea {
+            height: 84px;
+            text: root.data.adaptive-allowed-resources;
+            monospace: true;
+            committed(v) => { if v != root.data.adaptive-allowed-resources { root.save("models.adaptive.allowedResources", v); } }
         }
     }
 }

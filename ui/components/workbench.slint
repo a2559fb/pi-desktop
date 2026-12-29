@@ -101,7 +101,7 @@ export component Workbench inherits Rectangle {
                 for item in root.tabs : VerticalLayout {
                     alignment: center;
                     IconButton {
-                        icon: item.action == "files" ? @image-url("../../assets/icons/folder.svg") : item.action == "git" ? @image-url("../../assets/icons/git-branch.svg") : item.action == "terminal" ? @image-url("../../assets/icons/terminal.svg") : item.action == "side" ? @image-url("../../assets/icons/message-square.svg") : @image-url("../../assets/icons/sparkles.svg");
+                        icon: item.action == "files" ? @image-url("../../assets/icons/folder.svg") : item.action == "git" ? @image-url("../../assets/icons/git-branch.svg") : item.action == "terminal" ? @image-url("../../assets/icons/terminal.svg") : item.action == "side" ? @image-url("../../assets/icons/message-square.svg") : item.action == "adaptive" ? @image-url("../../assets/icons/sliders.svg") : @image-url("../../assets/icons/sparkles.svg");
                         tooltip: item.label; active: item.action == root.tab;
                         clicked => { if item.action != root.tab { root.request(item.action, ""); } }
                     }
@@ -143,13 +143,13 @@ export component Workbench inherits Rectangle {
                         tooltip: root.git-back == "git:back-diff" ? @tr("Back to changes") : @tr("Back to repositories");
                         clicked => { root.open(root.git-back, ""); }
                     }
-                    Text { text: root.tab == "files" ? @tr("Files") : root.tab == "git" ? @tr("Source Control") : root.tab == "side" ? @tr("Side question") : @tr("Branch memory"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                    Text { text: root.tab == "files" ? @tr("Files") : root.tab == "git" ? @tr("Source Control") : root.tab == "side" ? @tr("Side question") : root.tab == "adaptive" ? @tr("Adaptive runtime") : @tr("Branch memory"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                     if root.tab == "memory" : IconButton { icon: @image-url("../../assets/icons/plus.svg"); tooltip: @tr("Save note"); clicked => { root.capture = false; root.note-id = ""; root.note = ""; root.editing = true; } }
                     if root.tab == "memory" : IconButton { icon: @image-url("../../assets/icons/git-fork.svg"); tooltip: @tr("Session Tree & Fork"); clicked => { root.tree(); } }
                     if root.tab == "files" && root.selected != "" : IconButton { icon: @image-url("../../assets/icons/external-link.svg"); tooltip: @tr("Open with system default"); clicked => { root.request("files:open", root.selected); } }
                     if root.tab == "files" && root.can-create : IconButton { icon: @image-url("../../assets/icons/file-plus.svg"); tooltip: @tr("New file"); clicked => { root.request("files:new", root.selected); } }
                     if root.tab == "files" && root.can-create : IconButton { icon: @image-url("../../assets/icons/folder-plus.svg"); tooltip: @tr("New folder"); clicked => { root.request("files:mkdir", root.selected); } }
-                    if root.tab == "files" || root.tab == "git" || root.tab == "memory" : VerticalLayout {
+                    if root.tab == "files" || root.tab == "git" || root.tab == "memory" || root.tab == "adaptive" : VerticalLayout {
                         alignment: center;
                         IconButton { icon: @image-url("../../assets/icons/refresh.svg"); tooltip: @tr("Refresh"); clicked => { root.request(root.tab, ""); } }
                     }
@@ -185,6 +185,16 @@ export component Workbench inherits Rectangle {
                 FlatTextArea { height: 150px; text <=> root.note; monospace: false; }
                 HorizontalLayout { spacing: 6px; alignment: end; ActionButton { label: @tr("Cancel"); clicked => { root.editing = false; } } ActionButton { label: @tr("Save note"); primary: true; disabled: root.busy || root.note == ""; clicked => { root.saving = true; root.open(root.note-id == "" ? "memory:save" : root.capture ? "memory:capture" : "memory:revise", root.note-id == "" ? root.note : root.note-id + " " + root.note); } } }
             }
+            if root.tab == "adaptive" && root.actions.length > 0 : HorizontalLayout {
+                height: 30px; spacing: 6px; alignment: start;
+                for act in root.actions : ActionButton {
+                    label: act.label;
+                    btn-height: 28px;
+                    font-size: 12px;
+                    disabled: root.busy;
+                    clicked => { root.open(act.action, act.value); }
+                }
+            }
             if root.tab == "terminal" && !root.failed && !root.busy : Terminal { runs: root.runs; vertical-stretch: 1; min-width: 0px; send(op, data, a, b) => { root.terminal-event(op, data, a, b); } }
             if (root.tab != "terminal" && root.tab != "side") || (root.tab == "terminal" && (root.failed || root.busy)) : scroll := ScrollView {
                 min-width: 0px; vertical-stretch: 1; content-width: self.visible-width; content-height: body.preferred-height;
@@ -197,7 +207,7 @@ export component Workbench inherits Rectangle {
                         height: 30px; spacing: 4px;
                         for action in root.actions : ActionButton { label: action.label; btn-height: 28px; font-size: 12px; danger: action.action == "git:discard"; clicked => { root.open(action.action, action.value); } }
                     }
-                    if ((root.tab == "files" && root.selected != "") || (root.tab == "memory" && root.output != "") || (root.tab == "git" && (root.git-diff || root.failed))) && root.output != "" : Rectangle {
+                    if ((root.tab == "files" && root.selected != "") || (root.tab == "memory" && root.output != "") || (root.tab == "adaptive" && root.output != "") || (root.tab == "git" && (root.git-diff || root.failed))) && root.output != "" : Rectangle {
                         border-radius: Theme.radius-sm; background: root.failed ? Theme.error-soft : Theme.bg-surface; border-width: 1px; border-color: root.failed ? Theme.error : Theme.border-subtle;
                         HorizontalLayout { padding: 9px; Text { min-width: 0px; wrap: word-wrap; color: root.failed ? Theme.error : Theme.text-secondary; font-family: root.tab == "files" || root.tab == "git" ? Theme.font-mono : ""; font-size: 12px; text: root.output; horizontal-stretch: 1; } }
                         ContextMenuArea { Menu { MenuItem { title: @tr("Copy"); activated => { root.copy(root.output); } } } }
@@ -211,6 +221,30 @@ export component Workbench inherits Rectangle {
                                 horizontal-stretch: 1; min-width: 0px; wrap: word-wrap;
                                 font-family: Theme.font-mono; font-size: 12px;
                                 color: item.label.starts-with("+") ? Theme.success : item.label.starts-with("-") ? Theme.error : Theme.text-secondary;
+                            }
+                        }
+                    }
+                    for item in (root.tab == "adaptive" ? root.rows : []) : Rectangle {
+                        min-width: 0px; clip: true;
+                        height: item.action == "section" ? 26px : adaptive-card.preferred-height;
+                        border-radius: Theme.radius-sm;
+                        background: item.action == "section" ? transparent : Theme.bg-surface;
+                        border-width: item.action == "section" ? 0px : 1px;
+                        border-color: Theme.border-subtle;
+                        if item.action == "section" : HorizontalLayout {
+                            padding-left: 2px; padding-top: 6px;
+                            Text { text: item.label; color: Theme.text-secondary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        }
+                        if item.action != "section" : adaptive-card := HorizontalLayout {
+                            padding: 8px; spacing: 8px; alignment: start;
+                            VerticalLayout {
+                                spacing: 2px; horizontal-stretch: 1; alignment: center; min-width: 0px;
+                                Text { text: item.label; min-width: 0px; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.text-sm; }
+                                if item.detail != "" : Text { text: item.detail; min-width: 0px; wrap: word-wrap; color: Theme.text-muted; font-size: 11px; font-family: Theme.font-mono; }
+                            }
+                            if item.action == "adaptive:cancel" : VerticalLayout {
+                                alignment: center;
+                                ActionButton { label: @tr("Cancel"); btn-height: 24px; font-size: 11px; danger: true; disabled: root.busy; clicked => { root.open("adaptive:cancel", item.value); } }
                             }
                         }
                     }

@@ -153,7 +153,7 @@ export component MainWindow inherits Window {
         root.workbench-git-pending = false;
     }
     function run-workbench(action: string, input: string) {
-        let is-tab = action == "files" || action == "git" || action == "side" || action == "terminal" || action == "memory";
+        let is-tab = action == "files" || action == "git" || action == "side" || action == "terminal" || action == "memory" || action == "adaptive";
         let switched = is-tab && action != root.workbench-tab;
         if is-tab { root.workbench-tab = action; }
         if switched {

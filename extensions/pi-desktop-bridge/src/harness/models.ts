@@ -2,6 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { TSchema } from "typebox";
 import { readHarness } from "./config.ts";
 import { available, installOrchestrator, key, physical, type RoutingRuntime } from "./model-routing.ts";
+import { installAdaptive, type AdaptiveHandle } from "./adaptive/index.ts";
+import { adaptiveDefaults, type AdaptiveOptions, type ComputeExecutor } from "./adaptive/types.ts";
 export { available } from "./model-routing.ts";
 
 export interface ModelOptions {
@@ -11,6 +13,12 @@ export interface ModelOptions {
   side: boolean;
   title: boolean;
   maxCalls: number;
+  adaptive?: AdaptiveOptions;
+}
+
+export interface ModelsRuntime extends RoutingRuntime {
+  adaptiveExecutor?: ComputeExecutor;
+  adaptiveBaseDir?: string;
 }
 const instructions: Record<string, string> = {
   plan: "Work as a planning and architecture specialist. Clarify constraints, identify dependencies and risks, and produce a practical implementation plan. You cannot use tools or inspect a workspace.",
@@ -49,8 +57,13 @@ function fullConversation(ctx: ExtensionContext) {
   return lines;
 }
 
-export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?: RoutingRuntime) {
+export type ModelRunner = ((ctx: ExtensionContext, action: string, input: string) => Promise<string>) & {
+  adaptiveWorkbench?: AdaptiveHandle["workbench"];
+};
+
+export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?: ModelsRuntime): ModelRunner {
   let setPlanEffort: ((ctx: ExtensionContext, input: string) => string) | undefined;
+  let adaptiveHandle: AdaptiveHandle | undefined;
   let used = 0;
   let running = 0;
   let lifetime = new AbortController();
@@ -59,8 +72,14 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
   let agentSeq = 0;
   const metrics = new Map<string, { ms: number; failures: number; tokens: number }>();
   const reset = () => { lifetime.abort(); lifetime = new AbortController(); metrics.clear(); sideTurns = []; agents = new Map(); agentSeq = 0; used = 0; };
-  pi.on("session_shutdown", () => lifetime.abort());
-  pi.on("session_tree", reset);
+  pi.on("session_shutdown", () => {
+    lifetime.abort();
+    adaptiveHandle?.onSessionShutdown();
+  });
+  pi.on("session_tree", (event, ctx) => {
+    reset();
+    adaptiveHandle?.onSessionTree(event, ctx);
+  });
   pi.on("agent_start", () => { used = 0; });
 
   const list = (ctx: ExtensionContext) => available(ctx).map(m => {
@@ -154,83 +173,72 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
     return all[0];
   }
 
-  // Every configuration exposes the independent subagent tool. Fixed role
-  // configuration only changes role candidates/defaults, not tool availability.
-  const roleList = ["plan", "executor", "review", "explorer"].filter(role => options.roles[role]);
-  pi.registerTool({
-    name: "subagent", label: "Subagent", exposure: "model-only",
-    description: `Create or consult isolated helper agents without workspace tools. This never transfers control of the main conversation. Use action=consult for a one-shot answer, or create/send/list/close for an agent that keeps its own conversation. Choose role when a configured role fits${roleList.length ? ` (prioritized roles: ${roleList.join(", ")})` : ""}, or specify model explicitly only when you intentionally need that provider/model. No token or time limits are imposed; the caller's cancellation stops the request.`,
-    parameters: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["consult", "create", "send", "list", "close"] },
-        role: { type: "string", enum: ["plan", "executor", "review", "explorer", "consult"] },
-        model: { type: "string", description: "Optional explicit provider/model id; roles are preferred when configured." },
-        agent_id: { type: "string" },
-        prompt: { type: "string" },
+  // Keep the independent helper tool for off and roles modes; adaptive mode
+  // installs the full adaptive-pi compute, control, verification, and memory runtime.
+  if (options.mode !== "adaptive") {
+    const roleList = ["plan", "executor", "review", "explorer"].filter(role => options.roles[role]);
+    pi.registerTool({
+      name: "subagent", label: "Subagent", exposure: "model-only",
+      description: `Create or consult isolated helper agents without workspace tools. This never transfers control of the main conversation. Use action=consult for a one-shot answer, or create/send/list/close for an agent that keeps its own conversation. Choose role when a configured role fits${roleList.length ? ` (prioritized roles: ${roleList.join(", ")})` : ""}, or specify model explicitly only when you intentionally need that provider/model. No token or time limits are imposed; the caller's cancellation stops the request.`,
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["consult", "create", "send", "list", "close"] },
+          role: { type: "string", enum: ["plan", "executor", "review", "explorer", "consult"] },
+          model: { type: "string", description: "Optional explicit provider/model id; roles are preferred when configured." },
+          agent_id: { type: "string" },
+          prompt: { type: "string" },
+        },
+        required: ["action"], additionalProperties: false,
+      } as unknown as TSchema,
+      async execute(_id, params, signal, _update, ctx) {
+        const p = params as {action: string; role?: string; model?: string; agent_id?: string; prompt?: string};
+        if (p.action === "list") {
+          return {content: [{type: "text", text: agents.size ? [...agents.values()].map(a => `${a.id} · ${a.role} · ${a.model} · ${a.messages.length / 2} turns`).join("\n") : "No agent conversations"}], details: {}};
+        }
+        if (p.action === "close") {
+          if (!p.agent_id || !agents.delete(p.agent_id)) throw new Error("Agent not found");
+          return {content: [{type: "text", text: `Closed ${p.agent_id}`}], details: {}};
+        }
+        const prompt = p.prompt?.trim();
+        if (!prompt) throw new Error("Prompt required");
+        if (p.action === "consult") {
+          const role = p.role || "consult";
+          const model = resolveRoleModel(ctx, role, p.model);
+          const answer = await callAgent(ctx, instructions[role] || instructions.consult, prompt, key(model), signal, [], `subagent:${role}`);
+          return {content: [{type: "text", text: `${answer.model}\n${answer.text}`}], details: {model: answer.model}};
+        }
+        let agent = p.agent_id ? agents.get(p.agent_id) : undefined;
+        if (p.action === "create") {
+          if (!p.agent_id && p.role && !(p.role in instructions)) throw new Error("Unknown role");
+          const role = p.role || "consult";
+          const model = resolveRoleModel(ctx, role, p.model);
+          const id = p.agent_id || `agent-${++agentSeq}`;
+          if (agents.has(id)) throw new Error("Agent id already exists");
+          agent = { id, role, model: key(model), messages: [] };
+          agents.set(id, agent);
+        } else if (!agent) throw new Error("Agent not found");
+        const answer = await callAgent(ctx, instructions[agent.role] || instructions.subagent, prompt, agent.model, signal, agent.messages, `subagent:${agent.id}`);
+        agent.messages.push({role: "user", content: prompt, timestamp: Date.now()}, {role: "assistant", content: answer.text, timestamp: Date.now()});
+        return {content: [{type: "text", text: `${agent.id} · ${answer.model}\n${answer.text}`}], details: {agent_id: agent.id, model: answer.model}};
       },
-      required: ["action"], additionalProperties: false,
-    } as unknown as TSchema,
-    async execute(_id, params, signal, _update, ctx) {
-      const p = params as {action: string; role?: string; model?: string; agent_id?: string; prompt?: string};
-      if (p.action === "list") {
-        return {content: [{type: "text", text: agents.size ? [...agents.values()].map(a => `${a.id} · ${a.role} · ${a.model} · ${a.messages.length / 2} turns`).join("\n") : "No agent conversations"}], details: {}};
-      }
-      if (p.action === "close") {
-        if (!p.agent_id || !agents.delete(p.agent_id)) throw new Error("Agent not found");
-        return {content: [{type: "text", text: `Closed ${p.agent_id}`}], details: {}};
-      }
-      const prompt = p.prompt?.trim();
-      if (!prompt) throw new Error("Prompt required");
-      if (p.action === "consult") {
-        const role = p.role || "consult";
-        const model = resolveRoleModel(ctx, role, p.model);
-        const answer = await callAgent(ctx, instructions[role] || instructions.consult, prompt, key(model), signal, [], `subagent:${role}`);
-        return {content: [{type: "text", text: `${answer.model}\n${answer.text}`}], details: {model: answer.model}};
-      }
-      let agent = p.agent_id ? agents.get(p.agent_id) : undefined;
-      if (p.action === "create") {
-        if (!p.agent_id && p.role && !(p.role in instructions)) throw new Error("Unknown role");
-        const role = p.role || "consult";
-        const model = resolveRoleModel(ctx, role, p.model);
-        const id = p.agent_id || `agent-${++agentSeq}`;
-        if (agents.has(id)) throw new Error("Agent id already exists");
-        agent = { id, role, model: key(model), messages: [] };
-        agents.set(id, agent);
-      } else if (!agent) throw new Error("Agent not found");
-      const answer = await callAgent(ctx, instructions[agent.role] || instructions.subagent, prompt, agent.model, signal, agent.messages, `subagent:${agent.id}`);
-      agent.messages.push({role: "user", content: prompt, timestamp: Date.now()}, {role: "assistant", content: answer.text, timestamp: Date.now()});
-      return {content: [{type: "text", text: `${agent.id} · ${answer.model}\n${answer.text}`}], details: {agent_id: agent.id, model: answer.model}};
-    },
-  });
+    });
+  }
 
   if (options.mode === "roles" && typeof pi.registerVirtualModel === "function") {
     setPlanEffort = installOrchestrator(pi, options, runtime);
   }
 
   if (options.mode === "adaptive") {
-    pi.registerTool({
-      name: "harness_resources", label: "Available models", description: "List authorized model IDs, context, configured per-million rates and observed latency, failures and tokens. At most 16000 characters.",
-      parameters: { type: "object", properties: {} } as unknown as TSchema,
-      async execute(_, _params, _signal, _update, ctx) {
-        return { content: [{ type: "text", text: `Remaining consultations: ${Math.max(0, options.maxCalls - used)}\n${list(ctx)}` }], details: {} };
-      },
+    adaptiveHandle = installAdaptive(pi, options.adaptive ?? structuredClone(adaptiveDefaults), {
+      ...(runtime?.adaptiveBaseDir ? { baseDir: runtime.adaptiveBaseDir } : {}),
+      ...(runtime?.adaptiveExecutor ? { executor: runtime.adaptiveExecutor } : {}),
+      ...(runtime?.clampThinkingLevel ? { clampThinkingLevel: runtime.clampThinkingLevel } : {}),
+      getLiveQuotas: () => runtime?.tracker?.quotas ?? [],
     });
-    pi.registerTool({
-      name: "harness_consult", label: "Consult", exposure: "model-only",
-      description: "Choose a model yourself using harness_resources, cost, latency and failures. Isolated, no tools. Only send necessary non-sensitive context.",
-      parameters: { type: "object", properties: {
-        model: { type: "string", minLength: 1 },
-        prompt: { type: "string", minLength: 1, maxLength: 16000 },
-      }, required: ["model", "prompt"], additionalProperties: false } as unknown as TSchema,
-      async execute(_, params, signal, _update, ctx) {
-        if (used >= options.maxCalls) throw new Error("Consultation budget exhausted");
-        const p = params as {model: string; prompt: string};
-        used++;
-        const answer = await callAgent(ctx, instructions.consult, p.prompt, p.model, signal, [], "consult");
-        return { content: [{ type: "text", text: `${answer.model}\n${answer.text}` }], details: { model: answer.model, remaining: options.maxCalls - used } };
-      },
-    });
+    if (runtime?.tracker) {
+      runtime.tracker.adaptive = (ctx) => adaptiveHandle?.telemetrySnapshot(ctx);
+    }
   }
   const run = async (ctx: ExtensionContext, action: string, input: string) => {
     if (action === "list") return list(ctx);
@@ -256,10 +264,11 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
   };
   if (options.side) pi.registerCommand("side", { description: "Ask without adding to chat context", handler: async (args, ctx) => ctx.ui.notify(await run(ctx, "side", args)) });
   if (options.mode !== "off") pi.registerCommand("team", { description: "Show available team models", handler: async (_, ctx) => ctx.ui.notify(list(ctx)) });
-  if (options.title) {
+  if (options.title || adaptiveHandle) {
     let attempted = false;
     pi.on("agent_settled", async (event, ctx) => {
-      if (event.aborted || attempted || pi.getSessionName()) return;
+      if (adaptiveHandle) await adaptiveHandle.onAgentSettled(event, ctx);
+      if (!options.title || event.aborted || attempted || pi.getSessionName()) return;
       const branch = ctx.sessionManager.getBranch();
       if (branch.some(e => e.type === "compaction") || branch.filter(e => e.type === "message" && e.message.role === "user").length !== 1) return;
       const messages = dialogue(ctx, 3);
@@ -274,6 +283,8 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
       } catch { if (!scope.aborted) ctx.ui.notify("Automatic title unavailable", "warning"); }
     });
   }
-  return run;
+  const runner: ModelRunner = run;
+  if (adaptiveHandle) runner.adaptiveWorkbench = adaptiveHandle.workbench;
+  return runner;
 }
 export default function models(pi: ExtensionAPI) { installModels(pi, readHarness().models); }
