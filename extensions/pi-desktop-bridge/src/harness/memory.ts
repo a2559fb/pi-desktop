@@ -1,6 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { envTranslator } from "./config.ts";
+import type { SharedProjectMemory } from "./shared-memory.ts";
+import type { SpillStore } from "./spill.ts";
+
+export interface MemorySharedDeps {
+  projectMemory?: SharedProjectMemory;
+  spillStore?: SpillStore;
+}
 
 export const MEMORY = "harness.memory";
 type RecordItem = { id: string; source: string; text: string; kind: string };
@@ -171,7 +178,7 @@ function readRecord(ctx: ExtensionContext, id: string, offset = 0, limit = DEFAU
   };
 }
 
-export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
+export function installMemory(pi: ExtensionAPI, autoRecall: boolean, shared?: MemorySharedDeps) {
   const run = async (ctx: ExtensionContext, action: string, input: string) => {
     const value = input.trim();
     if (action === "search" || action === "list") {
@@ -193,6 +200,15 @@ export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
       if (sensitive.test(text)) throw new Error(t("Note contains sensitive content and cannot be saved", "记忆内容疑似包含敏感信息，无法保存"));
     }
     pi.appendEntry(MEMORY, { text, replaces, source });
+    if (text && shared?.projectMemory) {
+      const leafId = ctx.sessionManager.getLeafId();
+      shared.projectMemory.mirrorBranchNote({
+        entryId: leafId ?? `note-${Date.now()}`,
+        text,
+        ...(source ? { source } : {}),
+        ...(ctx.sessionManager.getSessionFile?.() ? { sessionId: ctx.sessionManager.getSessionFile() } : {}),
+      });
+    }
     return action === "forget" ? `− ${replaces}` : `+ ${ctx.sessionManager.getLeafId()}`;
   };
   pi.registerCommand("branch-memory", {
@@ -203,20 +219,34 @@ export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
     },
   });
   pi.registerTool({
-    name: "branch_search", label: "Branch search", description: "Search the complete current branch history, including messages before compaction, tool calls/results, summaries and saved notes. Returns ranked excerpts with Pi entry IDs; use branch_read for full text.",
+    name: "branch_search", label: "Branch search",
+    description: "Search the complete current branch history (messages before compaction, tool calls/results, summaries and saved notes), and optionally the shared project FTS5 index (scope='project' or 'all'). Returns ranked excerpts with IDs; use branch_read for full text.",
     parameters: { type: "object", properties: {
       query: { type: "string", minLength: 1, maxLength: 512 },
       limit: { type: "integer", minimum: 1, maximum: 50 },
+      scope: { type: "string", enum: ["branch", "project", "all"] },
     }, required: ["query"], additionalProperties: false } as unknown as TSchema,
     async execute(_, params, _signal, _update, ctx) {
-      const { query, limit } = params as {query: string; limit?: number};
+      const { query, limit, scope = "branch" } = params as {query: string; limit?: number; scope?: "branch" | "project" | "all"};
       const size = limit === undefined ? 12 : Math.min(50, Math.max(1, Math.floor(limit)));
-      const text = formatHits(findRecords(branchRecords(ctx, true), query, size)).slice(0, 20000) || "—";
+      const parts: string[] = [];
+      if (scope === "branch" || scope === "all") {
+        const branchText = formatHits(findRecords(branchRecords(ctx, true), query, size));
+        if (branchText) parts.push(branchText);
+      }
+      if ((scope === "project" || scope === "all") && shared?.projectMemory) {
+        const proj = shared.projectMemory.searchProject(query, size);
+        if (proj.status === "ok" && proj.hits.length > 0) {
+          parts.push(proj.hits.map(h => `[project:${h.source} project:${h.segmentId}] ${h.title}\n${h.snippet}`).join("\n\n"));
+        }
+      }
+      const text = parts.join("\n\n").slice(0, 20000) || "—";
       return { content: [{ type: "text", text }], details: {} };
     },
   });
   pi.registerTool({
-    name: "branch_read", label: "Branch read", description: `Read one complete record from the current branch by Pi entry ID, including history summarized by compaction. offset and limit are characters (default 0 and ${DEFAULT_READ_LIMIT}, maximum ${MAX_READ_LIMIT}); continue with the suggested offset for long records.`,
+    name: "branch_read", label: "Branch read",
+    description: `Read one complete record from the current branch by Pi entry ID, a spilled tool output by spill:<id>, or a project history segment by project:<segmentId>. offset and limit are characters (default 0 and ${DEFAULT_READ_LIMIT}, maximum ${MAX_READ_LIMIT}).`,
     parameters: { type: "object", properties: {
       id: { type: "string", minLength: 1, maxLength: 200 },
       offset: { type: "integer", minimum: 0 },
@@ -224,6 +254,14 @@ export function installMemory(pi: ExtensionAPI, autoRecall: boolean) {
     }, required: ["id"], additionalProperties: false } as unknown as TSchema,
     async execute(_, params, _signal, _update, ctx) {
       const { id, offset, limit } = params as {id: string; offset?: number; limit?: number};
+      if (id.startsWith("spill:") && shared?.spillStore) {
+        const result = shared.spillStore.read(id, offset ?? 0, limit ?? DEFAULT_READ_LIMIT);
+        return { content: [{ type: "text", text: result.text }], details: result.details };
+      }
+      if (id.startsWith("project:") && shared?.projectMemory) {
+        const text = shared.projectMemory.readProjectSegment(id.slice("project:".length), 1);
+        return { content: [{ type: "text", text }], details: { id } };
+      }
       const result = readRecord(ctx, id, offset ?? 0, limit ?? DEFAULT_READ_LIMIT);
       return { content: [{ type: "text", text: result.text }], details: result.details };
     },

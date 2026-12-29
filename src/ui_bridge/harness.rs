@@ -169,10 +169,6 @@ pub(super) fn settings_with_providers(
                 "memory_aggregate",
                 "history_search",
                 "history_read",
-                "list_peers",
-                "wait_messages",
-                "review_diff",
-                "run_frame",
             ]);
         }
         if let Some(obj) = policy["rules"].as_object() {
@@ -331,21 +327,11 @@ pub(super) fn settings_with_providers(
         adaptive_subagent_workspace: a_str("subagentWorkspace", "readonly"),
         adaptive_recovery_limit: a_u64("recoveryLimit", 1),
         adaptive_workspace_guard: a_bool("workspaceGuard", false),
-        adaptive_handoff_seal_children: a_bool("handoffSealChildren", false),
-        adaptive_post_upgrade_lock: a_bool("postUpgradeLock", false),
         adaptive_telemetry_enabled: a_bool("telemetryEnabled", true),
         adaptive_index_observations: a_bool("indexObservations", true),
-        adaptive_verification_evidence: a_str("verificationEvidence", "off"),
         adaptive_memory_mode: a_str("memoryMode", "full"),
-        adaptive_journal_mode: a_str("journalMode", "off"),
         adaptive_project_history_index: a_bool("projectHistoryIndex", false),
-        adaptive_memory_disclosure: a_str("memoryDisclosure", "off"),
-        adaptive_memory_inplace_supersession: a_str("memoryInplaceSupersession", "off"),
         adaptive_recall_delivery: a_str("recallDelivery", "message"),
-        adaptive_archival_hint: a_bool("archivalHint", false),
-        adaptive_pre_delivery_review: a_str("preDeliveryReview", "off"),
-        adaptive_inference_frames: a_bool("inferenceFrames", false),
-        adaptive_peer_communication: a_str("peerCommunication", "off"),
         ..Default::default()
     }
 }
@@ -457,32 +443,12 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
             "subagentWorkspace" => {
                 parse_adaptive_enum(text, &["readonly", "isolated", "shared"], field)?
             }
-            "verificationEvidence" => parse_adaptive_enum(text, &["off", "summary"], field)?,
             "memoryMode" => parse_adaptive_enum(
                 text,
                 &["off", "knowledge", "observations", "full", "auto_recall"],
                 field,
             )?,
-            "journalMode" => parse_adaptive_enum(text, &["off", "refs", "indexed"], field)?,
-            "memoryDisclosure" => {
-                parse_adaptive_enum(text, &["off", "counts", "recall", "entity_counts"], field)?
-            }
-            "memoryInplaceSupersession" => {
-                parse_adaptive_enum(text, &["off", "mark_only", "replace_value"], field)?
-            }
             "recallDelivery" => parse_adaptive_enum(text, &["system", "message"], field)?,
-            "preDeliveryReview" => parse_adaptive_enum(text, &["off", "tool_only", "gate"], field)?,
-            "peerCommunication" => parse_adaptive_enum(
-                text,
-                &[
-                    "off",
-                    "terminal_only",
-                    "bidirectional",
-                    "root_star",
-                    "all_directed",
-                ],
-                field,
-            )?,
             "maxConcurrency" => parse_adaptive_int(text, 1, 16, field)?,
             "maxRequests" => parse_adaptive_int(text, 1, 500, field)?,
             "maxAgents" => parse_adaptive_int(text, 1, 100, field)?,
@@ -492,14 +458,9 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
             "deadlineMs" => parse_adaptive_int(text, 0, 86_400_000, field)?,
             "recoveryLimit" => parse_adaptive_int(text, 0, 5, field)?,
             "maxCostUsd" => parse_adaptive_float(text, field)?,
-            "workspaceGuard"
-            | "handoffSealChildren"
-            | "postUpgradeLock"
-            | "telemetryEnabled"
-            | "indexObservations"
-            | "projectHistoryIndex"
-            | "archivalHint"
-            | "inferenceFrames" => json!(text == "true"),
+            "workspaceGuard" | "telemetryEnabled" | "indexObservations" | "projectHistoryIndex" => {
+                json!(text == "true")
+            }
             _ => {
                 return Err(if crate::chinese_ui() {
                     format!("未知的自适应设置项：{field}")
@@ -910,5 +871,11 @@ mod tests {
         assert!(s.tabs.iter().any(|t| t.action == "adaptive"));
         assert!(s.rules.iter().any(|r| r.label == "spawn_agent"));
         assert!(s.rules.iter().any(|r| r.label == "history_search"));
+        for removed in ["list_peers", "wait_messages", "review_diff", "run_frame"] {
+            assert!(
+                !s.rules.iter().any(|r| r.label == removed),
+                "removed tool {removed} still in rules"
+            );
+        }
     }
 }

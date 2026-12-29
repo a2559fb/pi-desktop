@@ -9,11 +9,11 @@
 | 支持不同成本和能力的模型 | 固定角色用 Orchestrator 虚拟模型以规划和执行为主，小任务由规划模型直接完成，复杂任务按需切换模式且 review 使用规划模型，可按进展多轮改进；自主选型由主模型选择；subagent 独立于模式提供 | 默认不发额外请求；不保存第二份模型目录或凭据；subagent 与辅助模型不能自行使用工具 |
 | 保持 Pi 的最小核心 | 扩展使用公开事件、工具、命令和用户配置；桌面只编排交互 | 不修改 Pi 核心，不要求安装第三方扩展，关闭模块不注册相应的工具 |
 
-`adaptive-pi` 的实证实验表明，减少强模型用量并不必然降低团队总用量，隐藏默认超时会导致大量重试，而默认向模型返回原始用量字段也会显著膨胀上下文。因此 `adaptive` 模式在保持默认关闭且与 `roles` Orchestrator 互斥的前提下，提供自包含的[自适应运行时](../extensions/pi-desktop-bridge/src/harness/adaptive/index.ts)：显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`、剥离工具返回中的 `rawUsage`、对未知用量采取保守阻塞而非按零估算、按项目外部存储 SQLite FTS5 记忆与 JSONL 轨迹（不污染业务仓库），并将尚未获得稳定正向收益的实验机制默认关闭。比较不同模式时仍需固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。
+`adaptive-pi` 的实证实验表明，减少强模型用量并不必然降低团队总用量，隐藏默认超时会导致大量重试，而默认向模型返回原始用量字段也会显著膨胀上下文。因此 `adaptive` 模式在保持默认关闭且与 `roles` Orchestrator 互斥的前提下，提供精简、自包含的[自适应运行时](../extensions/pi-desktop-bridge/src/harness/adaptive/index.ts)：显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`、剥离工具返回中的 `rawUsage`、对未知用量采取保守阻塞而非按零估算、按项目外部存储 SQLite FTS5 记忆与 JSONL 轨迹（不污染业务仓库），并移除未获稳定正向收益的默认关闭实验开关；固定角色与自适应模式共享外部 SQLite FTS5 检索与大工具输出溢写基建。比较不同模式时仍需固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。
 
 ## 入口与配置
 
-- **全局设置 → 工作台 / 对话辅助 / 工具与上下文 / 扩展**：[能力设置](../ui/components/harness_settings.slint)把增强能力融入正常设置分类，每项仍可独立关闭；常规页提供一键关闭全部增强能力，不删除已保存的模型、提示词、技能或审批规则。默认全部关闭。开启至少一项工作台功能后，对话标题旁才显示扳手；工作台顶栏只显示启用的页面。文件历史从会话树进入，订阅额度设置位于全局设置的「输入栏 → 上下文窗口」下，额度在上下文窗口弹窗中查看。
+- **全局设置 → 常规 / 工作台 / 模型与协作 / 工具与上下文 / 权限 / 扩展 / 服务商与模型 / 输入栏**：[能力设置](../ui/components/harness_settings.slint)通过左侧垂直导航栏把增强能力融入正常设置分类，每项仍可独立关闭；常规页提供一键关闭全部增强能力，不删除已保存的模型、提示词、技能或审批规则。默认全部关闭。开启至少一项工作台功能后，对话标题旁才显示扳手；工作台顶栏只显示启用的页面。文件历史从会话树进入，订阅额度设置位于全局设置的「输入栏 → 上下文窗口」下，额度在上下文窗口弹窗中查看。
 - **项目设置**：只覆盖已启用角色的模型和思考强度、附加提示词、技能及模板路径、排除的技能。模型选择器选继承或清空文本字段可恢复全局值。[配置](../extensions/pi-desktop-bridge/src/harness/config.ts)保存在 Pi 用户目录的 `pi-harness.json`，`projects` 按有效工作目录索引，多文件夹项目使用聚合工作区路径。仓库中的 `.pi` 不能替代用户的能力开关或审批策略。
 - **运行时**：控制进程用 `config-get`、`config-set` 读写配置。校验合并、原子替换后，[桌面端](../src/ui_bridge/harness.rs)在受影响的会话空闲时重载并重新握手。配置损坏时组合入口阻止工具调用，不自动重置审批规则；修复文件后重载。
 - **独立使用**：普通 Pi 可从仓库根目录运行 `pi -e ./extensions/pi-desktop-bridge/src/harness/index.ts`。也可用 `-e` 单独加载具备默认入口的模块，保留相邻依赖，不与组合入口重复加载。直接加载记忆、历史即显式启用，其他入口读取对应配置。目录由 `PI_CODING_AGENT_DIR` 指定，默认 `~/.pi/agent`。PTY 与额度展示属于桌面端。
@@ -22,9 +22,10 @@
 | 模块 | 开关与接口 |
 | --- | --- |
 | [项目](../extensions/pi-desktop-bridge/src/harness/workspace.ts) | `workspace.files`、`workspace.git`、`workspace.terminal`；文件管理单击选中、双击系统打开及右键重命名/复制/剪切/粘贴/删除，文件页未选择时不显示“单击选择”提示；Git 支持提交、单文件或全部暂存/取消暂存/放弃更改；工作台 `files`、`git`、`terminal`；独立入口 `/workspace` |
-| [工具](../extensions/pi-desktop-bridge/src/harness/tools.ts) | `tools.ask`、`tools.todo`；模型通过 `ask` 请求选择或文本，`todo` 管理分支任务，用户通过 `/todos` 查看 |
+| [工具](../extensions/pi-desktop-bridge/src/harness/tools.ts) | `tools.ask`、`tools.todo`；模型通过 `ask` 请求选择或文本，`todo` 以整表原子更新方式管理带状态（`pending`/`in_progress`/`completed`）的分支任务并在 `before_agent_start` 注入简洁指引，用户通过 `/todos` 查看 |
 | [历史](../extensions/pi-desktop-bridge/src/harness/history.ts) | `history`；原生会话树切换节点与分叉，`history:revert` 回退当前分支文件，命令 `/file-history list`、`/file-history revert [检查点 ID]` |
-| [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search`、`branch_read` |
+| [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search`（支持 `branch`/`project`/`all` 范围）、`branch_read`（支持 `spill:<id>` 与 `project:<segmentId>`） |
+| [共享记忆与溢写](../extensions/pi-desktop-bridge/src/harness/shared-memory.ts) | `SharedProjectMemory` 与 [溢写存储](../extensions/pi-desktop-bridge/src/harness/spill.ts)；固定角色与 `adaptive` 模式共用外部 SQLite FTS5 项目索引与大工具输出外部溢写存储（拒绝敏感内容与仓库内路径，按需分段读取） |
 | [订阅额度](../extensions/pi-desktop-bridge/src/harness/quota.ts) | `quota`、`quotaProviders`、`quotaApis`；内置 HTTP/流式响应与主动查询、状态广播和自定义 HTTP API 统一在上下文窗口弹窗展示；详见[统一用量与订阅窗口](#统一用量与订阅窗口) |
 | [模型](../extensions/pi-desktop-bridge/src/harness/models.ts) | `models.mode`、`models.roles`（主流程使用 `plan`、`executor`；`explorer` 仅供显式 subagent，`side`、`title` 用于辅助请求；旧 `review` 字段保留读取但不参与主流程）、`models.efforts`、`models.maxCalls`、`models.side`、`models.title`；固定角色注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，在模型选择器顶部常驻展示，使用设置中配置的角色方案；所有模式始终提供无工具 `subagent` 工具（`consult/create/send/list/close`）；`/team`、`/side`、工作台 `side` |
 | [权限](../extensions/pi-desktop-bridge/src/harness/permissions.ts) | `permissions.enabled`、`permissions.default`、`permissions.rules`；`/permissions` 查看，`/permissions reset` 清除临时授权 |
@@ -32,9 +33,9 @@
 
 ## 工作目录与权限
 
-仅在 Pi 信任当前项目时提供文件、Git 和终端操作。聚合工作区的文件与 Git 操作先选择已登记的真实项目目录，所有项目文件夹使用同一套文件树布局；终端以会话目录为起点。文件树按需展开，单击选中并保留展开与选中状态，双击文件由 Rust 再次验证工作区路径后交给系统默认应用打开；右键菜单支持新建、重命名、复制、剪切、粘贴和确认删除，所有目标路径重新校验且不覆盖外部改动。排除受保护名称、链接与特殊文件；树中最多展示 300 个文件及目录，文本预览上限 32 KiB。选中文件进入内置预览后隐藏新建文件/文件夹入口；Git 顶部负责仓库列表、差异与提交详情的返回导航且根据已显示页面复用同一返回按钮，等待新页面到达后再切换返回目标，正文显示常驻提交消息框与全宽提交按钮（支持 Ctrl+Enter 提交暂存更改），按「暂存的更改」和「更改」分组显示状态与数量，支持悬停单文件或分组执行暂存、取消暂存、放弃更改（含未跟踪文件）与确认提交（单文件与全部放弃均二次确认）；更改列表与时间线各自滚动，更改列表按可见内容收缩，空态或折叠时将剩余空间留给时间线，时间线保留固定最小高度并支持整行折叠，展示最近 40 条提交、当前分支与提交上的本地/远端/标签引用（分别绘制为紧凑标签），点击提交整行查看补丁详情；各分组最多 150 项，差异与提交详情整体作为一个等宽代码块按行着色，不切换 Git 分支、不移动 HEAD。
+仅在 Pi 信任当前项目时提供文件、Git 和终端操作。聚合工作区的文件与 Git 操作先选择已登记的真实项目目录，所有项目文件夹使用同一套文件树布局，非 Git 仓库温和提示空态并在多文件夹项目中保留返回入口；终端以会话目录为起点。文件树按需展开，单击选中并保留展开与选中状态，双击文件由 Rust 再次验证工作区路径后交给系统默认应用打开；右键菜单支持新建、重命名、复制、剪切、粘贴和确认删除，所有目标路径重新校验且不覆盖外部改动。排除受保护名称、链接与特殊文件；树中最多展示 300 个文件及目录，文本预览上限 32 KiB。选中文件进入内置预览后隐藏新建文件/文件夹入口；Git 顶部负责仓库列表、差异与提交详情的返回导航且根据已显示页面复用同一返回按钮，等待新页面到达后再切换返回目标，正文显示常驻提交消息框与全宽提交按钮（支持 Ctrl+Enter 提交暂存更改），按「暂存的更改」和「更改」分组显示状态与数量，支持悬停单文件或分组执行暂存、取消暂存、放弃更改（含未跟踪文件）与确认提交（单文件与全部放弃均二次确认）；更改列表与时间线各自滚动，更改列表按可见内容收缩，空态或折叠时将剩余空间留给时间线，时间线保留固定最小高度并支持整行折叠，展示最近 40 条提交、当前分支与提交上的本地/远端/标签引用（分别绘制为紧凑标签），点击提交整行查看补丁详情；各分组最多 150 项，差异与提交详情整体作为一个等宽代码块按行着色，不切换 Git 分支、不移动 HEAD。
 
-[交互终端](../src/ui_bridge/terminal.rs)在通过信任检查后为会话启动本机 PTY。每个会话可保留多个终端实例，标签常驻背景并区分当前/其他，可直接在标签上关闭，新建按钮与标签同一行，删除后至少保留一个实例；终端在初始化与点击时获取焦点，不定时抢占消息输入框，不提供独立刷新。bash 与 zsh 显式以交互模式启动，bash 的提示符设为 `% `，zsh 使用 `%% ` 输出字面百分号。首屏及命令结束后的提示符通过 PTY 输出、vt100 解析和终端帧缓存验证，不依赖启动占位。键盘、调整大小和输出直接在 Rust 与终端间传递，不经过 Pi，输出按当前会话与实例双重过滤，避免切换时串屏。切页或收起工作台不会终止 Shell；通过关闭终端能力、删除会话或退出应用结束全部进程。支持滚轮回看、`Ctrl+Shift+C` 复制屏幕、`Ctrl+Shift+V` 粘贴及 `Ctrl+C` 中断。命令按当前用户权限运行，不受模型工具审批约束。
+[交互终端](../src/ui_bridge/terminal.rs)在通过信任检查后为会话启动单个本机 PTY 实例，直接调用用户默认 `$SHELL`（不覆盖 rc/profile/提示符），提供重启按钮而不再维护多标签栏。终端在初始化与点击时获取焦点，不定时抢占消息输入框。键盘、调整大小和输出直接在 Rust 与终端间传递，不经过 Pi，输出按当前会话过滤，避免切换时串屏。切页或收起工作台不会终止 Shell；通过关闭终端能力、删除会话或退出应用结束进程。支持滚轮回看、`Ctrl+Shift+C` 复制屏幕、`Ctrl+Shift+V` 粘贴及 `Ctrl+C` 中断。命令按当前用户权限运行，不受模型工具审批约束。
 
 工具审批在 Pi 的 `tool_call` 边界执行。精确工具名规则优先于默认规则，取值为 `allow`、`ask`、`deny`。受保护路径不能通过允许规则放行。审批以工作目录、工具名及完整参数摘要区分操作；单次允许不缓存，会话允许在树切换或运行时更换后失效。无交互界面或取消时拒绝待审批操作。`ask` 的用户回答不能充当授权。此机制不是操作系统沙箱，也不代管其他扩展的直接 I/O。
 
@@ -72,12 +73,12 @@ Orchestrator 在同一智能体、同一分支内通过 `switch_mode({mode})` �
 - **资源与预算**：实时同步 `modelRegistry`（过滤 `pi-virtual`）与订阅额度，维护降级/离线冷却、延迟分位数（p50/p90）与 `effort` 钳制审计；默认按非缓存 Token（`input + output + cacheWrite`）计量，未知用量不按零估算，硬限额下采取保守阻塞。`get_resources` 与 `spawn_agent` 显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`；工具返回值统一剥离 `rawUsage`。
 - **控制权与子智能体**：`handoff` 通过单主控状态机、CAS 版本号与不可变检查点转移控制权，支持事务性回滚及去重的自动回退。`spawn_agent` 支持 `readonly`、`isolated`（外部 Git 隔离工作树，需项目受信任且路径安全）与 `shared` 模式，上限由全局 `subagentWorkspace` 决定；禁用 `bash`/`powershell` 与 `allowNetwork=true`，运行至超时 60% 时注入软收尾提示。
 - **验证与外部记忆**：持久化状态统一锚定在 `<PI_CODING_AGENT_DIR>/pi-adaptive/projects/<storageKey>` 下，检测业务仓库内路径与符号链接并安全回退至 `:memory:` SQLite；记录脱敏后的 `ActionReceipt`、验证台账与宿主侧证据状态，默认启用 SQLite FTS5 记忆（含中文二元词分词、写入权限分级、硬删除传播及敏感信息脱敏）。
-- **项目覆盖与默认关闭开关**：项目级 `pi-harness.json` 仅允许收窄 `models.adaptive.allowedResources`（与全局列表取交集），不能放宽预算、工作区权限或安全策略；`workspaceGuard`、`handoffSealChildren`、`postUpgradeLock`、`verificationEvidence`、`journalMode`、`projectHistoryIndex`（O+G+J 均衡 BM25 索引）、`memoryDisclosure`、`memoryInplaceSupersession`、`archivalHint`、`preDeliveryReview`、`inferenceFrames` 与 `peerCommunication` 默认关闭。
-- 旁路问答与首条回复自动命名仍可独立开启，使用各自辅助调用路径并计入用量；`off` 与 `roles` 模式保持原有无工具 `subagent` 与 Orchestrator 编排器行为。
+- **项目覆盖与默认关闭开关**：项目级 `pi-harness.json` 仅允许收窄 `models.adaptive.allowedResources`（与全局列表取交集），不能放宽预算、工作区权限或安全策略；`workspaceGuard` 与 `projectHistoryIndex`（O+G+J 均衡 BM25 索引，递归扫描子目录会话）默认关闭。已移除的旧实验开关在加载既有配置文件时会被安全忽略。
+- 旁路问答与首条消息自动命名仍可独立开启，使用各自辅助调用路径并计入用量；`off` 与 `roles` 模式保持原有无工具 `subagent` 与 Orchestrator 编排器行为。
 
 任务清单区域位于对话底部输入框上方，使用复选框和任务文本展示，标题为 `Todo (N)`，仅支持用户折叠/展开；清除与重建由模型调用 `todo` 工具完成。
 
-`side` 在会话进程内保留最近 20 轮独立问答，直接复用主对话的 `MessageList` 与 `Composer`：用户气泡、Markdown、思考过程折叠、复制和编辑重发保持一致，输入框使用主输入组件并隐藏无关工具栏，不提供清空按钮。每次请求以只读方式携带当前可见主对话全部用户与助手文本（不做字符截断）、已保存的旁路问答和当前问题，不追加主对话消息，也不获得工具或工作区访问；辅助调用本身也不设置默认 Token 或时间限制。切换分支或重载时丢弃旁路历史。`title` 在首次有效问答结束后请求短标题，写入前再次检查手动名称。两者都可能把对话文本发送给与主模型不同的服务商，均需单独开启，且不消耗 consult 次数。所有辅助请求以 Pi `appendUsage` 记录实际响应模型和用量，不保存请求正文。
+`side` 在会话进程内保留最近 20 轮独立问答，直接复用主对话的 `MessageList` 与 `Composer`：用户气泡、Markdown、思考折叠、复制和编辑重发保持一致，输入框使用主输入组件并隐藏无关工具栏，不提供清空按钮。每次请求以只读方式携带当前可见主对话全部用户与助手文本（不做字符截断）、已保存的旁路问答和当前问题，不追加主对话消息；在受信任工作区中提供受限的只读文件工具（`read_file`、`list_dir`、`search_files`，拦截敏感与越界路径，单次最多 8 步）并结构化展示思考与工具调用步骤。切换分支或重载时丢弃旁路历史。`title` 在用户首条消息到达时异步请求短标题，写入前再次检查手动名称。两者都可能把对话文本发送给与主模型不同的服务商，均需单独开启，且不消耗 consult 次数。所有辅助请求以 Pi `appendUsage` 记录实际响应模型和用量，不保存请求正文。
 
 ## 统一用量与订阅窗口
 

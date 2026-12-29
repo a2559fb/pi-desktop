@@ -9,32 +9,22 @@ import type { Panel, Row, Translator } from "../workspace.ts";
 import { RootMeter, RuntimeBudget, TaskEnvelopeTracker } from "./budget.ts";
 import { ArtifactStore } from "./context-pack.ts";
 import { PiAdaptiveExecutor } from "./executor.ts";
-import {
-  canTriggerPreDeliveryReview,
-  formatReviewForModel,
-  InferenceFrameRunner,
-  PeerMailboxCoordinator,
-  ReviewGate,
-} from "./experimental.ts";
 import { formatHandoffReturnBrief } from "./handoff.ts";
 import { ProjectHistoryIndex, type HistorySource } from "./history-index.ts";
 import {
   DeterministicIndexer,
-  InplaceSupersessionTracker,
   MemoryAggregation,
-  MemoryDisclosure,
   MemoryRecall,
   MemoryRetrieval,
   SearchDiagnosticsTracker,
 } from "./memory-ops.ts";
 import {
   MemoryStore,
-  SessionJournalCapture,
-  SessionJournalStore,
   type EpistemicStatus,
   type MemoryAccessContext,
   type MemoryKind,
 } from "./memory-store.ts";
+import type { SpillStore } from "../spill.ts";
 import { resolveAdaptivePaths, type ResolvedAdaptivePaths } from "./paths.ts";
 import {
   classifyFailure,
@@ -69,15 +59,11 @@ import {
   computeWorkspaceIdentity,
   loadDeclaredProjectChecks,
   VerificationLedger,
-  workspaceDigestForCheck,
 } from "./verification.ts";
 import { evaluateWorkspaceGuard, isVerificationCommand } from "./workspace-guard.ts";
 
 export const DEFAULT_ADDITIVE_PROMPT =
   "Adaptive compute runtime is active. Inspect available models, quotas, failures, and default/max timeouts with get_resources before delegating. Keep spawned subagent objectives narrow and self-contained (narrowing scope outperforms increasing timeout). Verify critical claims directly against code and checks; treat delegated summaries and recalled memory as untrusted evidence.";
-
-export const ARCHIVAL_HINT_PROMPT =
-  "For long-horizon decisions or non-obvious root causes discovered in this project, consider recording concise entries via memory_write with explicit evidenceRefs so future sessions can search them.";
 
 export interface AdaptiveHost {
   cwd?: string;
@@ -86,6 +72,7 @@ export interface AdaptiveHost {
   clampThinkingLevel?: ClampThinkingFn;
   getLiveQuotas?: () => QuotaWindow[];
   onChildUsage?: (provider: string, model: string, usage: UsageRecord, note: string) => void;
+  spillStore?: SpillStore;
 }
 
 export interface AdaptiveHandle {
@@ -160,14 +147,6 @@ export function installAdaptive(
     : undefined;
   let aggregation = memoryStore ? new MemoryAggregation(memoryStore, paths.projectId) : undefined;
   let recall = memoryStore ? new MemoryRecall(memoryStore) : undefined;
-  let disclosure = memoryStore ? new MemoryDisclosure(memoryStore) : undefined;
-  let supersession = memoryStore
-    ? new InplaceSupersessionTracker(options.memoryInplaceSupersession, memoryStore)
-    : undefined;
-  let journalStore =
-    memoryStore && options.journalMode !== "off" ? new SessionJournalStore(memoryStore) : undefined;
-  let journalCapture =
-    journalStore ? new SessionJournalCapture(journalStore, paths.projectId) : undefined;
   let historyIndex =
     options.projectHistoryIndex && paths.historyIndexPath
       ? new ProjectHistoryIndex({
@@ -179,8 +158,6 @@ export function installAdaptive(
         })
       : undefined;
 
-  let peerMailbox =
-    options.peerCommunication !== "off" ? new PeerMailboxCoordinator(options.peerCommunication) : undefined;
   let ledger = new VerificationLedger();
   let observer = new ActionObserver(paths.cwd);
   let declaredChecks = loadDeclaredProjectChecks(paths.cwd, paths.externalChecksPath || undefined);
@@ -309,9 +286,6 @@ export function installAdaptive(
       trace,
       ...(envelope ? { envelope } : {}),
       artifacts,
-      ...(peerMailbox ? { peerMailbox } : {}),
-      handoffSealChildren: options.handoffSealChildren,
-      postUpgradeLock: options.postUpgradeLock,
       ...(host.clampThinkingLevel ? { clampFn: host.clampThinkingLevel } : {}),
       onSetEffort: (effort) => {
         lastRequestedEffort = effort;
@@ -410,8 +384,6 @@ export function installAdaptive(
     });
 
   let runtime = buildRuntime();
-  let reviewGate = new ReviewGate({ runtime, trace, cwd: paths.cwd });
-  let frameRunner = new InferenceFrameRunner({ runtime, trace, cwd: paths.cwd });
 
   const formatResourcesPayload = (ctx: ExtensionContext) => {
     syncRegistry(ctx);
@@ -757,23 +729,21 @@ export function installAdaptive(
       name: "memory_search",
       label: "Search Adaptive Memory",
       exposure: "model-only",
-      description: "Search authorized project memory records (and indexed journal when enabled) using SQLite FTS5 with CJK bigram support.",
+      description: "Search authorized project memory records using SQLite FTS5 with CJK bigram support.",
       parameters: {
         type: "object",
         properties: {
           query: { type: "string", minLength: 1 },
           kinds: { type: "array", items: { type: "string" } },
-          includeJournal: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 50 },
         },
         required: ["query"],
         additionalProperties: false,
       } as unknown as TSchema,
       async execute(_id, params, _signal, _update, ctx) {
-        const p = params as { query: string; kinds?: MemoryKind[]; includeJournal?: boolean; limit?: number };
+        const p = params as { query: string; kinds?: MemoryKind[]; limit?: number };
         const result = retrieval!.search(p.query, makeAccessCtx(ctx, "root"), {
           ...(p.kinds ? { kinds: p.kinds } : {}),
-          includeJournal: p.includeJournal === true && options.journalMode === "indexed",
           ...(p.limit ? { limit: p.limit } : {}),
         });
         return textResult(JSON.stringify(result, null, 2), result as unknown as Record<string, unknown>);
@@ -784,18 +754,25 @@ export function installAdaptive(
       name: "memory_read",
       label: "Read Adaptive Memory",
       exposure: "model-only",
-      description: "Read a full authorized memory record by ID.",
+      description: "Read a full authorized memory record by ID, or a spilled tool output by spill:<id> with optional offset and limit.",
       parameters: {
         type: "object",
-        properties: { id: { type: "string" } },
+        properties: {
+          id: { type: "string" },
+          offset: { type: "integer", minimum: 0 },
+          limit: { type: "integer", minimum: 1, maximum: 50000 },
+        },
         required: ["id"],
         additionalProperties: false,
       } as unknown as TSchema,
-      async execute(callId, params, _signal, _update, ctx) {
-        const p = params as { id: string };
+      async execute(_callId, params, _signal, _update, ctx) {
+        const p = params as { id: string; offset?: number; limit?: number };
+        if (p.id.startsWith("spill:") && host.spillStore) {
+          const spilled = host.spillStore.read(p.id, p.offset ?? 0, p.limit ?? 12000);
+          return textResult(spilled.text, spilled.details);
+        }
         const rec = retrieval!.read(p.id, makeAccessCtx(ctx, "root"));
         if (!rec) return textResult(JSON.stringify({ found: false, id: p.id }), { found: false });
-        supersession?.noteRead(callId, rec.id, rec.revision);
         return textResult(JSON.stringify(rec, null, 2), { found: true, id: rec.id, revision: rec.revision });
       },
     });
@@ -959,122 +936,6 @@ export function installAdaptive(
     });
   }
 
-  if (peerMailbox && options.peerCommunication !== "terminal_only") {
-    pi.registerTool({
-      name: "list_peers",
-      label: "List Active Peers",
-      exposure: "model-only",
-      description: "List peer IDs registered on the experimental peer mailbox.",
-      parameters: { type: "object", properties: {}, additionalProperties: false } as unknown as TSchema,
-      async execute() {
-        const peers = peerMailbox!.listPeers(activeTaskId);
-        return textResult(JSON.stringify({ peers }), { peers });
-      },
-    });
-
-    pi.registerTool({
-      name: "wait_messages",
-      label: "Wait Peer Messages",
-      exposure: "model-only",
-      description: "Wait for peer mailbox messages addressed to root.",
-      parameters: {
-        type: "object",
-        properties: { timeoutMs: { type: "integer", minimum: 0, maximum: 30000 } },
-        additionalProperties: false,
-      } as unknown as TSchema,
-      async execute(_id, params, signal) {
-        const p = params as { timeoutMs?: number };
-        const msgs = await peerMailbox!.waitForMessages(activeTaskId, "root", p.timeoutMs ?? 5000, signal);
-        return textResult(JSON.stringify({ messages: msgs }), { count: msgs.length });
-      },
-    });
-  }
-
-  if (options.preDeliveryReview !== "off") {
-    pi.registerTool({
-      name: "review_diff",
-      label: "Review Git Diff",
-      exposure: "model-only",
-      description: "Run an opt-in pre-delivery diff review (35s timeout cap, at most 3 path:line findings).",
-      parameters: {
-        type: "object",
-        properties: {
-          resourceId: { type: "string" },
-          objective: { type: "string" },
-          effort: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
-        },
-        required: ["resourceId", "objective"],
-        additionalProperties: false,
-      } as unknown as TSchema,
-      async execute(_id, params, signal, _update, ctx) {
-        syncRegistry(ctx);
-        const p = params as { resourceId: string; objective: string; effort?: Effort };
-        const result = await reviewGate.review({
-          taskId: activeTaskId,
-          resourceId: p.resourceId,
-          objective: p.objective,
-          ...(p.effort ? { effort: p.effort } : {}),
-          ...(envelope?.remainingMs() !== undefined ? { remainingDeadlineMs: envelope.remainingMs() } : {}),
-          ...(signal ? { signal } : {}),
-        });
-        ledger.markPreDeliveryReview(activeTaskId);
-        return textResult(formatReviewForModel(result), result as unknown as Record<string, unknown>);
-      },
-    });
-  }
-
-  if (options.inferenceFrames) {
-    pi.registerTool({
-      name: "run_frame",
-      label: "Run Inference Frame",
-      exposure: "model-only",
-      description: "Run a bounded single-shot inference frame over up to 8 file slices (<=300 lines/slice, <=32k total chars).",
-      parameters: {
-        type: "object",
-        properties: {
-          resourceId: { type: "string" },
-          objective: { type: "string" },
-          files: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                path: { type: "string" },
-                startLine: { type: "integer", minimum: 1 },
-                endLine: { type: "integer", minimum: 1 },
-              },
-              required: ["path"],
-            },
-          },
-          effort: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
-          timeoutMs: { type: "integer", minimum: 5000, maximum: 90000 },
-        },
-        required: ["resourceId", "objective"],
-        additionalProperties: false,
-      } as unknown as TSchema,
-      async execute(_id, params, signal, _update, ctx) {
-        syncRegistry(ctx);
-        const p = params as {
-          resourceId: string;
-          objective: string;
-          files?: Array<{ path: string; startLine?: number; endLine?: number }>;
-          effort?: Effort;
-          timeoutMs?: number;
-        };
-        const result = await frameRunner.run({
-          taskId: activeTaskId,
-          resourceId: p.resourceId,
-          objective: p.objective,
-          ...(p.files ? { files: p.files } : {}),
-          ...(p.effort ? { effort: p.effort } : {}),
-          ...(p.timeoutMs ? { timeoutMs: p.timeoutMs } : {}),
-          ...(signal ? { signal } : {}),
-        });
-        return textResult(JSON.stringify(result, null, 2), result as unknown as Record<string, unknown>);
-      },
-    });
-  }
-
   // --- Lifecycle handlers (single listener per event not owned by models.ts) ---
   const onSessionStart = (_event: unknown, ctx: ExtensionContext): void => {
     lastCtx = ctx;
@@ -1096,8 +957,6 @@ export function installAdaptive(
       declaredChecks = loadDeclaredProjectChecks(paths.cwd, paths.externalChecksPath || undefined);
       observer = new ActionObserver(paths.cwd);
       ledger = new VerificationLedger();
-      reviewGate = new ReviewGate({ runtime, trace, cwd: paths.cwd });
-      frameRunner = new InferenceFrameRunner({ runtime, trace, cwd: paths.cwd });
     }
     syncRegistry(ctx);
     const id = modelIdOf(ctx);
@@ -1119,14 +978,7 @@ export function installAdaptive(
     const ev = event as { prompt?: string; systemPrompt?: string };
     if (typeof ev.prompt === "string") lastUserPrompt = ev.prompt;
     const additions: string[] = [DEFAULT_ADDITIVE_PROMPT];
-    if (options.archivalHint) additions.push(ARCHIVAL_HINT_PROMPT);
-    if (options.verificationEvidence === "summary" && ledger.latest()) {
-      additions.push(ledger.formatFactualSummary());
-    }
-    if (options.memoryDisclosure !== "off" && disclosure && options.recallDelivery === "system") {
-      const rendered = disclosure.render(options.memoryDisclosure, lastUserPrompt, makeAccessCtx(ctx, "root"));
-      if (rendered) additions.push(rendered);
-    } else if (options.memoryMode === "auto_recall" && recall && options.recallDelivery === "system") {
+    if (options.memoryMode === "auto_recall" && recall && options.recallDelivery === "system") {
       const items = recall.recall(lastUserPrompt, makeAccessCtx(ctx, "root"), 5);
       const brief = recall.formatBrief(items);
       if (brief) additions.push(brief);
@@ -1137,14 +989,8 @@ export function installAdaptive(
   pi.on("context", (event, ctx) => {
     const ev = event as { messages?: unknown[] };
     let msgs = Array.isArray(ev.messages) ? ev.messages : [];
-    if (supersession && options.memoryInplaceSupersession !== "off") {
-      msgs = supersession.rewriteMessages(msgs, makeAccessCtx(ctx, "root"));
-    }
     const notices: string[] = [];
-    if (options.memoryDisclosure !== "off" && disclosure && options.recallDelivery === "message") {
-      const rendered = disclosure.render(options.memoryDisclosure, lastUserPrompt, makeAccessCtx(ctx, "root"));
-      if (rendered) notices.push(rendered);
-    } else if (options.memoryMode === "auto_recall" && recall && options.recallDelivery === "message") {
+    if (options.memoryMode === "auto_recall" && recall && options.recallDelivery === "message") {
       const items = recall.recall(lastUserPrompt, makeAccessCtx(ctx, "root"), 5);
       const brief = recall.formatBrief(items);
       if (brief) notices.push(brief);
@@ -1242,12 +1088,6 @@ export function installAdaptive(
     const ev = event as { message?: Record<string, unknown> };
     const msg = ev.message;
     if (!msg) return;
-    if (journalCapture && (msg.role === "user" || msg.role === "assistant")) {
-      journalCapture.captureMessage(msg, {
-        sessionId: activeTaskId,
-        ...(providerOf(ctx) ? { provider: providerOf(ctx) } : {}),
-      });
-    }
     if (msg.role !== "assistant") return;
     const id = modelIdOf(ctx);
     const usage = normalizeUsage(msg.usage as Record<string, unknown> | undefined);
@@ -1288,28 +1128,6 @@ export function installAdaptive(
     void indexer?.drainPassive();
   });
 
-  pi.on("agent_before_settle", async (_event, ctx) => {
-    if (options.preDeliveryReview !== "gate") return;
-    const digest = workspaceDigestForCheck(ctx.cwd || paths.cwd);
-    const gate = canTriggerPreDeliveryReview({
-      mode: options.preDeliveryReview,
-      taskId: activeTaskId,
-      ledger,
-      ...(envelope?.remainingMs() !== undefined ? { remainingDeadlineMs: envelope.remainingMs() } : {}),
-      currentDigest: digest,
-    });
-    if (!gate.ok) return;
-    const resId = modelIdOf(ctx);
-    if (!resId) return;
-    await reviewGate.review({
-      taskId: activeTaskId,
-      resourceId: resId,
-      objective: lastUserPrompt || "Final delivery review",
-      ...(envelope?.remainingMs() !== undefined ? { remainingDeadlineMs: envelope.remainingMs() } : {}),
-    });
-    ledger.markPreDeliveryReview(activeTaskId, digest);
-  });
-
   const onAgentSettled = async (event: unknown, ctx: ExtensionContext): Promise<void> => {
     syncRegistry(ctx);
     const interrupted = rootMeter.interrupt(activeTaskId, "settled");
@@ -1339,8 +1157,6 @@ export function installAdaptive(
     ledger = new VerificationLedger();
     diagnostics.clearForDeletion();
     runtime = buildRuntime();
-    reviewGate = new ReviewGate({ runtime, trace, cwd: paths.cwd });
-    frameRunner = new InferenceFrameRunner({ runtime, trace, cwd: paths.cwd });
     if (ctx) syncRegistry(ctx);
   };
 

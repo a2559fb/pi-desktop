@@ -25,21 +25,11 @@ export struct HarnessSettings {
     adaptive-subagent-workspace: string,
     adaptive-recovery-limit: string,
     adaptive-workspace-guard: bool,
-    adaptive-handoff-seal-children: bool,
-    adaptive-post-upgrade-lock: bool,
     adaptive-telemetry-enabled: bool,
     adaptive-index-observations: bool,
-    adaptive-verification-evidence: string,
     adaptive-memory-mode: string,
-    adaptive-journal-mode: string,
     adaptive-project-history-index: bool,
-    adaptive-memory-disclosure: string,
-    adaptive-memory-inplace-supersession: string,
     adaptive-recall-delivery: string,
-    adaptive-archival-hint: bool,
-    adaptive-pre-delivery-review: string,
-    adaptive-inference-frames: bool,
-    adaptive-peer-communication: string,
 }
 
 export component RoleModelButton inherits Rectangle {
@@ -126,7 +116,6 @@ export component HarnessConversationCards inherits VerticalLayout {
     in property <HarnessSettings> data;
     callback save(string, string);
     callback pick(string, length, length, length);
-    private property <bool> show-experimental: false;
     spacing: 16px;
     SectionCard {
         title: @tr("Models & Collaboration"); subtitle: @tr("No additional model calls unless the relevant option is enabled.");
@@ -214,14 +203,8 @@ export component HarnessConversationCards inherits VerticalLayout {
             FlatInput { width: 110px; text: root.data.adaptive-recovery-limit; committed(v) => { if v != root.data.adaptive-recovery-limit { root.save("models.adaptive.recoveryLimit", v); } } }
         }
         CapabilityToggle { label: @tr("Workspace boundary guard"); description: @tr("Block tool reads/writes outside cwd and shell snooping"); enabled: root.data.adaptive-workspace-guard; toggled(v) => { root.save("models.adaptive.workspaceGuard", v ? "true" : "false"); } }
-        CapabilityToggle { label: @tr("Seal children on handoff"); description: @tr("Disallow spawning new subagents after transferring control"); enabled: root.data.adaptive-handoff-seal-children; toggled(v) => { root.save("models.adaptive.handoffSealChildren", v ? "true" : "false"); } }
-        CapabilityToggle { label: @tr("Post-upgrade lock"); description: @tr("Enforce handoff policy checks after controller upgrades"); enabled: root.data.adaptive-post-upgrade-lock; toggled(v) => { root.save("models.adaptive.postUpgradeLock", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("Trace telemetry"); description: @tr("Write JSONL trace logs under ~/.pi/agent/pi-adaptive"); enabled: root.data.adaptive-telemetry-enabled; toggled(v) => { root.save("models.adaptive.telemetryEnabled", v ? "true" : "false"); } }
         CapabilityToggle { label: @tr("Index runtime observations"); description: @tr("Record execution events and evaluations into SQLite"); enabled: root.data.adaptive-index-observations; toggled(v) => { root.save("models.adaptive.indexObservations", v ? "true" : "false"); } }
-        HorizontalLayout {
-            Text { text: @tr("Verification evidence injection"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: ["off", "summary"]; current-value: root.data.adaptive-verification-evidence; selected(v) => { root.save("models.adaptive.verificationEvidence", v); } }
-        }
     }
     if root.data.mode == "adaptive" : SectionCard {
         title: @tr("Unified memory and project history");
@@ -230,45 +213,10 @@ export component HarnessConversationCards inherits VerticalLayout {
             Text { text: @tr("Memory mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
             FlatSelect { width: 180px; options: ["off", "knowledge", "observations", "full", "auto_recall"]; current-value: root.data.adaptive-memory-mode; selected(v) => { root.save("models.adaptive.memoryMode", v); } }
         }
-        HorizontalLayout {
-            Text { text: @tr("Session journal mode"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: ["off", "refs", "indexed"]; current-value: root.data.adaptive-journal-mode; selected(v) => { root.save("models.adaptive.journalMode", v); } }
-        }
         CapabilityToggle { label: @tr("Project history index (O+G+J)"); description: @tr("Opt-in BM25 index over observations, git commits/docs, and sessions"); enabled: root.data.adaptive-project-history-index; toggled(v) => { root.save("models.adaptive.projectHistoryIndex", v ? "true" : "false"); } }
         HorizontalLayout {
             Text { text: @tr("Recall delivery"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
             FlatSelect { width: 180px; options: ["message", "system"]; current-value: root.data.adaptive-recall-delivery; selected(v) => { root.save("models.adaptive.recallDelivery", v); } }
-        }
-        HorizontalLayout {
-            Text { text: @tr("Memory disclosure"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: ["off", "counts", "recall", "entity_counts"]; current-value: root.data.adaptive-memory-disclosure; selected(v) => { root.save("models.adaptive.memoryDisclosure", v); } }
-        }
-        HorizontalLayout {
-            Text { text: @tr("In-place supersession rewrite"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-            FlatSelect { width: 180px; options: ["off", "mark_only", "replace_value"]; current-value: root.data.adaptive-memory-inplace-supersession; selected(v) => { root.save("models.adaptive.memoryInplaceSupersession", v); } }
-        }
-    }
-    if root.data.mode == "adaptive" : SectionCard {
-        title: @tr("Experimental mechanisms");
-        subtitle: @tr("Disabled by default based on adaptive-pi empirical ablations.");
-        ActionButton {
-            label: root.show-experimental ? @tr("Hide experimental switches") : @tr("Show experimental switches");
-            btn-height: 28px;
-            font-size: 12px;
-            clicked => { root.show-experimental = !root.show-experimental; }
-        }
-        if root.show-experimental : VerticalLayout {
-            spacing: 10px;
-            CapabilityToggle { label: @tr("Archival hint prompt"); description: @tr("Remind the model to persist key decisions via memory_write"); enabled: root.data.adaptive-archival-hint; toggled(v) => { root.save("models.adaptive.archivalHint", v ? "true" : "false"); } }
-            HorizontalLayout {
-                Text { text: @tr("Pre-delivery diff review"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                FlatSelect { width: 180px; options: ["off", "tool_only", "gate"]; current-value: root.data.adaptive-pre-delivery-review; selected(v) => { root.save("models.adaptive.preDeliveryReview", v); } }
-            }
-            CapabilityToggle { label: @tr("Inference frames"); description: @tr("Expose bounded single-shot run_frame tool"); enabled: root.data.adaptive-inference-frames; toggled(v) => { root.save("models.adaptive.inferenceFrames", v ? "true" : "false"); } }
-            HorizontalLayout {
-                Text { text: @tr("Peer communication"); color: Theme.text-primary; font-size: Theme.text-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                FlatSelect { width: 180px; options: ["off", "terminal_only", "bidirectional", "root_star", "all_directed"]; current-value: root.data.adaptive-peer-communication; selected(v) => { root.save("models.adaptive.peerCommunication", v); } }
-            }
         }
     }
 

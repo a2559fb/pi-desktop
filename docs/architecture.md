@@ -99,7 +99,7 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 ## 7. 遥测、统计缓存与状态条
 
 - [TelemetryTracker](../extensions/pi-desktop-bridge/src/telemetry.ts) 追踪流式吞吐（tok/s）、缓存命中率、工具总数、Git 分支、系统提示词估算与上下文占用，按节流周期推送至前端。
-- 用量统计页在后台按 `(range, cwd)` 缓存聚合结果（`Today` / `7D` / `30D` / `All`），切换范围时立即展示加载态或命中缓存，避免阻塞 UI。输入栏右端状态由 `statusBar.itemModes` 统一管理内置状态与扩展广播的三态可见性（`bar` / `expanded` / `hidden`），配置入口位于设置页。
+- 用量统计页在后台按 `(range, cwd)` 缓存聚合结果（`24h` / `Today` / `7D` / `30D` / `All` / `Custom` 自定义时间区间），切换范围时立即展示加载态或命中缓存，避免阻塞 UI。输入栏右端状态由 `statusBar.itemModes` 统一管理内置状态与扩展广播的三态可见性（`bar` / `expanded` / `hidden`），配置入口位于设置页。
 - [status_bar.rs](../src/status_bar.rs) 根据 `StatusBarConfig` 将遥测与 RPC 统计组织为输入框顶部信息条左右芯片组与上下文弹出面板数据；各开关与样式变更即时持久化至 `pi-desktop.json`。
 
 ## 8. 环境变量

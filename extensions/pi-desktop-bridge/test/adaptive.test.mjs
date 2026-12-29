@@ -49,27 +49,16 @@ import {
   extractSearchTokens,
   MemoryStore,
   redactSensitiveText,
-  SessionJournalCapture,
-  SessionJournalStore,
 } from "../src/harness/adaptive/memory-store.ts";
 import {
   DeterministicIndexer,
-  InplaceSupersessionTracker,
   MemoryAggregation,
-  MemoryDisclosure,
   MemoryRecall,
   MemoryRetrieval,
   SearchDiagnosticsTracker,
 } from "../src/harness/adaptive/memory-ops.ts";
 import { ProjectHistoryIndex } from "../src/harness/adaptive/history-index.ts";
-import {
-  canTriggerPreDeliveryReview,
-  InferenceFrameRunner,
-  PeerMailboxCoordinator,
-  ReviewGate,
-} from "../src/harness/adaptive/experimental.ts";
-import { ComputeRuntime } from "../src/harness/adaptive/runtime.ts";
-import { BudgetExceededError, ControlConflictError, MemoryAuthorityError, PermissionError, ProviderError } from "../src/harness/adaptive/errors.ts";
+import { BudgetExceededError, ControlConflictError, MemoryAuthorityError, ProviderError } from "../src/harness/adaptive/errors.ts";
 
 function makeTempEnv(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-adaptive-test-"));
@@ -118,23 +107,29 @@ function makeMockPi() {
   return { pi, events, tools, commands, emit, getCurrentModel: () => currentModel };
 }
 
-test("1. config defaults, strict validation, and project override narrowing", (t) => {
+test("1. config defaults, strict validation, legacy flag compatibility, and project override narrowing", (t) => {
   makeTempEnv(t);
-  assert.equal(adaptiveDefaults.verificationEvidence, "off");
   assert.equal(adaptiveDefaults.workspaceGuard, false);
-  assert.equal(adaptiveDefaults.handoffSealChildren, false);
-  assert.equal(adaptiveDefaults.postUpgradeLock, false);
-  assert.equal(adaptiveDefaults.journalMode, "off");
   assert.equal(adaptiveDefaults.projectHistoryIndex, false);
-  assert.equal(adaptiveDefaults.memoryDisclosure, "off");
-  assert.equal(adaptiveDefaults.memoryInplaceSupersession, "off");
-  assert.equal(adaptiveDefaults.archivalHint, false);
-  assert.equal(adaptiveDefaults.preDeliveryReview, "off");
-  assert.equal(adaptiveDefaults.inferenceFrames, false);
-  assert.equal(adaptiveDefaults.peerCommunication, "off");
   assert.equal(adaptiveDefaults.defaultTimeoutMs, 120_000);
   assert.equal(adaptiveDefaults.maxTimeoutMs, 600_000);
   assert.equal(adaptiveDefaults.tokenBudgetBasis, "non_cached");
+
+  // Legacy removed flags in existing config files must load cleanly without throwing.
+  const legacy = parseAdaptiveOptions({
+    peerCommunication: "off",
+    preDeliveryReview: "off",
+    inferenceFrames: false,
+    journalMode: "off",
+    memoryDisclosure: "off",
+    memoryInplaceSupersession: "off",
+    verificationEvidence: "off",
+    handoffSealChildren: false,
+    postUpgradeLock: false,
+    archivalHint: false,
+  });
+  assert.equal(legacy.workspaceGuard, false);
+  assert.equal(legacy.projectHistoryIndex, false);
 
   assert.throws(() => parseAdaptiveOptions({ maxConcurrency: 0 }), /maxConcurrency/);
   assert.throws(() => parseAdaptiveOptions({ subagentWorkspace: "unsafe" }), /subagentWorkspace/);
@@ -317,6 +312,14 @@ test("5. compute tools, rawUsage stripping, waitHint, truncatedInReasoning, and 
   assert.equal(doneWait.agents[0].status, "completed");
   assert.equal(doneWait.agents[0].usage.rawUsage, undefined);
 
+  // Verify cancel records endedAt (not finishedAt).
+  const spawned2 = JSON.parse((await tools.spawn_agent.execute("s2", { resourceId: "google/flash", objective: "cancellable" }, undefined, undefined, ctx)).content[0].text);
+  const cancelled = JSON.parse((await tools.cancel_agent.execute("x2", { agentId: spawned2.agentId }, undefined, undefined, ctx)).content[0].text);
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(typeof cancelled.endedAt, "number");
+  assert.equal(cancelled.finishedAt, undefined);
+  releaseAgent();
+
   ctx.model = modelB;
   await emit("model_select", {}, ctx);
   assert.equal(handle.telemetrySnapshot(ctx).activeController, "google/flash");
@@ -408,10 +411,9 @@ test("7. action observer, workspace guard, verification ledger, and assessEviden
   assert.equal(ledger.assess(id1.digest).validity, "stale_after_edit");
 });
 
-test("8. memory store FTS5/CJK, provenance, hard delete, diagnostics, indexer, aggregation, recall, disclosure, inplace supersession", async (t) => {
+test("8. memory store FTS5/CJK, provenance, hard delete, diagnostics, indexer, aggregation, and recall", async (t) => {
   const store = new MemoryStore(":memory:");
   t.after(() => store.close());
-  const rtCtx = { projectId: "p1", actor: "runtime", actorRole: "runtime" };
   const rootCtx = { projectId: "p1", actor: "openai/gpt-4.1", actorRole: "root", provider: "openai", sessionId: "s1" };
   assert.throws(() => store.write({ projectId: "p1", kind: "observation", title: "o", body: "b" }, rootCtx), MemoryAuthorityError);
   assert.ok(redactSensitiveText("token=sk-1234567890abcdefghijklmnop").includes("[REDACTED"));
@@ -433,20 +435,9 @@ test("8. memory store FTS5/CJK, provenance, hard delete, diagnostics, indexer, a
   assert.equal(s2.diagnostics.cached, true);
   assert.equal(s2.diagnostics.repeated, true);
 
-  const sup = new InplaceSupersessionTracker("mark_only", store);
-  sup.noteRead("call-1", d1.id, 1);
-  const rewritten = sup.rewriteMessages([{ role: "toolResult", toolCallId: "call-1", content: [{ type: "text", text: "old" }] }], rootCtx);
-  assert.match(rewritten[0].content[0].text, /SUPERSEDED/);
-
   const beforeDel = store.deletionRevision;
   assert.equal(store.delete(d1.id, rootCtx), true);
   assert.equal(store.deletionRevision, beforeDel + 1);
-  const dropped = sup.rewriteMessages([
-    { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "memory_read" }] },
-    { role: "toolResult", toolCallId: "call-1", content: [{ type: "text", text: "old" }] },
-  ], rootCtx);
-  assert.equal(dropped.length, 1);
-  assert.equal(dropped[0].content.length, 0);
 
   const indexer = new DeterministicIndexer(store, "p1", { indexObservations: true });
   indexer.indexTraceEvent({ traceId: "tr", spanId: "sp1", taskId: "s1", resourceId: "google/flash", type: "consult", startedAt: 0, endedAt: 120, status: "completed", usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 } }, true);
@@ -456,14 +447,7 @@ test("8. memory store FTS5/CJK, provenance, hard delete, diagnostics, indexer, a
   assert.equal(agg.smallSampleWarning, true);
   assert.equal(agg.rows[0].resourceId, "google/flash");
 
-  const journal = new SessionJournalCapture(new SessionJournalStore(store), "p1");
-  journal.captureMessage({ role: "assistant", content: [{ type: "thinking", thinking: "secret-thought" }, { type: "text", text: "visible answer" }] }, { sessionId: "s1" });
-  const jHits = store.searchJournalFts("visible", rtCtx, 5);
-  assert.equal(jHits.length, 1);
-  assert.ok(!jHits[0].entry.content.includes("secret-thought"));
-
   assert.ok(new MemoryRecall(store).recall("策略", rootCtx, 4).length >= 1);
-  assert.match(new MemoryDisclosure(store).render("counts", "", rootCtx), /records=/);
 });
 
 test("9. ProjectHistoryIndex O+G+J rebuild, ACL fail-closed, source-balanced BM25, and +/-1 neighbor read", (t) => {
@@ -476,9 +460,10 @@ test("9. ProjectHistoryIndex O+G+J rebuild, ACL fail-closed, source-balanced BM2
   execFileSync("git", ["commit", "-m", "init adaptive alpha"], { cwd, stdio: "ignore" });
 
   const sessionsDir = join(agent, "sessions");
-  mkdirSync(sessionsDir, { recursive: true });
+  const nestedSessionsDir = join(sessionsDir, "encoded-cwd");
+  mkdirSync(nestedSessionsDir, { recursive: true });
   writeFileSync(
-    join(sessionsDir, "sess-1.jsonl"),
+    join(nestedSessionsDir, "sess-1.jsonl"),
     [
       JSON.stringify({ id: "m1", type: "message", message: { role: "user", content: [{ type: "text", text: "alpha step one" }] } }),
       JSON.stringify({ id: "m2-sib", parentId: "m1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "sibling noise alpha" }] } }),
@@ -520,34 +505,9 @@ test("9. ProjectHistoryIndex O+G+J rebuild, ACL fail-closed, source-balanced BM2
   assert.equal(deniedRead.status, "unavailable");
 });
 
-test("10. experimental features, /adaptive command, workbench, and TelemetryTracker.adaptive", async (t) => {
+test("10. /adaptive command, workbench, and TelemetryTracker.adaptive", async (t) => {
   const { cwd, data } = makeTempEnv(t);
-  const mailbox = new PeerMailboxCoordinator("root_star");
-  mailbox.registerPeer("t1", "root");
-  mailbox.registerPeer("t1", "agent-1");
-  assert.throws(() => mailbox.send({ taskId: "t1", controlVersion: 1, fromPeerId: "agent-1", toPeerId: "agent-2", content: "hi" }), PermissionError);
-  mailbox.send({ taskId: "t1", controlVersion: 1, fromPeerId: "agent-1", toPeerId: "root", content: "hello root" });
-  assert.equal((await mailbox.waitForMessages("t1", "root", 100)).length, 1);
-
-  const ledger = new VerificationLedger();
-  assert.equal(canTriggerPreDeliveryReview({ mode: "gate", taskId: "t1", ledger, remainingDeadlineMs: 10_000 }).ok, false);
-
-  const reg = new ResourceRegistry(modelsToResources([{ provider: "openai", id: "gpt-4.1", contextWindow: 128000, maxTokens: 4096, cost: { input: 2, output: 8 } }]));
-  const rt = new ComputeRuntime({
-    registry: reg,
-    budget: new RuntimeBudget({ maxConcurrency: 2, maxRequests: 10, maxAgents: 2, maxRecursion: 1, defaultTimeoutMs: 60_000 }),
-    executor: {
-      consult: async () => ({ summary: "NO_ISSUES", usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
-      spawn: async () => ({ sessionId: "s", summary: "ok", usage: {}, artifacts: [], evidence: [], unresolvedIssues: [] }),
-    },
-  });
-  const trace = new NullTraceRecorder();
-  const rev = new ReviewGate({ runtime: rt, trace, cwd });
-  assert.equal((await rev.review({ taskId: "t1", resourceId: "openai/gpt-4.1", objective: "x", remainingDeadlineMs: 10_000 })).status, "skipped");
-  const frame = new InferenceFrameRunner({ runtime: rt, trace, cwd });
-  assert.equal((await frame.run({ taskId: "t1", resourceId: "openai/gpt-4.1", objective: "summarize" })).status, "completed");
-
-  const { pi, commands, emit } = makeMockPi();
+  const { pi, commands, tools, emit } = makeMockPi();
   const tracker = new TelemetryTracker();
   const ctx = {
     cwd,
@@ -558,11 +518,15 @@ test("10. experimental features, /adaptive command, workbench, and TelemetryTrac
     isProjectTrusted: () => true,
     modelRegistry: { getAvailable: () => [ctx.model] },
   };
-  const handle = installAdaptive(pi, parseAdaptiveOptions({ projectHistoryIndex: true, preDeliveryReview: "tool_only", inferenceFrames: true, peerCommunication: "root_star" }), { cwd, baseDir: data });
+  const handle = installAdaptive(pi, parseAdaptiveOptions({ projectHistoryIndex: true }), { cwd, baseDir: data });
   t.after(() => handle.dispose());
   tracker.adaptive = (c) => handle.telemetrySnapshot(c);
   await emit("session_start", {}, ctx);
   assert.ok(commands.adaptive);
+  assert.equal(tools.list_peers, undefined);
+  assert.equal(tools.wait_messages, undefined);
+  assert.equal(tools.review_diff, undefined);
+  assert.equal(tools.run_frame, undefined);
   await commands.adaptive.handler("status", ctx);
   const panel = await handle.workbench(ctx, "list", "", (en) => en);
   assert.ok(panel.rows.some((r) => r.action === "section"));

@@ -9,6 +9,8 @@ import { branchRecords, findRecords, installMemory } from "./memory.ts";
 import { installModels } from "./models.ts";
 import { installPermissions } from "./permissions.ts";
 import { installQuota } from "./quota.ts";
+import { SharedProjectMemory } from "./shared-memory.ts";
+import { installSpillStore, SpillStore } from "./spill.ts";
 import workspace, { explorer, gitPanel, type Panel, type Translator } from "./workspace.ts";
 
 export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
@@ -22,9 +24,25 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
   installPermissions(pi, config.permissions);
   const todo = installTools(pi, config.tools);
   installCustomize(pi, config.customize);
-  const memory = config.memory.enabled ? installMemory(pi, config.memory.autoRecall) : undefined;
+  const spillStore = config.memory.enabled || config.models.mode !== "off"
+    ? new SpillStore({ workspaceCwd: process.cwd() })
+    : undefined;
+  const projectMemory = config.memory.enabled
+    ? new SharedProjectMemory({ cwd: process.cwd() })
+    : undefined;
+  if (projectMemory) {
+    pi.on("session_shutdown", () => projectMemory.dispose());
+  }
+  const memory = config.memory.enabled
+    ? installMemory(pi, config.memory.autoRecall, { projectMemory, spillStore })
+    : undefined;
+  if (spillStore && config.memory.enabled) {
+    installSpillStore(pi, spillStore, "branch_read");
+  } else if (spillStore && config.models.mode === "adaptive") {
+    installSpillStore(pi, spillStore, "memory_read");
+  }
   const history = config.history ? installHistory(pi) : undefined;
-  const models = installModels(pi, config.models, { tracker, clampThinkingLevel });
+  const models = installModels(pi, config.models, { tracker, clampThinkingLevel, spillStore });
   const refreshQuota = config.quota && tracker ? installQuota(pi, (ctx, rows, mode, provider, origin) => {
     tracker.mergeQuotas(rows, mode, provider, origin);
     tracker.emit(pi, ctx, true);

@@ -1,7 +1,6 @@
 import { mergePreservingUnknown } from "../../config-core.ts";
 import type { ComputeResource } from "./resources.ts";
 import type { UsageRecord } from "./usage.ts";
-import type { PeerMailboxCoordinator } from "./experimental.ts";
 
 export type Effort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type WorkspaceMode = "readonly" | "isolated" | "shared";
@@ -11,18 +10,7 @@ export type ComputeExposure = "full" | "compact";
 export type ResourceDescriptionMode = "full" | "minimal";
 export type TokenBudgetBasis = "non_cached" | "total";
 export type MemoryMode = "off" | "knowledge" | "observations" | "full" | "auto_recall";
-export type JournalMode = "off" | "refs" | "indexed";
-export type DisclosureMode = "off" | "counts" | "recall" | "entity_counts";
-export type InplaceSupersessionMode = "off" | "mark_only" | "replace_value";
 export type RecallDelivery = "system" | "message";
-export type VerificationEvidenceMode = "off" | "summary";
-export type PreDeliveryReviewMode = "off" | "tool_only" | "gate";
-export type PeerCommunicationMode =
-  | "off"
-  | "terminal_only"
-  | "bidirectional"
-  | "root_star"
-  | "all_directed";
 
 export interface SpawnContextSpec {
   files?: string[];
@@ -57,14 +45,6 @@ export interface SpawnValidationInput {
   context?: SpawnContextSpec;
 }
 
-export interface SpawnPeerContext {
-  taskId: string;
-  peerId: string;
-  controlVersion: number;
-  mailbox: PeerMailboxCoordinator;
-  disableSideChannels?: boolean;
-}
-
 export interface SpawnInput {
   agentId: string;
   taskId?: string;
@@ -89,7 +69,6 @@ export interface SpawnInput {
   onPartialSummary?: (summary: string) => void;
   onPartialArtifacts?: (artifacts: string[], evidence: string[]) => void;
   onMessageChannel?: (channel: AgentMessageChannel) => void;
-  peerContext?: SpawnPeerContext;
 }
 
 export interface SpawnOutput {
@@ -126,21 +105,11 @@ export interface AdaptiveOptions {
   subagentWorkspace: WorkspaceMode;
   recoveryLimit: number;
   workspaceGuard: boolean;
-  handoffSealChildren: boolean;
-  postUpgradeLock: boolean;
   telemetryEnabled: boolean;
   indexObservations: boolean;
-  verificationEvidence: VerificationEvidenceMode;
   memoryMode: MemoryMode;
-  journalMode: JournalMode;
   projectHistoryIndex: boolean;
-  memoryDisclosure: DisclosureMode;
-  memoryInplaceSupersession: InplaceSupersessionMode;
   recallDelivery: RecallDelivery;
-  archivalHint: boolean;
-  preDeliveryReview: PreDeliveryReviewMode;
-  inferenceFrames: boolean;
-  peerCommunication: PeerCommunicationMode;
 }
 
 export const adaptiveDefaults: AdaptiveOptions = {
@@ -162,21 +131,11 @@ export const adaptiveDefaults: AdaptiveOptions = {
   subagentWorkspace: "readonly",
   recoveryLimit: 1,
   workspaceGuard: false,
-  handoffSealChildren: false,
-  postUpgradeLock: false,
   telemetryEnabled: true,
   indexObservations: true,
-  verificationEvidence: "off",
   memoryMode: "full",
-  journalMode: "off",
   projectHistoryIndex: false,
-  memoryDisclosure: "off",
-  memoryInplaceSupersession: "off",
   recallDelivery: "message",
-  archivalHint: false,
-  preDeliveryReview: "off",
-  inferenceFrames: false,
-  peerCommunication: "off",
 };
 
 export interface AdaptiveAgentSummary {
@@ -343,29 +302,11 @@ export function parseAdaptiveOptions(raw: unknown): AdaptiveOptions {
   opts.subagentWorkspace = checkEnum(opts.subagentWorkspace, ["readonly", "isolated", "shared"], "subagentWorkspace");
   opts.recoveryLimit = checkInt(opts.recoveryLimit, 0, 5, "recoveryLimit");
   opts.workspaceGuard = checkBool(opts.workspaceGuard, "workspaceGuard");
-  opts.handoffSealChildren = checkBool(opts.handoffSealChildren, "handoffSealChildren");
-  opts.postUpgradeLock = checkBool(opts.postUpgradeLock, "postUpgradeLock");
   opts.telemetryEnabled = checkBool(opts.telemetryEnabled, "telemetryEnabled");
   opts.indexObservations = checkBool(opts.indexObservations, "indexObservations");
-  opts.verificationEvidence = checkEnum(opts.verificationEvidence, ["off", "summary"], "verificationEvidence");
   opts.memoryMode = checkEnum(opts.memoryMode, ["off", "knowledge", "observations", "full", "auto_recall"], "memoryMode");
-  opts.journalMode = checkEnum(opts.journalMode, ["off", "refs", "indexed"], "journalMode");
   opts.projectHistoryIndex = checkBool(opts.projectHistoryIndex, "projectHistoryIndex");
-  opts.memoryDisclosure = checkEnum(opts.memoryDisclosure, ["off", "counts", "recall", "entity_counts"], "memoryDisclosure");
-  opts.memoryInplaceSupersession = checkEnum(
-    opts.memoryInplaceSupersession,
-    ["off", "mark_only", "replace_value"],
-    "memoryInplaceSupersession",
-  );
   opts.recallDelivery = checkEnum(opts.recallDelivery, ["system", "message"], "recallDelivery");
-  opts.archivalHint = checkBool(opts.archivalHint, "archivalHint");
-  opts.preDeliveryReview = checkEnum(opts.preDeliveryReview, ["off", "tool_only", "gate"], "preDeliveryReview");
-  opts.inferenceFrames = checkBool(opts.inferenceFrames, "inferenceFrames");
-  opts.peerCommunication = checkEnum(
-    opts.peerCommunication,
-    ["off", "terminal_only", "bidirectional", "root_star", "all_directed"],
-    "peerCommunication",
-  );
   return opts;
 }
 

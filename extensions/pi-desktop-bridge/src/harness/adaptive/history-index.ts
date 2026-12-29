@@ -423,28 +423,48 @@ export class ProjectHistoryIndex {
         }
       }
 
-      // 3. J: Pi session JSONL files along active parentId chain.
+      // 3. J: Pi session JSONL files along active parentId chain (recursively traversing per-cwd subdirs).
       if (this.#sessionsDir && existsSync(this.#sessionsDir)) {
-        let entries: string[] = [];
-        try {
-          entries = readdirSync(this.#sessionsDir).filter((name) => name.endsWith(".jsonl")).sort();
-        } catch {
-          entries = [];
-        }
-        for (const name of entries.slice(-30)) {
-          const full = join(this.#sessionsDir, name);
-          const messages = parseSessionJsonlChain(full);
+        const collected: Array<{ full: string; relKey: string; mtimeMs: number }> = [];
+        const walkSessions = (dir: string, relPrefix: string, depth: number): void => {
+          if (depth > 3) return;
+          let items;
+          try {
+            items = readdirSync(dir, { withFileTypes: true });
+          } catch {
+            return;
+          }
+          for (const item of items) {
+            if (item.isSymbolicLink()) continue;
+            const full = join(dir, item.name);
+            const relKey = relPrefix ? `${relPrefix}/${item.name}` : item.name;
+            if (item.isDirectory()) {
+              walkSessions(full, relKey, depth + 1);
+            } else if (item.isFile() && item.name.endsWith(".jsonl")) {
+              try {
+                const st = statSync(full);
+                collected.push({ full, relKey, mtimeMs: st.mtimeMs });
+              } catch {
+                // Skip unreadable file.
+              }
+            }
+          }
+        };
+        walkSessions(this.#sessionsDir, "", 0);
+        collected.sort((a, b) => b.mtimeMs - a.mtimeMs || a.relKey.localeCompare(b.relKey));
+        for (const item of collected.slice(0, 40)) {
+          const messages = parseSessionJsonlChain(item.full);
           if (messages.length === 0) continue;
-          const rev = sha(String(messages.length) + name, 12);
+          const rev = sha(String(messages.length) + item.relKey, 12);
           let seq = 0;
           for (const msg of messages) {
             for (const piece of chunkWithOverlap(msg.text)) {
               add({
-                segmentId: segmentIdFor("session", name, seq, rev),
+                segmentId: segmentIdFor("session", item.relKey, seq, rev),
                 source: "session",
-                sourceKey: name,
+                sourceKey: item.relKey,
                 seq: seq++,
-                title: `session ${name} (${msg.role})`,
+                title: `session ${item.relKey} (${msg.role})`,
                 text: piece,
                 sourceRevision: rev,
                 policyRevision: POLICY_REVISION,

@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { ArtifactStore } from "./context-pack.ts";
 import { BudgetExceededError, CancelledError, PermissionError, ProviderError, TimeoutError } from "./errors.ts";
-import { formatPeerMessagesForModel } from "./experimental.ts";
 import type { ResolvedAdaptivePaths } from "./paths.ts";
 import { clampEffort, type ClampThinkingFn } from "./resources.ts";
 import type {
@@ -300,16 +299,6 @@ export class PiAdaptiveExecutor implements ComputeExecutor {
             content: `[Runtime notice] ~${Math.round((elapsed / timeoutMs) * 100)}% of your subagent time budget (${Math.round(timeoutMs / 1000)}s) has elapsed. Stop broad exploration and wrap up with your current verified findings.`,
             timestamp: Date.now(),
           });
-        }
-        if (input.peerContext) {
-          const drained = input.peerContext.mailbox.drain(input.peerContext.taskId, input.peerContext.peerId);
-          if (drained.length > 0) {
-            msgs.push({
-              role: "user",
-              content: formatPeerMessagesForModel(drained),
-              timestamp: Date.now(),
-            });
-          }
         }
         return { messages: msgs };
       });

@@ -17,7 +17,6 @@ import {
   RuntimeError,
   TimeoutError,
 } from "./errors.ts";
-import type { PeerMailboxCoordinator } from "./experimental.ts";
 import {
   TaskControlManager,
   type HandoffCheckpoint,
@@ -126,9 +125,6 @@ export interface ComputeRuntimeOptions {
   envelope?: TaskEnvelopeTracker;
   control?: TaskControlManager;
   artifacts?: ArtifactStore;
-  peerMailbox?: PeerMailboxCoordinator;
-  handoffSealChildren?: boolean;
-  postUpgradeLock?: boolean;
   clampFn?: ClampThinkingFn;
   onSetEffort?: (effort: Effort) => void;
   validateHandoffPolicy?: (request: HandoffRequest) => { ok: true } | { ok: false; reason: string };
@@ -150,10 +146,8 @@ export class ComputeRuntime {
   readonly envelope?: TaskEnvelopeTracker;
   readonly control: TaskControlManager;
   readonly artifacts?: ArtifactStore;
-  readonly peerMailbox?: PeerMailboxCoordinator;
   readonly #options: ComputeRuntimeOptions;
   readonly #agents = new Map<string, InternalAgentRecord>();
-  readonly #sealedTasks = new Set<string>();
   #nextAgentSeq = 1;
 
   constructor(options: ComputeRuntimeOptions) {
@@ -165,7 +159,6 @@ export class ComputeRuntime {
     if (options.envelope) this.envelope = options.envelope;
     this.control = options.control ?? new TaskControlManager();
     if (options.artifacts) this.artifacts = options.artifacts;
-    if (options.peerMailbox) this.peerMailbox = options.peerMailbox;
   }
 
   #emitTrace(event: Omit<TraceEvent, "traceId">): TraceEvent {
@@ -401,9 +394,6 @@ export class ComputeRuntime {
     limits?: { maxRequests?: number; maxTokens?: number; timeoutMs?: number };
     expectedControlVersion?: number;
   }): AgentView {
-    if (this.#options.handoffSealChildren && this.#sealedTasks.has(input.taskId)) {
-      throw new ControlConflictError(`Task '${input.taskId}' is sealed after handoff; spawning new children is blocked`);
-    }
     if (input.expectedControlVersion !== undefined) {
       this.control.assertActiveController(input.taskId, input.expectedControlVersion);
     }
@@ -465,11 +455,6 @@ export class ComputeRuntime {
       controlVersion,
     };
 
-    if (this.peerMailbox) {
-      this.peerMailbox.registerPeer(input.taskId, "root");
-      this.peerMailbox.registerPeer(input.taskId, agentId);
-    }
-
     const timer = setTimeout(() => {
       controller.abort(new TimeoutError(effectiveTimeoutMs));
     }, effectiveTimeoutMs);
@@ -524,16 +509,6 @@ export class ComputeRuntime {
           onMessageChannel: (channel) => {
             record.channel = channel;
           },
-          ...(this.peerMailbox
-            ? {
-                peerContext: {
-                  taskId: input.taskId,
-                  peerId: agentId,
-                  controlVersion,
-                  mailbox: this.peerMailbox,
-                },
-              }
-            : {}),
         });
 
         meter.complete(out.usage);
@@ -675,7 +650,7 @@ export class ComputeRuntime {
     if (!rec) throw new AgentNotFoundError(agentId);
     if (rec.view.status === "running" || rec.view.status === "queued") {
       rec.view.status = "cancelled";
-      rec.view.finishedAt = Date.now();
+      rec.view.endedAt = Date.now();
       rec.controller.abort(new CancelledError(reason));
     }
     return structuredClone(rec.view);
@@ -719,22 +694,10 @@ export class ComputeRuntime {
         throw new PermissionError(`Handoff rejected by policy: ${verdict.reason}`);
       }
     }
-    if (this.#options.postUpgradeLock) {
-      const st = this.control.getState(request.taskId);
-      if (st.activeControllerId && st.activeControllerId !== resource.id) {
-        const policy = this.#options.validateHandoffPolicy?.(request);
-        if (policy && !policy.ok) {
-          throw new PermissionError(`Post-upgrade lock rejected handoff: ${policy.reason}`);
-        }
-      }
-    }
     const startedAt = Date.now();
     const result = await this.control.transfer(request, this.budget.snapshot(), async (checkpoint) => {
       if (this.#options.onHandoff) await this.#options.onHandoff(checkpoint);
     });
-    if (this.#options.handoffSealChildren) {
-      this.#sealedTasks.add(request.taskId);
-    }
     this.#emitTrace({
       spanId: randomUUID(),
       taskId: request.taskId,

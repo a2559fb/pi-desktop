@@ -1302,3 +1302,78 @@ test("side question executes read-only workspace tools and blocks sensitive path
   assert.equal(transcript[0].steps[0].toolCalls[1].isError, true);
   assert.doesNotMatch(JSON.stringify(seenToolOutputs), /SECRET_TOKEN=nope/);
 });
+
+test("shared tree-memory mirrors branch notes to project FTS5 and supports project scope", async t => {
+  const { SharedProjectMemory } = await import("../src/harness/shared-memory.ts");
+  const { ctx, pi, cwd, dir, tools } = harness(t);
+  const baseDir = join(dir, "shared-runtime");
+  const sessionsDir = join(dir, "sessions");
+  mkdirSync(sessionsDir, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["config", "user.email", "t@example.invalid"], { cwd });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd });
+  writeFileSync(join(cwd, "guide.md"), "# Guide\n\nShared memory zircon token documentation.\n");
+  execFileSync("git", ["add", "guide.md"], { cwd });
+  execFileSync("git", ["commit", "-q", "-m", "add guide"], { cwd });
+
+  const projectMemory = new SharedProjectMemory({ cwd, baseDir, sessionsDir });
+  t.after(() => projectMemory.dispose());
+  const run = installMemory(pi, false, { projectMemory });
+
+  await run(ctx, "save", "Decision: adopt shared quartz index for branch notes");
+  const projOnly = await tools.branch_search.execute("s1", { query: "quartz", scope: "project" }, undefined, undefined, ctx);
+  assert.match(projOnly.content[0].text, /\[project:knowledge project:[^\]]+\]/);
+  assert.match(projOnly.content[0].text, /quartz/);
+
+  const match = /\[project:knowledge project:([^\]]+)\]/.exec(projOnly.content[0].text);
+  assert.ok(match);
+  const seg = await tools.branch_read.execute("r1", { id: `project:${match[1]}` }, undefined, undefined, ctx);
+  assert.match(seg.content[0].text, /shared quartz index/);
+
+  const allScope = await tools.branch_search.execute("s2", { query: "zircon", scope: "all" }, undefined, undefined, ctx);
+  assert.match(allScope.content[0].text, /zircon/);
+});
+
+test("spill store offloads oversized tool outputs, paginates via branch_read, and never persists secrets", async t => {
+  const { SpillStore, SPILL_THRESHOLD_BYTES, installSpillStore } = await import("../src/harness/spill.ts");
+  const { ctx, pi, cwd, dir, events, tools } = harness(t);
+
+  // Inside-workspace baseDir must disable the store safely.
+  const unsafe = new SpillStore({ baseDir: join(cwd, "inside-spill"), workspaceCwd: cwd });
+  assert.equal(unsafe.enabled, false);
+  assert.equal(unsafe.write("bash", "x".repeat(SPILL_THRESHOLD_BYTES + 100)), undefined);
+
+  const store = new SpillStore({ baseDir: join(dir, "spill"), workspaceCwd: cwd });
+  assert.equal(store.enabled, true);
+  installMemory(pi, false, { spillStore: store });
+  installSpillStore(pi, store, "branch_read");
+
+  // Sensitive oversized output must never be written to spill storage.
+  const secretPayload = "sk-1234567890abcdef123456 " + "z".repeat(SPILL_THRESHOLD_BYTES + 500);
+  const secretRes = await events.tool_result({ toolName: "bash", content: [{ type: "text", text: secretPayload }] });
+  assert.equal(secretRes, undefined);
+
+  // Non-sensitive oversized output is spilled and readable in chunks via branch_read.
+  const big = "HEAD_MARK_" + "a".repeat(SPILL_THRESHOLD_BYTES) + "_TAIL_MARK";
+  const spilled = await events.tool_result({ toolName: "bash", content: [{ type: "text", text: big }] });
+  assert.ok(spilled?.content?.[0]?.text);
+  assert.match(spilled.content[0].text, /HEAD_MARK_/);
+  assert.match(spilled.content[0].text, /_TAIL_MARK/);
+  assert.match(spilled.content[0].text, /spill:[a-f0-9-]+/i);
+
+  const idMatch = /(spill:[a-f0-9-]+)/i.exec(spilled.content[0].text);
+  assert.ok(idMatch);
+  const spillId = idMatch[1];
+
+  // Reading via branch_read itself must NOT re-spill.
+  const bypass = await events.tool_result({ toolName: "branch_read", content: [{ type: "text", text: big }] });
+  assert.equal(bypass, undefined);
+
+  const page1 = await tools.branch_read.execute("p1", { id: spillId, offset: 0, limit: 20 }, undefined, undefined, ctx);
+  assert.match(page1.content[0].text, /characters 0-20/);
+  assert.match(page1.content[0].text, /HEAD_MARK_/);
+  assert.match(page1.content[0].text, /Continue with offset 20/);
+
+  const pageLast = await tools.branch_read.execute("p2", { id: spillId, offset: big.length - 10, limit: 50 }, undefined, undefined, ctx);
+  assert.match(pageLast.content[0].text, /_TAIL_MARK/);
+});

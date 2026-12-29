@@ -302,7 +302,6 @@ export interface VerificationAssessment {
 
 export class VerificationLedger {
   readonly #records: VerificationRecord[] = [];
-  readonly #preDeliveryReviewed = new Map<string, string>();
   #currentDigest: string;
   #digestComplete: boolean;
   #editsSinceLatest = 0;
@@ -391,14 +390,6 @@ export class VerificationLedger {
     const pass = this.latestPassingPublicCheck();
     if (!pass) return false;
     return pass.digestComplete && pass.workspaceDigest === currentDigest && this.#editsSinceLatest === 0;
-  }
-
-  markPreDeliveryReview(taskId: string, digest = this.#currentDigest): void {
-    this.#preDeliveryReviewed.set(taskId, digest);
-  }
-
-  hasPreDeliveryReview(taskId: string, digest = this.#currentDigest): boolean {
-    return this.#preDeliveryReviewed.get(taskId) === digest;
   }
 
   assess(currentDigest = this.#currentDigest): VerificationAssessment {

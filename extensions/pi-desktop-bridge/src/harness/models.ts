@@ -22,6 +22,7 @@ export interface ModelOptions {
 export interface ModelsRuntime extends RoutingRuntime {
   adaptiveExecutor?: ComputeExecutor;
   adaptiveBaseDir?: string;
+  spillStore?: import("./spill.ts").SpillStore;
 }
 const instructions: Record<string, string> = {
   plan: "Work as a planning and architecture specialist. Clarify constraints, identify dependencies and risks, and produce a practical implementation plan. You cannot use tools or inspect a workspace.",
@@ -237,6 +238,7 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
       ...(runtime?.adaptiveBaseDir ? { baseDir: runtime.adaptiveBaseDir } : {}),
       ...(runtime?.adaptiveExecutor ? { executor: runtime.adaptiveExecutor } : {}),
       ...(runtime?.clampThinkingLevel ? { clampThinkingLevel: runtime.clampThinkingLevel } : {}),
+      ...(runtime?.spillStore ? { spillStore: runtime.spillStore } : {}),
       getLiveQuotas: () => runtime?.tracker?.quotas ?? [],
     });
     if (runtime?.tracker) {

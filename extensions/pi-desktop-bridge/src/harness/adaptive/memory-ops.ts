@@ -10,7 +10,6 @@ import {
   type MemoryStore,
 } from "./memory-store.ts";
 import type { Evaluation, TraceEvent } from "./telemetry.ts";
-import type { DisclosureMode, InplaceSupersessionMode } from "./types.ts";
 import { nonCachedTokens } from "./usage.ts";
 
 export const SNIPPET_MAX_CHARS = 520;
@@ -671,117 +670,6 @@ export class MemoryRecall {
   }
 }
 
-export class MemoryDisclosure {
-  readonly #store: MemoryStore;
-  readonly #recall: MemoryRecall;
-
-  constructor(store: MemoryStore) {
-    this.#store = store;
-    this.#recall = new MemoryRecall(store);
-  }
-
-  render(mode: DisclosureMode, query: string, ctx: MemoryAccessContext): string {
-    if (mode === "off") return "";
-    if (mode === "counts") {
-      const stats = this.#store.stats(ctx.projectId);
-      return `[Memory available] records=${stats.recordCount}, observations=${stats.observationCount}, evaluations=${stats.evaluationCount}, journal=${stats.journalCount}. Use memory_search/memory_read when relevant.`;
-    }
-    if (mode === "entity_counts") {
-      const records = this.#store.listAuthorizedRecords(ctx, { limit: 200 });
-      const counts = new Map<string, number>();
-      for (const rec of records) {
-        for (const entity of rec.entities) counts.set(entity, (counts.get(entity) ?? 0) + 1);
-      }
-      const top = [...counts.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 8)
-        .map(([k, v]) => `${k}(${v})`);
-      return top.length > 0
-        ? `[Memory entities] ${top.join(", ")}. Use memory_search/memory_read to inspect.`
-        : "";
-    }
-    const items = this.#recall.recall(query, ctx, 5);
-    return this.#recall.formatBrief(items, 1200);
-  }
-}
-
-/**
- * Opt-in outbound context rewriter (never mutates SQLite) that annotates or replaces
- * stale `memory_read` tool results and drops hard-deleted `memory_read` pairs.
- */
-export class InplaceSupersessionTracker {
-  readonly #mode: InplaceSupersessionMode;
-  readonly #store: MemoryStore;
-  readonly #readsByCallId = new Map<string, { recordId: string; revision: number }>();
-
-  constructor(mode: InplaceSupersessionMode, store: MemoryStore) {
-    this.#mode = mode;
-    this.#store = store;
-  }
-
-  noteRead(callId: string, recordId: string, revision: number): void {
-    if (this.#mode === "off") return;
-    this.#readsByCallId.set(callId, { recordId, revision });
-  }
-
-  rewriteMessages(messages: unknown[], ctx: MemoryAccessContext): unknown[] {
-    if (this.#mode === "off" || this.#readsByCallId.size === 0) return messages;
-    const deletedCallIds = new Set<string>();
-    const out: unknown[] = [];
-
-    for (const msg of messages) {
-      if (!msg || typeof msg !== "object") {
-        out.push(msg);
-        continue;
-      }
-      const m = msg as Record<string, unknown>;
-      if (m.role === "toolResult" && typeof m.toolCallId === "string" && this.#readsByCallId.has(m.toolCallId)) {
-        const tracked = this.#readsByCallId.get(m.toolCallId)!;
-        const current = this.#store.getRaw(tracked.recordId);
-        if (!current || !canReadRecord(current, ctx)) {
-          deletedCallIds.add(m.toolCallId);
-          continue;
-        }
-        if (current.revision !== tracked.revision || current.epistemicStatus === "superseded") {
-          const clone = structuredClone(m);
-          const note = current.supersededById
-            ? `[SUPERSEDED by ${current.supersededById}]`
-            : `[UPDATED to revision ${current.revision}]`;
-          if (this.#mode === "replace_value") {
-            clone.content = [
-              {
-                type: "text",
-                text: `${note}\n${JSON.stringify({ id: current.id, revision: current.revision, title: current.title, body: current.body, epistemicStatus: current.epistemicStatus })}`,
-              },
-            ];
-          } else {
-            const existing = Array.isArray(clone.content) ? clone.content : [];
-            clone.content = [{ type: "text", text: `${note} Call memory_read(${current.id}) for current value.` }, ...existing];
-          }
-          out.push(clone);
-          continue;
-        }
-      }
-      out.push(msg);
-    }
-
-    if (deletedCallIds.size === 0) return out;
-    return out.map((msg) => {
-      if (!msg || typeof msg !== "object") return msg;
-      const m = msg as Record<string, unknown>;
-      if (m.role !== "assistant" || !Array.isArray(m.content)) return msg;
-      const filtered = m.content.filter((part) => {
-        if (!part || typeof part !== "object") return true;
-        const p = part as Record<string, unknown>;
-        return !(p.type === "toolCall" && typeof p.id === "string" && deletedCallIds.has(p.id));
-      });
-      return filtered.length === m.content.length ? msg : { ...m, content: filtered };
-    });
-  }
-}
-
 export function buildMemoryFtsHelperCheck(query: string): string {
   return buildSafeFtsQuery(query, "OR");
 }
-
-export type { JournalEntry };
