@@ -336,6 +336,7 @@ export struct TreeNodeItem {
     checkpoint: bool,
     entry-id: string,
     label: string,
+    label-preview: string,
     label-long: bool,
     role: string,
     kind: string, // "message" | "process" | "checkpoint" | "memory" | "compaction" | "entry"
@@ -349,6 +350,7 @@ export struct TreeNodeItem {
 export struct TodoDisplayItem {
     text: string,
     done: bool,
+    status: string, // "pending" | "in_progress" | "completed"
 }
 
 export struct CommandDialogItem {

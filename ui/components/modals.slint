@@ -325,13 +325,24 @@ export component TodoProgress inherits Rectangle {
                         VerticalLayout {
                             alignment: start; padding-top: 2px;
                             Rectangle {
-                                width: 13px; height: 13px; border-radius: 3px;
-                                background: item.done ? Theme.accent-solid : transparent;
-                                border-width: item.done ? 0px : 1px; border-color: Theme.border-strong;
+                                width: 13px; height: 13px;
+                                border-radius: item.status == "in_progress" ? 6.5px : 3px;
+                                background: item.done ? Theme.accent-solid : (item.status == "in_progress" ? Theme.accent-soft : transparent);
+                                border-width: item.done ? 0px : 1px;
+                                border-color: item.status == "in_progress" ? Theme.accent : Theme.border-strong;
                                 if item.done : Image { x: 2px; y: 2px; width: 9px; height: 9px; source: @image-url("../../assets/icons/check.svg"); colorize: Theme.accent-fg; image-fit: contain; }
+                                if !item.done && item.status == "in_progress" : Rectangle { x: 4px; y: 4px; width: 5px; height: 5px; border-radius: 2.5px; background: Theme.accent; }
                             }
                         }
-                        Text { text: item.text; color: item.done ? Theme.text-muted : Theme.text-secondary; font-size: 12.5px; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+                        Text {
+                            text: item.text;
+                            color: item.done ? Theme.text-muted : (item.status == "in_progress" ? Theme.text-primary : Theme.text-secondary);
+                            font-size: 12.5px;
+                            font-weight: item.status == "in_progress" ? Theme.weight-medium : Theme.weight-regular;
+                            wrap: word-wrap;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
                     }
                 }
             }
@@ -570,10 +581,11 @@ export component SessionTreeModal inherits Rectangle {
                                         }
                                     }
                                     if !row.details-open : Text {
-                                        text: n.label != "" ? n.label : n.process-summary;
+                                        text: n.label-preview != "" ? n.label-preview : (n.label != "" ? n.label : n.process-summary);
                                         min-width: 0px;
                                         horizontal-stretch: 1;
                                         horizontal-alignment: left;
+                                        max-lines: 1;
                                         font-size: row.is-message ? 13.5px : 12.5px;
                                         color: row.is-message ? Theme.text-primary : Theme.text-secondary;
                                         overflow: elide;
@@ -650,6 +662,7 @@ export component SessionTreeModal inherits Rectangle {
                                                     if !detail-open : Text {
                                                         text: item.summary != "" ? item.summary : (item.detail != "" ? item.detail : item.title);
                                                         min-width: 0px; horizontal-stretch: 1; horizontal-alignment: left;
+                                                        max-lines: 1;
                                                         font-family: item.kind == "tool" ? Theme.font-mono : "";
                                                         font-size: 11.5px; color: Theme.text-muted;
                                                         overflow: elide; vertical-alignment: center;

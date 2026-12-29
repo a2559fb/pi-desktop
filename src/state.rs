@@ -33,7 +33,7 @@ pub struct ToolCallState {
     pub expanded: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ChatMessageState {
     pub id: String,
     pub role: String, // "user", "assistant", "bash", "compaction", "branch", "custom"
@@ -231,7 +231,7 @@ pub struct SessionViewState {
     pub retry_note: Option<String>,
     pub draft_text: String,
     pub attachments: Vec<PendingAttachment>,
-    pub todos: Vec<(String, bool)>,
+    pub todos: Vec<(String, bool, String)>,
 }
 
 /// Whether each assistant entry on the current branch was produced while the
@@ -1467,27 +1467,31 @@ pub fn format_clock_time(ts_ms: i64) -> String {
 }
 
 /// Exact 3-tier fallback for thinking header preview:
-/// 1) thinking summary -> 2) first line of raw thinking (expandable) -> 3) "Thinking…" / "Thought"
+/// 1) thinking summary -> 2) space-joined raw thinking -> 3) "Thinking…" / "Thought"
 pub fn format_thinking_preview(msg: &ChatMessageState) -> (String, bool) {
+    let raw = msg.thinking.trim();
+    let lines: Vec<&str> = raw
+        .split(['\r', '\n', '\u{2028}', '\u{2029}'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let compact = lines.join(" ");
     let summary = msg.thinking_summary.trim();
     if !summary.is_empty() {
-        return (summary.to_string(), !msg.thinking.trim().is_empty());
+        let can_expand =
+            !raw.is_empty() && (lines.len() > 1 || compact != summary || raw.chars().count() > 96);
+        return (summary.to_string(), can_expand);
     }
-    let raw = msg.thinking.trim();
     if !raw.is_empty() {
-        let compact: String = raw
-            .split(['\r', '\n', '\u{2028}', '\u{2029}'])
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("");
+        let char_count = compact.chars().count();
         let truncated: String = compact.chars().take(96).collect();
-        let preview = if compact.chars().count() > 96 {
+        let preview = if char_count > 96 {
             format!("{truncated}…")
         } else {
             truncated
         };
-        return (preview, true);
+        let can_expand = lines.len() > 1 || char_count > 96;
+        return (preview, can_expand);
     }
     if msg.is_streaming && msg.has_thinking_block {
         return ("Thinking…".to_string(), false);
@@ -1678,6 +1682,11 @@ pub struct AppState {
     pub control_dialogs: Vec<ExtensionUiRequest>,
     pub analytics: BridgeAnalyticsData,
     pub analytics_range: String,
+    pub analytics_custom_start: String,
+    pub analytics_custom_end: String,
+    pub analytics_custom_from_ms: Option<i64>,
+    pub analytics_custom_to_ms: Option<i64>,
+    pub analytics_custom_error: String,
     pub analytics_cwd: String,
     pub analytics_cache: HashMap<(String, String), (std::time::Instant, BridgeAnalyticsData)>,
     pub analytics_req_seq: u64,
@@ -1728,6 +1737,11 @@ impl Default for AppState {
             control_dialogs: Vec::new(),
             analytics: BridgeAnalyticsData::default(),
             analytics_range: "30d".to_string(),
+            analytics_custom_start: String::new(),
+            analytics_custom_end: String::new(),
+            analytics_custom_from_ms: None,
+            analytics_custom_to_ms: None,
+            analytics_custom_error: String::new(),
             analytics_cwd: String::new(),
             analytics_cache: HashMap::new(),
             analytics_req_seq: 0,

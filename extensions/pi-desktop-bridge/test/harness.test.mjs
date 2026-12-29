@@ -42,7 +42,13 @@ function harness(t) {
     appendEntry: (customType, data) => append({ type: "custom", customType, data }),
     appendUsage: record => append({ type: "usage", ...record }),
     getSessionName: () => name, setSessionName: value => { name = value; },
-    exec: async (exe, args, options) => ({ code: 0, stdout: execFileSync(exe, args, { cwd: options.cwd, encoding: "utf8" }), stderr: "" }),
+    exec: async (exe, args, options) => {
+      try {
+        return { code: 0, stdout: execFileSync(exe, args, { cwd: options.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), stderr: "" };
+      } catch (err) {
+        return { code: err?.status ?? 1, stdout: String(err?.stdout ?? ""), stderr: String(err?.stderr ?? "") };
+      }
+    },
   };
   const ctx = {
     cwd, hasUI: true, isProjectTrusted: () => true, isIdle: () => true,
@@ -392,6 +398,9 @@ test("adaptive delegation, side context, title and adaptive-pi runtime", async t
   assert.ok(tools.get_resources && tools.consult_model && tools.spawn_agent && tools.handoff && tools.memory_search);
   assert.equal(tools.subagent, undefined);
   assert.equal(tools.harness_consult, undefined);
+  await events.before_agent_start({ prompt: "hello" }, ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pi.getSessionName(), "Title");
   append({type:"message", message:{role:"user",content:"hello"}});
   const longReply = "START-" + "x".repeat(3000) + "-END";
   append({type:"message", message:{role:"assistant",stopReason:"stop",content:[{type:"text",text:longReply},{type:"thinking",thinking:"hidden"}]}});
@@ -1185,4 +1194,111 @@ test("orchestrator default is restored on empty session_start even when enabledM
   await events.session_start({}, ctx);
   assert.equal(selectedModel.provider, "fixture");
   assert.equal(selectedModel.id, "main");
+});
+
+test("todo tool replaces full checklist with statuses and adds prompt guideline", async t => {
+  const { installTools } = await import("../src/harness/tools.ts");
+  const { ctx, pi, events, tools, notifications } = harness(t);
+  await installTools(pi, { ask: false, todo: true });
+  const opts = { promptGuidelines: [] };
+  events.before_agent_start({ systemPromptOptions: opts });
+  assert.ok(opts.promptGuidelines.some(g => g.includes("todo")));
+
+  const r1 = await tools.todo.execute("t1", {
+    todos: [
+      { content: "Inspect code", status: "completed" },
+      { content: "Implement fix", status: "in_progress" },
+      { content: "Run tests", status: "pending" },
+    ],
+  }, undefined, undefined, ctx);
+  assert.equal(r1.details.todos.length, 3);
+  assert.equal(r1.details.todos[0].status, "completed");
+  assert.equal(r1.details.todos[0].done, true);
+  assert.equal(r1.details.todos[1].status, "in_progress");
+  assert.equal(r1.details.todos[1].done, false);
+  assert.ok(notifications.at(-1).startsWith("todo-progress:"));
+  const r2 = await tools.todo.execute("t2", { todos: [] }, undefined, undefined, ctx);
+  assert.equal(r2.details.todos.length, 0);
+});
+
+test("git panel handles non-git single and multi-folder workspaces gently", async t => {
+  const { gitPanel } = await import("../src/harness/workspace.ts");
+  const { ctx, pi, cwd, agent, dir } = harness(t);
+  const second = join(dir, "second");
+  mkdirSync(second);
+  const run = gitPanel(pi, { files: false, git: true, terminal: false });
+
+  // Single non-git folder returns gentle non-throwing panel
+  const single = await run(ctx, "git", "", (en) => en);
+  assert.match(single.text, /not a Git repository/i);
+  assert.deepEqual(single.rows, []);
+
+  // Multi-folder workspace with non-git folder preserves root and allows git:back
+  const { workspaceSuffix } = await import("../src/harness/workspace.ts");
+  const ws = join(agent, "pi-desktop-workspaces", `ws${workspaceSuffix(cwd)}`);
+  mkdirSync(ws, { recursive: true });
+  symlinkSync(cwd, join(ws, "alpha"));
+  symlinkSync(second, join(ws, "beta"));
+  writeFileSync(join(agent, "pi-desktop.json"), JSON.stringify({
+    projects: { [cwd]: {}, [second]: { parent: cwd } },
+  }));
+  const multiCtx = { ...ctx, cwd: ws };
+  const picker = await run(multiCtx, "git", "", (en) => en);
+  assert.equal(picker.rows.length, 2);
+  assert.ok(picker.rows.every(r => r.detail === "Not a Git repo"));
+  const selected = await run(multiCtx, "git:select", "beta", (en) => en);
+  assert.equal(selected.root, "beta");
+  assert.match(selected.text, /not a Git repository/i);
+  const back = await run(multiCtx, "git:back", "", (en) => en);
+  assert.equal(back.root, "");
+  assert.equal(back.rows.length, 2);
+});
+
+test("side question executes read-only workspace tools and blocks sensitive paths", async t => {
+  const { ctx, pi, cwd, dir } = harness(t);
+  writeFileSync(join(cwd, "README.txt"), "project marker 42");
+  writeFileSync(join(cwd, ".env"), "SECRET_TOKEN=nope");
+  const models = [{ id: "side-m", provider: "fixture", api: "openai", contextWindow: 8192, maxTokens: 4096, cost: { input: 0, output: 0 } }];
+  ctx.model = models[0];
+  ctx.scopedModels = [];
+  let callCount = 0;
+  const seenToolOutputs = [];
+  ctx.modelRegistry = {
+    getAvailable: () => models,
+    complete: async (_model, context) => {
+      callCount++;
+      if (callCount === 1) {
+        assert.ok(context.tools?.some(t => t.name === "read_file"));
+        return {
+          provider: "fixture", model: "side-m", stopReason: "toolUse",
+          usage: { input: 1, output: 1, totalTokens: 2 },
+          content: [
+            { type: "thinking", thinking: "Need to inspect README and verify secret block." },
+            { type: "toolCall", id: "c1", name: "read_file", arguments: { path: "README.txt" } },
+            { type: "toolCall", id: "c2", name: "read_file", arguments: { path: ".env" } },
+          ],
+        };
+      }
+      for (const m of context.messages) {
+        if (m.role === "toolResult") seenToolOutputs.push(m);
+      }
+      return {
+        provider: "fixture", model: "side-m", stopReason: "stop",
+        usage: { input: 1, output: 1, totalTokens: 2 },
+        content: [{ type: "text", text: "README says marker 42" }],
+      };
+    },
+  };
+  const opts = parseHarness({ models: { mode: "off", side: true, title: false, roles: { side: "fixture/side-m" } } }).models;
+  const run = installModels(pi, opts, { adaptiveBaseDir: join(dir, "unused") });
+  const reply = await run(ctx, "side", "what is in README?");
+  assert.match(reply, /marker 42/);
+  const transcript = JSON.parse(await run(ctx, "transcript", ""));
+  assert.equal(transcript.length, 1);
+  assert.equal(transcript[0].steps.length, 1);
+  assert.equal(transcript[0].steps[0].toolCalls.length, 2);
+  assert.equal(transcript[0].steps[0].toolCalls[0].isError, false);
+  assert.match(transcript[0].steps[0].toolCalls[0].output, /project marker 42/);
+  assert.equal(transcript[0].steps[0].toolCalls[1].isError, true);
+  assert.doesNotMatch(JSON.stringify(seenToolOutputs), /SECRET_TOKEN=nope/);
 });

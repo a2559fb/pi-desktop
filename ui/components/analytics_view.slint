@@ -1,6 +1,6 @@
 import { Theme, Interaction } from "../theme.slint";
 import { BreakdownRowItem, DailyMetricBar, StatusKvItem } from "../types.slint";
-import { ActionButton, SectionCard, SimpleProgressBar, TagBadge, ScrollView } from "common.slint";
+import { ActionButton, FlatInput, SectionCard, SimpleProgressBar, TagBadge, ScrollView } from "common.slint";
 
 component KpiCard inherits Rectangle {
     in property <string> label;
@@ -42,6 +42,9 @@ component KpiCard inherits Rectangle {
 
 export component AnalyticsView inherits Rectangle {
     in property <string> selected-range: "30d";
+    in-out property <string> custom-start: "";
+    in-out property <string> custom-end: "";
+    in property <string> custom-error: "";
     in property <bool> is-loading: false;
     in property <string> kpi-cost-value: "$0.000";
     in property <string> kpi-cost-sub: "";
@@ -64,6 +67,7 @@ export component AnalyticsView inherits Rectangle {
     in property <[BreakdownRowItem]> top-tools;
 
     callback range-changed(string);
+    callback apply-custom-range(string, string);
     callback refresh;
 
     vertical-stretch: 1;
@@ -126,12 +130,47 @@ export component AnalyticsView inherits Rectangle {
                             }
                         }
                     }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("24H"); active: root.selected-range == "24h"; subtle: root.selected-range != "24h"; clicked => { root.range-changed("24h"); } } }
                     VerticalLayout { alignment: center; ActionButton { label: @tr("Today"); active: root.selected-range == "today"; subtle: root.selected-range != "today"; clicked => { root.range-changed("today"); } } }
                     VerticalLayout { alignment: center; ActionButton { label: @tr("7D"); active: root.selected-range == "7d"; subtle: root.selected-range != "7d"; clicked => { root.range-changed("7d"); } } }
                     VerticalLayout { alignment: center; ActionButton { label: @tr("30D"); active: root.selected-range == "30d"; subtle: root.selected-range != "30d"; clicked => { root.range-changed("30d"); } } }
                     VerticalLayout { alignment: center; ActionButton { label: @tr("All"); active: root.selected-range == "all"; subtle: root.selected-range != "all"; clicked => { root.range-changed("all"); } } }
+                    VerticalLayout { alignment: center; ActionButton { label: @tr("Custom"); active: root.selected-range == "custom"; subtle: root.selected-range != "custom"; clicked => { root.range-changed("custom"); } } }
                     Rectangle { width: 4px; }
                     VerticalLayout { alignment: center; ActionButton { label: @tr("Refresh"); has-icon: true; icon: @image-url("../../assets/icons/refresh.svg"); icon-size: 13px; clicked => { root.refresh(); } } }
+                }
+            }
+
+            if root.selected-range == "custom" : VerticalLayout {
+                spacing: Theme.space-xs;
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    alignment: start;
+                    Text { text: @tr("From"); font-size: Theme.text-sm; color: Theme.text-secondary; vertical-alignment: center; }
+                    FlatInput {
+                        width: 196px;
+                        text <=> root.custom-start;
+                        placeholder: "YYYY-MM-DD / HH:MM";
+                        accepted(v) => { root.apply-custom-range(root.custom-start, root.custom-end); }
+                    }
+                    Text { text: @tr("To"); font-size: Theme.text-sm; color: Theme.text-secondary; vertical-alignment: center; }
+                    FlatInput {
+                        width: 196px;
+                        text <=> root.custom-end;
+                        placeholder: "YYYY-MM-DD / HH:MM";
+                        accepted(v) => { root.apply-custom-range(root.custom-start, root.custom-end); }
+                    }
+                    ActionButton {
+                        label: @tr("Apply");
+                        primary: true;
+                        clicked => { root.apply-custom-range(root.custom-start, root.custom-end); }
+                    }
+                }
+                if root.custom-error != "" : Text {
+                    text: root.custom-error;
+                    font-size: Theme.text-xs;
+                    color: Theme.error;
                 }
             }
 

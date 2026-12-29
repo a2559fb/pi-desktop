@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, opendir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { agentDir, envTranslator, readHarness, type HarnessOptions } from "./config.ts";
@@ -9,7 +9,9 @@ export interface Row { label: string; action: string; value: string; detail?: st
 export interface GitRef { label: string; kind: "head" | "local" | "remote" | "tag" }
 export interface GitCommit { hash: string; short: string; subject: string; author: string; date: string; refs: GitRef[] }
 export interface GitInfo { repo: string; branch: string; staged: number; changes: number; commits: GitCommit[] }
-export interface Panel { text: string; rows?: Row[]; actions?: Row[]; root?: string; side?: {question:string; answer:string; thinking?:string; model?:string}[]; git?: GitInfo }
+export interface SideToolCall { id: string; name: string; argsJson: string; argsSummary: string; output: string; isError: boolean; durationMs: number }
+export interface SideStep { thinking: string; toolCalls: SideToolCall[] }
+export interface Panel { text: string; rows?: Row[]; actions?: Row[]; root?: string; side?: {question:string; answer:string; thinking?:string; model?:string; steps?:SideStep[]}[]; git?: GitInfo }
 export type Translator = (en: string, zh: string) => string;
 const denied = /^(?:\.{1,2}|\.git|\.pi|\.ssh|\.gnupg|\.env(?:\..*)?|auth\.json|credentials?(?:\..*)?|id_(?:rsa|ed25519)|.*\.(?:p12|pem|key))$/i;
 function allowed(name: string) {
@@ -98,12 +100,18 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
     if (!config.git || !ctx.isProjectTrusted()) throw new Error(t("Enable Git and trust the project", "请先启用 Git 并信任此项目"));
     const roots = await workspaceRoots(ctx.cwd);
     const multi = !roots.has("");
-    if (action === "git:back") { root = ""; return multi ? {text:t("Choose a repository folder", "选择仓库文件夹"),root:"",rows:[...roots.keys()].map(label=>({label,action:"git:select",value:label}))} : list(t); }
+    const folderRows = (): Row[] => [...roots.entries()].map(([label, folderPath]) => ({
+      label,
+      action: "git:select",
+      value: label,
+      detail: existsSync(join(folderPath, ".git")) ? "Git" : t("Not a Git repo", "非 Git 仓库"),
+    }));
+    if (action === "git:back") { root = ""; return multi ? {text:t("Choose a repository folder", "选择仓库文件夹"),root:"",rows:folderRows()} : list(t); }
     if (action === "git:select") {
       if (!roots.has(input)) throw new Error(t("Unknown workspace folder", "未知的项目文件夹"));
       root = input;
     }
-    if (multi && !root) return {text:t("Choose a repository folder", "选择仓库文件夹"), root:"", rows:[...roots.keys()].map(label=>({label,action:"git:select",value:label}))};
+    if (multi && !root) return {text:t("Choose a repository folder", "选择仓库文件夹"), root:"", rows:folderRows()};
     if (!roots.has(root)) root = roots.keys().next().value!;
     const cwd = roots.get(root)!;
     const row = (label:string, op:string, value="", detail=""):Row => ({label,action:`git:${op}`,value,detail});
@@ -113,7 +121,25 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       if (result.code !== 0) throw new Error(t(`Git ${args[0]} failed (${result.code})`, `Git ${args[0]} 执行失败（退出码 ${result.code}）`));
       return result.stdout;
     };
-    if ((await git("rev-parse","--show-prefix")).trim()) throw new Error(t("Open the Git root folder", "请打开 Git 仓库根目录"));
+    let prefix = "";
+    try {
+      prefix = (await git("rev-parse","--show-prefix")).trim();
+    } catch {
+      return {
+        text: t("This folder is not a Git repository", "当前目录不是 Git 仓库"),
+        root,
+        rows: [],
+        actions: [],
+      };
+    }
+    if (prefix) {
+      return {
+        text: t("Open the Git repository root folder to manage changes", "请打开 Git 仓库根目录以管理更改"),
+        root,
+        rows: [],
+        actions: [],
+      };
+    }
     const relative = (value:string) => root && value.startsWith(`${root}/`) ? value.slice(root.length+1) : value;
     const [area, op="list"] = action.split(":");
     if (area === "git" && (op === "diff" || op === "index")) {

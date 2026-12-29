@@ -18,7 +18,6 @@ enum Event {
 struct Shell {
     tx: channel::SyncSender<Event>,
     alive: Arc<AtomicBool>,
-    last: Arc<StdMutex<Vec<TerminalRun>>>,
 }
 impl Drop for Shell {
     fn drop(&mut self) {
@@ -28,30 +27,22 @@ impl Drop for Shell {
 }
 struct TerminalSession {
     active: String,
-    next: usize,
     names: Vec<String>,
 }
 impl Default for TerminalSession {
     fn default() -> Self {
         Self {
             active: "1".into(),
-            next: 1,
             names: vec!["1".into()],
         }
     }
 }
 impl TerminalSession {
-    fn create(&mut self) -> String {
-        self.next += 1;
-        self.active = self.next.to_string();
-        self.names.push(self.active.clone());
-        self.active.clone()
-    }
+    #[cfg(test)]
     fn remove(&mut self, key: &str) {
         self.names.retain(|n| n != key);
         if self.names.is_empty() {
             self.names.push("1".into());
-            self.next = self.next.max(1);
         }
         if self.active == key {
             self.active = self.names[0].clone();
@@ -180,61 +171,15 @@ fn post(
         }
     });
 }
-fn cached_runs(shells: &HashMap<String, Shell>, key: &str) -> Vec<TerminalRun> {
-    shells
-        .get(key)
-        .and_then(|s| s.last.lock().ok().map(|f| f.clone()))
-        .unwrap_or_default()
-}
-
 fn shell_command() -> CommandBuilder {
     #[cfg(unix)]
     if let Ok(shell) = std::env::var("SHELL") {
         let path = std::path::Path::new(shell.trim());
         if path.is_file() {
-            let mut cmd = CommandBuilder::new(path);
-            match path.file_name().and_then(|v| v.to_str()).unwrap_or("") {
-                "bash" => {
-                    cmd.arg("--noprofile");
-                    cmd.arg("--norc");
-                    cmd.arg("-i");
-                }
-                "zsh" => {
-                    cmd.arg("-f");
-                    cmd.arg("-i");
-                }
-                _ => {}
-            }
-            return cmd;
+            return CommandBuilder::new(path);
         }
     }
     CommandBuilder::new_default_prog()
-}
-
-fn shell_prompt(shell: &str) -> &'static str {
-    // zsh treats a bare `%` as a prompt escape. `%%` is a literal percent;
-    // bash, sh and other POSIX shells must receive the unescaped form.
-    if std::path::Path::new(shell)
-        .file_name()
-        .and_then(|name| name.to_str())
-        == Some("zsh")
-    {
-        "%% "
-    } else {
-        "% "
-    }
-}
-
-fn configure_prompt(cmd: &mut CommandBuilder) {
-    #[cfg(unix)]
-    let prompt = std::env::var("SHELL")
-        .ok()
-        .map(|shell| shell_prompt(&shell))
-        .unwrap_or("% ");
-    #[cfg(not(unix))]
-    let prompt = "% ";
-    cmd.env("PS1", prompt);
-    cmd.env("PROMPT", prompt);
 }
 
 fn run(
@@ -249,12 +194,9 @@ fn run(
     cache: Arc<StdMutex<Vec<TerminalRun>>>,
 ) -> anyhow::Result<()> {
     let pair = native_pty_system().openpty(initial)?;
-    // Keep the default prompt compact without editing user startup files.
-    // new_default_prog() must not receive arguments; use an explicit shell path.
     let mut cmd = shell_command();
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
-    configure_prompt(&mut cmd);
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
     let mut child = pair.slave.spawn_command(cmd)?;
@@ -410,63 +352,14 @@ pub(super) fn bind(ui: &MainWindow) {
                 u.set_workbench_terminals(model);
             }
         };
-        let show_cached = |u: &MainWindow, runs: Vec<TerminalRun>| {
-            if runs.is_empty() {
-                u.set_terminal_runs(ModelRc::default());
-            } else if let Some(model) = update_vec_model_in_place(&u.get_terminal_runs(), runs) {
-                u.set_terminal_runs(model);
-            }
-        };
-        if op == "new" {
-            state.create();
+        if op == "new" || op == "switch" || op == "close" {
+            return;
+        } else if op == "kill" {
+            state.active = "1".into();
+            state.names = vec!["1".into()];
+            shells.remove(&format!("{session}\01"));
             sync_tabs(&u, &state);
             u.set_terminal_runs(ModelRc::default());
-            op = "open".into();
-            text = String::new();
-        } else if op == "switch" {
-            let selected = text.split(' ').next_back().unwrap_or("1").to_string();
-            if !state.names.iter().any(|n| n == &selected) {
-                return;
-            }
-            state.active = selected;
-            sync_tabs(&u, &state);
-            let key = format!("{session}\0{}", state.active);
-            show_cached(&u, cached_runs(&shells, &key));
-            if let Some(shell) = shells.get(&key) {
-                let _ = shell
-                    .tx
-                    .try_send(Event::Input("open".into(), "".into(), a, b));
-                return;
-            }
-            op = "open".into();
-            text = String::new();
-        } else if op == "kill" || op == "close" {
-            let old = if op == "close" {
-                text.split(' ')
-                    .next_back()
-                    .unwrap_or(&state.active)
-                    .to_string()
-            } else {
-                state.active.clone()
-            };
-            if !state.names.iter().any(|n| n == &old) {
-                return;
-            }
-            let was_active = state.active == old;
-            shells.remove(&format!("{session}\0{old}"));
-            state.remove(&old);
-            sync_tabs(&u, &state);
-            if !was_active {
-                return;
-            }
-            let key = format!("{session}\0{}", state.active);
-            show_cached(&u, cached_runs(&shells, &key));
-            if let Some(shell) = shells.get(&key) {
-                let _ = shell
-                    .tx
-                    .try_send(Event::Input("open".into(), "".into(), a, b));
-                return;
-            }
             op = "open".into();
             text = String::new();
         }
@@ -492,7 +385,6 @@ pub(super) fn bind(ui: &MainWindow) {
             Shell {
                 tx: tx.clone(),
                 alive: alive.clone(),
-                last: cache.clone(),
             },
         );
         let weak = weak.clone();
@@ -524,16 +416,27 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     #[test]
-    fn shell_command_does_not_panic_with_shell_flags() {
+    fn shell_command_uses_default_shell_without_prompt_overrides() {
         let cmd = shell_command();
-        let _ = cmd.get_argv();
+        // No forced rc/profile/prompt flags should be injected into user's default shell.
+        let argv: Vec<String> = cmd
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        for forbidden in ["--noprofile", "--norc", "-f"] {
+            assert!(
+                !argv.iter().any(|a| a == forbidden),
+                "unexpected arg {forbidden} in {argv:?}"
+            );
+        }
+        assert!(cmd.get_env("PS1").is_none());
+        assert!(cmd.get_env("PROMPT").is_none());
     }
     #[test]
     fn terminal_session_keeps_at_least_one_instance() {
         let mut state = TerminalSession::default();
-        let second = state.create();
-        assert_eq!(second, "2");
-        state.remove("2");
+        assert_eq!(state.names, vec!["1"]);
         assert_eq!(state.active, "1");
         state.remove("1");
         assert_eq!(state.names, vec!["1"]);
@@ -541,14 +444,13 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
-    fn compact_shell_spawns_and_reads_input() {
+    fn default_shell_spawns_and_reads_input() {
         let dir = std::env::temp_dir().join(format!("pi-shell-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let pair = native_pty_system().openpty(size(80, 24)).unwrap();
         let mut cmd = shell_command();
         cmd.cwd(&dir);
         cmd.env("TERM", "xterm-256color");
-        configure_prompt(&mut cmd);
         let mut shell = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
         let mut input = pair.master.take_writer().unwrap();
@@ -562,21 +464,7 @@ mod tests {
                 }
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut prompt = Vec::new();
-        while Instant::now() < deadline && !String::from_utf8_lossy(&prompt).contains("% ") {
-            if let Ok(part) = rx.recv_timeout(Duration::from_millis(100)) {
-                prompt.extend(part);
-            }
-        }
-        let mut screen = Parser::new(24, 80, 0);
-        screen.process(&prompt);
-        assert!(
-            screen.screen().contents().contains("% "),
-            "interactive shell should display a prompt, got {:?}",
-            screen.screen().contents()
-        );
-        input.write_all(b"printf 'shell-ok\n'\n").unwrap();
+        input.write_all(b"printf 'shell-%s\\n' ok\n").unwrap();
         input.flush().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut data = Vec::new();
@@ -596,7 +484,7 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
-    fn compact_shell_prompt_reaches_terminal_frame() {
+    fn default_shell_output_reaches_terminal_frame() {
         let dir = std::env::temp_dir().join(format!("pi-shell-frame-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let (tx, rx) = channel::sync_channel(256);
@@ -619,31 +507,30 @@ mod tests {
                 thread_cache,
             )
         });
-        let wait_for_frame = |suffix: &str| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let mut rows = vec![String::new(); 24];
-                for run in cache.lock().unwrap().iter() {
-                    rows[run.row as usize].push_str(&run.text);
-                }
-                let contents = rows.join("\n").trim_end_matches('\n').to_owned();
-                if contents.ends_with(suffix) || Instant::now() >= deadline {
-                    return contents;
-                }
-                thread::sleep(Duration::from_millis(25));
+        let sent = input.send(Event::Input(
+            "key".into(),
+            "printf 'frame-%s\\n' ok\n".into(),
+            0,
+            0,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut contents = String::new();
+        while Instant::now() < deadline {
+            let mut rows = vec![String::new(); 24];
+            for run in cache.lock().unwrap().iter() {
+                rows[run.row as usize].push_str(&run.text);
             }
-        };
-        let initial = wait_for_frame("% ");
-        // The output marker must not also occur in the echoed command.
-        let command = "printf 'frame-%s\\n' ok\n";
-        let sent = input.send(Event::Input("key".into(), command.into(), 0, 0));
-        let after = wait_for_frame("frame-ok\n% ");
+            contents = rows.join("\n");
+            if contents.contains("frame-ok") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         let _ = input.send(Event::End);
         handle.join().unwrap().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         sent.unwrap();
-        assert!(initial.ends_with("% "), "initial frame: {initial:?}");
-        assert!(after.ends_with("frame-ok\n% "), "after command: {after:?}");
+        assert!(contents.contains("frame-ok"), "frame: {contents:?}");
     }
 
     #[cfg(unix)]

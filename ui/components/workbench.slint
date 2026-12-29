@@ -1,6 +1,6 @@
 import { ChatTurnItem, GitCommitItem, WorkbenchRow } from "../types.slint";
 import { Theme, Interaction, TooltipHub } from "../theme.slint";
-import { IconButton, ActionButton, FlatInput, FlatTextArea, ScrollView } from "common.slint";
+import { ActionButton, EmptyStateHint, FlatInput, FlatTextArea, IconButton, ScrollView } from "common.slint";
 import { Terminal, TerminalRun } from "terminal.slint";
 import { MessageList } from "message_list.slint";
 import { Composer } from "composer.slint";
@@ -120,28 +120,10 @@ export component Workbench inherits Rectangle {
                 height: 30px; spacing: 4px;
                 if root.tab == "terminal" : HorizontalLayout {
                     spacing: 4px; horizontal-stretch: 1;
-                    for id in root.terminals : Rectangle {
-                        property <bool> is-active: id == root.terminal-active;
-                        height: 28px; vertical-stretch: 0; border-radius: 7px;
-                        background: is-active ? Theme.bg-surface-active : (term-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
-                        border-width: 1px; border-color: is-active ? Theme.border-strong : Theme.border-subtle;
-                        term-ta := TouchArea {
-                            changed pressed => { Interaction.pointer-down = self.pressed; }
-                            mouse-cursor: pointer;
-                            clicked => { if (!is-active) { root.terminal-event("switch", id, 0, 0); } }
-                            HorizontalLayout {
-                                padding-left: 8px; padding-right: 3px; spacing: 3px;
-                                Text { text: @tr("Terminal") + " " + id; font-size: 11px; font-weight: is-active ? 600 : 400; color: is-active ? Theme.text-primary : Theme.text-muted; vertical-alignment: center; }
-                                VerticalLayout {
-                                    alignment: center;
-                                    IconButton { size: 18px; icon-size: 10px; icon: @image-url("../../assets/icons/x.svg"); tooltip: @tr("Close terminal"); clicked => { root.terminal-event("close", id, 0, 0); } }
-                                }
-                            }
-                        }
-                    }
+                    Text { text: @tr("Terminal"); color: Theme.text-primary; font-size: Theme.text-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                     VerticalLayout {
                         alignment: center;
-                        IconButton { icon: @image-url("../../assets/icons/plus.svg"); tooltip: @tr("New terminal"); clicked => { root.terminal-event("new", "", 0, 0); } }
+                        IconButton { icon: @image-url("../../assets/icons/refresh.svg"); tooltip: @tr("Restart terminal"); clicked => { root.terminal-event("kill", "", 0, 0); } }
                     }
                 }
                 if root.tab != "terminal" : HorizontalLayout {
@@ -319,7 +301,11 @@ export component Workbench inherits Rectangle {
                             }
                         }
                     }
-                    if root.showing-changes && root.rows.length == 0 : HorizontalLayout { padding: 8px; Text { text: @tr("No changes"); color: Theme.text-muted; font-size: Theme.text-sm; } }
+                    if root.tab == "files" && !root.busy && !root.failed && root.rows.length == 0 : EmptyStateHint { text: @tr("No files in this folder"); }
+                    if root.tab == "git" && !root.git-ready && !root.git-diff && !root.failed && !root.busy && root.rows.length == 0 : EmptyStateHint { text: root.output != "" ? root.output : @tr("This folder is not a Git repository"); }
+                    if root.showing-changes && !root.busy && root.rows.length == 0 : EmptyStateHint { text: @tr("No changes"); }
+                    if root.tab == "memory" && !root.editing && !root.busy && !root.failed && root.rows.length == 0 : EmptyStateHint { text: @tr("No saved notes yet"); }
+                    if root.tab == "adaptive" && !root.busy && !root.failed && root.rows.length == 0 : EmptyStateHint { text: @tr("No active adaptive tasks"); }
                     if root.busy && root.tab != "side" && root.rows.length == 0 : Text { text: @tr("Loading…"); color: Theme.text-muted; font-size: Theme.text-sm; }
                 }
             }
@@ -417,7 +403,7 @@ export component Workbench inherits Rectangle {
                     vertical-stretch: 1; min-width: 0px; side-mode: true;
                     background-color: Theme.bg-surface-elevated;
                     turns: root.side-turns;
-                    project-name: !root.failed && root.output != "" ? root.output : @tr("Ask about the visible conversation…");
+                    project-name: !root.failed && root.output != "" ? root.output : @tr("Ask about the conversation or project files…");
                     has-session: true;
                     loading: false;
                     copy-text(t) => { root.copy(t); }
@@ -432,7 +418,7 @@ export component Workbench inherits Rectangle {
                     load-older-turns => {}
                     chat-ready(seq) => {}
                 }
-                if root.busy : HorizontalLayout { padding-left: 8px; padding-bottom: 4px; Text { text: @tr("Answering from the visible conversation…"); color: Theme.text-muted; font-size: Theme.text-sm; } }
+                if root.busy : HorizontalLayout { padding-left: 8px; padding-bottom: 4px; Text { text: @tr("Answering…"); color: Theme.text-muted; font-size: Theme.text-sm; } }
             }
         }
         // A compact rounded composer with equal outer margins on every side.
@@ -444,7 +430,7 @@ export component Workbench inherits Rectangle {
                 x: 12px; y: 0px; width: parent.width - 24px;
                 minimal: true;
                 background-color: Theme.bg-surface-elevated;
-                placeholder: @tr("Ask about the visible conversation…");
+                placeholder: @tr("Ask about the conversation or project files…");
                 text: root.question;
                 has-session: true;
                 show-context: false;

@@ -2098,10 +2098,12 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         TodoDisplayItem {
             text: "Inspect layout".into(),
             done: true,
+            status: "completed".into(),
         },
         TodoDisplayItem {
             text: "Verify previews".into(),
             done: false,
+            status: "in_progress".into(),
         },
     ]))));
     render_frame_ppm(
@@ -2149,7 +2151,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                 entry_id: "".into(),
                 title: "思考".into(),
                 summary: "先核对主对话中的折叠方式，再调整会话树".into(),
-                detail: "先核对主对话中的折叠方式，再调整会话树：消息正文保持可见，思考与工具调用合并为一行过程摘要。".into(),
+                detail: "先核对主对话中的折叠方式，再调整会话树：消息正文保持可见，思考与工具调用合并为一行步骤摘要。".into(),
                 detail_long: true,
                 is_error: false,
                 checkpoint: false,
@@ -2206,16 +2208,16 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                 ..Default::default()
             },
             TreeNodeItem {
-                role: "过程".into(),
+                role: "活动".into(),
                 kind: "group".into(),
                 expanded,
-                process_summary: "过程 · 6 项".into(),
+                process_summary: "步骤 · 6 项".into(),
                 process_items: ModelRc::from(Rc::new(VecModel::from(vec![
                     TreeProcessItem {
                         kind: "thinking".into(),
                         entry_id: "assistant-process".into(),
                         title: "assistant".into(),
-                        summary: "过程 · 思考 · read · bash".into(),
+                        summary: "步骤 · 思考 · read · bash".into(),
                         ..Default::default()
                     },
                     process_items[0].clone(),
@@ -2249,10 +2251,10 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                 ..Default::default()
             },
             TreeNodeItem {
-                role: "过程".into(),
+                role: "活动".into(),
                 kind: "group".into(),
                 is_leaf: true,
-                process_summary: "过程 · 2 项".into(),
+                process_summary: "步骤 · 2 项".into(),
                 process_items: ModelRc::from(Rc::new(VecModel::from(process_only_items))),
                 ..Default::default()
             },

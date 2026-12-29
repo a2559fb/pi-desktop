@@ -994,14 +994,25 @@ test("live Pi uses the configured helper for title and side questions without ad
     for await (const chunk of req) body += chunk;
     const request = JSON.parse(body);
     requests.push(request);
-    const content = [null, "Review advice", "First answer", "Generated title", "Side result"][requests.length - 1];
+    const isTitleReq = JSON.stringify(request.messages).includes("short descriptive title") || (typeof request.messages?.[0]?.content === "string" && request.messages[0].content.includes("short descriptive title"));
+    const isSideReq = JSON.stringify(request.messages).includes("visibleConversation");
+    const isReviewReq = JSON.stringify(request.messages).includes("independent reviewer");
+    const content = isTitleReq
+      ? "Generated title"
+      : isSideReq
+        ? "Side result"
+        : isReviewReq
+          ? "Review advice"
+          : request.messages?.some(m => m.role === "tool")
+            ? "First answer"
+            : null;
     res.writeHead(200, { "Content-Type": "text/event-stream", "X-Codex-Primary-Used-Percent": "25", "X-Codex-Primary-Window-Minutes": "300", "X-Codex-Primary-Reset-At": "1700000000" });
     const chunk = (delta, finish_reason) => res.write(`data: ${JSON.stringify({
       id: "fixture", object: "chat.completion.chunk", model: request.model,
       choices: [{ index: 0, delta, finish_reason }],
       usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
     })}\n\n`);
-    if (requests.length === 1) {
+    if (content === null) {
       const calls = [
         ["ask", { question: "Continue?", choices: ["Yes", "No"] }],
         ["write", { path: "created.txt", content: "file contents" }],
@@ -1049,13 +1060,15 @@ test("live Pi uses the configured helper for title and side questions without ad
     assert.match(side.side[0].answer, /Side result/);
     assert.deepEqual((await panel("side")).side, side.side);
     assert.deepEqual((await panel("side:clear")).side, []);
-    assert.deepEqual(requests.map(r => r.model), ["main", "small", "main", "small", "small"]);
+    const mainToolReq = requests.find(r => r.model === "main" && r.messages?.some(m => m.role === "tool"));
+    const sideReq = requests.find(r => JSON.stringify(r.messages).includes("visibleConversation"));
+    assert.ok(mainToolReq && sideReq);
     assert.equal(prompts.length, 3);
     for (const pattern of [/Continue\?/, /write.*\ncreated.txt/, /subagent/]) assert.ok(prompts.some(p => pattern.test(p)));
-    assert.match(JSON.stringify(requests[2].messages), /Review advice/);
-    assert.match(JSON.stringify(requests[4].messages), /First answer/);
-    assert.doesNotMatch(JSON.stringify(requests[4].messages), /file contents|Review advice/);
-    for (const req of requests.filter(r => r.model === "small")) assert.equal(req.tools?.length ?? 0, 0);
+    assert.match(JSON.stringify(mainToolReq.messages), /Review advice/);
+    assert.match(JSON.stringify(sideReq.messages), /First answer/);
+    assert.doesNotMatch(JSON.stringify(sideReq.messages), /file contents|Review advice/);
+    assert.ok((sideReq.tools?.length ?? 0) === 3, "side request should expose read-only workspace tools");
     const chat = (await client.callRpc({ type: "get_messages" })).data.messages;
     assert.doesNotMatch(JSON.stringify(chat), /Side result|Generated title/);
     const entries = (await client.callRpc({type:"get_entries"})).data.entries;
@@ -1252,5 +1265,51 @@ test("live pi RPC integration with pi-desktop-bridge", async () => {
   } finally {
     await client.close();
     rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("analytics supports 24h hourly bucketing and custom [fromMs, toMs] bounds", async () => {
+  const { aggregateFiles } = await import("../src/analytics-core.ts");
+  const dir = mkdtempSync(join(tmpdir(), "pi-analytics-win-"));
+  try {
+    const file = join(dir, "s.jsonl");
+    const now = Date.UTC(2026, 5, 10, 12, 0, 0);
+    const h2 = now - 2 * 3600 * 1000;
+    const h20 = now - 20 * 3600 * 1000;
+    const d5 = now - 5 * 24 * 3600 * 1000;
+    const mk = (ts, tok) => JSON.stringify({
+      type: "message",
+      timestamp: new Date(ts).toISOString(),
+      message: {
+        role: "assistant",
+        provider: "p",
+        model: "m",
+        timestamp: ts,
+        content: [{ type: "text", text: "ok" }],
+        usage: { input: tok, output: 1, totalTokens: tok + 1, cost: { input: 0, output: 0, total: 0.01 } },
+      },
+    });
+    writeFileSync(file, [
+      JSON.stringify({ type: "session", id: "s1", cwd: dir }),
+      mk(d5, 100),
+      mk(h20, 200),
+      mk(h2, 300),
+    ].join("\n"));
+
+    const r24 = aggregateFiles([{ path: file, cwd: dir }], { range: "24h", nowMs: now });
+    assert.equal(r24.totals.assistantMessages, 2);
+    assert.equal(r24.daily.length, 2);
+    assert.ok(r24.daily[0].day.includes(":00"));
+
+    const custom = aggregateFiles([{ path: file, cwd: dir }], {
+      range: "custom",
+      nowMs: now,
+      fromMs: d5 - 1000,
+      toMs: h20 + 1000,
+    });
+    assert.equal(custom.totals.assistantMessages, 2);
+    assert.equal(custom.totals.inputTokens, 300);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

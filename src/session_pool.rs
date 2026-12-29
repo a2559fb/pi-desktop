@@ -441,12 +441,30 @@ impl SessionPool {
         cwd: Option<&str>,
         force: bool,
     ) -> Result<BridgeAnalyticsData> {
+        self.fetch_analytics_range(range, cwd, force, None, None)
+            .await
+    }
+
+    pub async fn fetch_analytics_range(
+        &self,
+        range: &str,
+        cwd: Option<&str>,
+        force: bool,
+        from_ms: Option<i64>,
+        to_ms: Option<i64>,
+    ) -> Result<BridgeAnalyticsData> {
         let ctrl = self.ensure_control().await?;
         let mut payload = json!({ "range": range, "force": force });
         if let Some(c) = cwd
             && !c.is_empty()
         {
             payload["cwd"] = Value::String(c.to_string());
+        }
+        if let Some(f) = from_ms {
+            payload["fromMs"] = json!(f);
+        }
+        if let Some(t) = to_ms {
+            payload["toMs"] = json!(t);
         }
         ctrl.call_bridge("analytics", Some(payload), Duration::from_secs(30))
             .await

@@ -57,6 +57,32 @@ struct GitRef {
 }
 
 #[derive(Default, Deserialize)]
+struct SideToolCall {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "argsJson")]
+    args_json: String,
+    #[serde(default, rename = "argsSummary")]
+    args_summary: String,
+    #[serde(default)]
+    output: String,
+    #[serde(default, rename = "isError")]
+    is_error: bool,
+    #[serde(default, rename = "durationMs")]
+    duration_ms: u64,
+}
+
+#[derive(Default, Deserialize)]
+struct SideStep {
+    #[serde(default)]
+    thinking: String,
+    #[serde(default, rename = "toolCalls")]
+    tool_calls: Vec<SideToolCall>,
+}
+
+#[derive(Default, Deserialize)]
 struct SideRow {
     question: String,
     answer: String,
@@ -64,6 +90,8 @@ struct SideRow {
     thinking: String,
     #[serde(default)]
     model: String,
+    #[serde(default)]
+    steps: Vec<SideStep>,
 }
 
 #[derive(Deserialize)]
@@ -380,37 +408,125 @@ impl Request {
                         .enumerate()
                         .map(|(index, item)| {
                             let mut segments: Vec<TurnSegmentItem> = Vec::new();
-                            if !item.thinking.trim().is_empty() {
-                                let preview: String = item
-                                    .thinking
-                                    .lines()
-                                    .next()
-                                    .unwrap_or("")
-                                    .chars()
-                                    .take(160)
-                                    .collect();
-                                let entry = WorkEntryItem {
+                            let mut work_entries: Vec<WorkEntryItem> = Vec::new();
+                            let mut all_tool_states: Vec<ToolCallState> = Vec::new();
+                            let mut has_any_thinking = false;
+                            if !item.steps.is_empty() {
+                                for (sidx, step) in item.steps.iter().enumerate() {
+                                    let raw_think = step.thinking.trim();
+                                    let mut fake_msg = ChatMessageState::default();
+                                    fake_msg.thinking = raw_think.to_string();
+                                    fake_msg.has_thinking_block = !raw_think.is_empty();
+                                    let (think_preview, think_expandable) =
+                                        format_thinking_preview(&fake_msg);
+                                    if !raw_think.is_empty() {
+                                        has_any_thinking = true;
+                                    }
+                                    let tool_items: Vec<ToolCallViewItem> = step
+                                        .tool_calls
+                                        .iter()
+                                        .map(|tc| {
+                                            all_tool_states.push(ToolCallState {
+                                                id: tc.id.clone(),
+                                                name: tc.name.clone(),
+                                                args_json: tc.args_json.clone(),
+                                                args_summary: tc.args_summary.clone(),
+                                                output: tc.output.clone(),
+                                                is_error: tc.is_error,
+                                                is_running: false,
+                                                is_preparing: false,
+                                                duration_ms: Some(tc.duration_ms),
+                                                expanded: false,
+                                            });
+                                            ToolCallViewItem {
+                                                id: tc.id.clone().into(),
+                                                name: tc.name.clone().into(),
+                                                args_summary: tc.args_summary.clone().into(),
+                                                args_json: tc.args_json.clone().into(),
+                                                output: tc.output.clone().into(),
+                                                duration_label: if tc.duration_ms > 0 {
+                                                    format_duration_short(tc.duration_ms).into()
+                                                } else {
+                                                    "".into()
+                                                },
+                                                is_error: tc.is_error,
+                                                is_running: false,
+                                                is_preparing: false,
+                                                expanded: false,
+                                            }
+                                        })
+                                        .collect();
+                                    if !raw_think.is_empty() || !tool_items.is_empty() {
+                                        work_entries.push(WorkEntryItem {
+                                            id: format!("side-step-{index}-{sidx}").into(),
+                                            has_thinking: !raw_think.is_empty(),
+                                            thinking_preview: to_slint_styled_text(
+                                                &think_preview,
+                                                &think_preview,
+                                            ),
+                                            thinking_blocks: ModelRc::from(Rc::new(
+                                                VecModel::from(if raw_think.is_empty() {
+                                                    Vec::new()
+                                                } else {
+                                                    super::markdown_blocks(raw_think)
+                                                }),
+                                            )),
+                                            thinking_can_expand: think_expandable,
+                                            thinking_expanded: false,
+                                            tool_calls: ModelRc::from(Rc::new(VecModel::from(
+                                                tool_items,
+                                            ))),
+                                            expanded: true,
+                                            can_expand: true,
+                                            ..Default::default()
+                                        });
+                                    }
+                                }
+                            } else if !item.thinking.trim().is_empty() {
+                                let raw_think = item.thinking.trim();
+                                let mut fake_msg = ChatMessageState::default();
+                                fake_msg.thinking = raw_think.to_string();
+                                fake_msg.has_thinking_block = true;
+                                let (think_preview, think_expandable) =
+                                    format_thinking_preview(&fake_msg);
+                                has_any_thinking = true;
+                                work_entries.push(WorkEntryItem {
                                     id: format!("side-think-{index}").into(),
                                     has_thinking: true,
-                                    thinking_preview: to_slint_styled_text(&preview, &preview),
+                                    thinking_preview: to_slint_styled_text(
+                                        &think_preview,
+                                        &think_preview,
+                                    ),
                                     thinking_blocks: ModelRc::from(Rc::new(VecModel::from(
-                                        super::markdown_blocks(&item.thinking),
+                                        super::markdown_blocks(raw_think),
                                     ))),
-                                    thinking_can_expand: true,
+                                    thinking_can_expand: think_expandable,
                                     thinking_expanded: false,
                                     expanded: true,
                                     can_expand: true,
                                     ..Default::default()
+                                });
+                            }
+                            if !work_entries.is_empty() {
+                                let summary = if !all_tool_states.is_empty() {
+                                    summarize_tool_calls_localized(
+                                        &all_tool_states,
+                                        crate::chinese_ui(),
+                                    )
+                                } else if has_any_thinking {
+                                    tr("Thought", "思考").to_string()
+                                } else {
+                                    tr("Steps", "步骤").to_string()
                                 };
                                 segments.push(TurnSegmentItem {
                                     id: format!("side-work-{index}").into(),
                                     kind: "work".into(),
-                                    work_summary: tr("Thought", "思考").into(),
+                                    work_summary: summary.into(),
                                     work_expanded: false,
                                     work_is_live: false,
-                                    work_entries: ModelRc::from(Rc::new(VecModel::from(vec![
-                                        entry,
-                                    ]))),
+                                    work_entries: ModelRc::from(Rc::new(VecModel::from(
+                                        work_entries,
+                                    ))),
                                     blocks: ModelRc::default(),
                                     error_message: "".into(),
                                     revision: "".into(),

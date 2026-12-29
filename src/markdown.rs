@@ -58,6 +58,87 @@ fn escape_inline_markdown(s: &str) -> String {
     out
 }
 
+fn format_markdown_link_url(url: &str) -> String {
+    if url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>')) {
+        let safe = url.replace('<', "%3C").replace('>', "%3E");
+        format!("<{safe}>")
+    } else {
+        url.to_string()
+    }
+}
+
+fn push_inline_text_with_autolinks(md: &mut String, plain: &mut String, text: &str) {
+    let mut rest = text;
+    while rest.contains("https://") || rest.contains("http://") {
+        // Pick earliest match between http:// and https://
+        let pos = match (rest.find("https://"), rest.find("http://")) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => unreachable!(),
+        };
+        let (before, after) = rest.split_at(pos);
+        // Only autolink at start or after whitespace / opening delimiter
+        let boundary_ok = before.is_empty()
+            || before
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '<' | '"' | '\''));
+        push_inline_text(md, plain, before);
+        if !boundary_ok {
+            let scheme_len = if after.starts_with("https://") { 8 } else { 7 };
+            push_inline_text(md, plain, &after[..scheme_len]);
+            rest = &after[scheme_len..];
+            continue;
+        }
+        let end_ws = after
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(after.len());
+        let mut candidate = &after[..end_ws];
+        while let Some(last) = candidate.chars().last() {
+            if matches!(
+                last,
+                '.' | ','
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | ')'
+                    | ']'
+                    | '。'
+                    | '，'
+                    | '；'
+                    | '：'
+                    | '！'
+                    | '？'
+            ) {
+                candidate = &candidate[..candidate.len() - last.len_utf8()];
+            } else {
+                break;
+            }
+        }
+        let scheme_len = if candidate.starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        if candidate.len() <= scheme_len {
+            push_inline_text(md, plain, &after[..end_ws]);
+            rest = &after[end_ws..];
+            continue;
+        }
+        plain.push_str(candidate);
+        let safe = format_markdown_link_url(candidate);
+        md.push('[');
+        md.push_str(&escape_inline_markdown(candidate));
+        md.push_str("](");
+        md.push_str(&safe);
+        md.push(')');
+        rest = &after[candidate.len()..];
+    }
+    push_inline_text(md, plain, rest);
+}
+
 fn push_inline_text(md: &mut String, plain: &mut String, text: &str) {
     plain.push_str(text);
     md.push_str(&escape_inline_markdown(text));
@@ -356,7 +437,9 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<ParsedBlock> {
                     }
                 }
                 Tag::Link { dest_url, .. } => {
-                    if !in_cell {
+                    if in_cell {
+                        link_stack.push(dest_url.to_string());
+                    } else {
                         link_stack.push(dest_url.to_string());
                         md_buf.push('[');
                         if in_list_item {
@@ -523,9 +606,14 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<ParsedBlock> {
                     }
                 }
                 TagEnd::Link => {
-                    if !in_cell {
-                        let url = link_stack.pop().unwrap_or_default();
-                        let suffix = format!("]({url})");
+                    let url = link_stack.pop().unwrap_or_default();
+                    if in_cell {
+                        if current_cell.trim().is_empty() && !url.is_empty() {
+                            current_cell.push_str(&url);
+                        }
+                    } else {
+                        let formatted = format_markdown_link_url(&url);
+                        let suffix = format!("]({formatted})");
                         md_buf.push_str(&suffix);
                         if in_list_item {
                             item_md_buf.push_str(&suffix);
@@ -539,6 +627,15 @@ pub fn parse_markdown_blocks(input: &str) -> Vec<ParsedBlock> {
                     code_buf.push_str(&text);
                 } else if in_cell {
                     current_cell.push_str(&text);
+                } else if link_stack.is_empty() {
+                    push_inline_text_with_autolinks(&mut md_buf, &mut plain_buf, &text);
+                    if in_list_item {
+                        push_inline_text_with_autolinks(
+                            &mut item_md_buf,
+                            &mut item_plain_buf,
+                            &text,
+                        );
+                    }
                 } else {
                     push_inline_text(&mut md_buf, &mut plain_buf, &text);
                     if in_list_item {

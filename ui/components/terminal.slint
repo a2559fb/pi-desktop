@@ -9,14 +9,6 @@ export component Terminal inherits Rectangle {
     changed cols => { root.send("resize", "", root.cols, root.rows); }
     changed rows => { root.send("resize", "", root.cols, root.rows); }
     background: Theme.bg-terminal; clip: true; border-radius: Theme.radius-sm;
-    if root.runs.length == 0 : Text {
-        x: 4px; y: 4px;
-        text: "% ";
-        color: Theme.fg-terminal;
-        font-family: Theme.font-mono;
-        font-size: Theme.text-sm;
-        vertical-alignment: center;
-    }
     for r in root.runs : Rectangle {
         x: 4px + r.col * 8px; y: 4px + r.row * 18px; width: r.span * 8px; height: 18px; background: r.bg;
         Text { text: r.text; color: r.fg; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: r.bold ? Theme.weight-bold : Theme.weight-regular; vertical-alignment: center; }

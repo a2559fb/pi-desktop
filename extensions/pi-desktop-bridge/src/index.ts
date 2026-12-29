@@ -27,7 +27,7 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
         const reply = { hasUI: ctx.hasUI, ui: ctx.ui };
         try {
           const { action, input, chinese } = (payload ?? {}) as Record<string, unknown>;
-          if (typeof action !== "string" || typeof input !== "string" || input.length > 8192) throw new Error("Invalid workbench request");
+          if (typeof action !== "string" || typeof input !== "string" || input.length > 20000) throw new Error("Invalid workbench request");
           sendResponse(reply, reqId, await run(ctx, action, input, chinese === true));
         } catch (error) { sendError(reply, reqId, error); }
       },
@@ -175,8 +175,14 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
       const { reqId, payload } = parseBridgeArgs(args);
       if (ctx.mode !== "rpc") return;
       try {
-        const p = (payload ?? {}) as { range?: AnalyticsRange; cwd?: string; force?: boolean };
-        const res = await computeAnalytics({ range: p.range, cwd: p.cwd, force: p.force });
+        const p = (payload ?? {}) as { range?: AnalyticsRange; cwd?: string; force?: boolean; fromMs?: number; toMs?: number };
+        const res = await computeAnalytics({
+          range: p.range,
+          cwd: p.cwd,
+          force: p.force,
+          fromMs: typeof p.fromMs === "number" ? p.fromMs : undefined,
+          toMs: typeof p.toMs === "number" ? p.toMs : undefined,
+        });
         sendResponse(ctx, reqId, res);
       } catch (err) {
         sendError(ctx, reqId, err);

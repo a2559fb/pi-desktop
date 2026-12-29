@@ -116,10 +116,13 @@ component CodeCard inherits Rectangle {
 
 component ToolCallRow inherits Rectangle {
     in property <ToolCallViewItem> tc;
+    in property <bool> side-mode: false;
+    private property <bool> local-expanded: false;
+    private property <bool> is-expanded: root.side-mode ? root.local-expanded : tc.expanded;
     callback toggle-expand(string);
     callback copy-text(string);
 
-    background: tc.expanded ? Theme.bg-tool : transparent;
+    background: root.is-expanded ? Theme.bg-tool : transparent;
     border-radius: Theme.radius-sm;
     vertical-stretch: 0;
     min-width: 0px;
@@ -135,7 +138,13 @@ component ToolCallRow inherits Rectangle {
             hdr-ta := TouchArea {
                 changed pressed => { Interaction.pointer-down = self.pressed; }
                 mouse-cursor: pointer;
-                clicked => { root.toggle-expand(tc.id); }
+                clicked => {
+                    if (root.side-mode) {
+                        root.local-expanded = !root.local-expanded;
+                    } else {
+                        root.toggle-expand(tc.id);
+                    }
+                }
             }
 
             HorizontalLayout {
@@ -193,7 +202,7 @@ component ToolCallRow inherits Rectangle {
                     Image {
                         width: 12px;
                         height: 12px;
-                        source: tc.expanded
+                        source: root.is-expanded
                             ? @image-url("../../assets/icons/chevron-down.svg")
                             : @image-url("../../assets/icons/chevron-right.svg");
                         colorize: Theme.text-muted;
@@ -203,7 +212,7 @@ component ToolCallRow inherits Rectangle {
             }
         }
 
-        if tc.expanded : VerticalLayout {
+        if root.is-expanded : VerticalLayout {
             spacing: 8px;
             padding-left: 10px;
             padding-right: 10px;
@@ -634,6 +643,7 @@ export component WorkSegmentView inherits VerticalLayout {
                         max-lines: 1;
                         horizontal-stretch: item.detail != "" ? 0 : 1;
                         vertical-alignment: center;
+                        link-clicked(url) => { root.link-clicked(url); }
                     }
 
                     if item.detail != "" : Text {
@@ -657,6 +667,7 @@ export component WorkSegmentView inherits VerticalLayout {
         vertical-stretch: 0;
 
         for entry in seg.work-entries : VerticalLayout {
+            private property <bool> local-entry-thinking: false;
             spacing: 3px;
             vertical-stretch: 0;
             min-width: 0px;
@@ -678,7 +689,7 @@ export component WorkSegmentView inherits VerticalLayout {
                         changed pressed => { Interaction.pointer-down = self.pressed; }
                         enabled: entry.thinking-can-expand;
                         mouse-cursor: entry.thinking-can-expand ? pointer : default;
-                        clicked => { if root.side-mode { root.local-thinking = !root.local-thinking; } else { root.toggle-thinking(entry.id); } }
+                        clicked => { if root.side-mode { local-entry-thinking = !local-entry-thinking; } else { root.toggle-thinking(entry.id); } }
                     }
 
                     HorizontalLayout {
@@ -701,6 +712,7 @@ export component WorkSegmentView inherits VerticalLayout {
                             max-lines: 1;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            link-clicked(url) => { root.link-clicked(url); }
                         }
 
                         if entry.thinking-can-expand : VerticalLayout {
@@ -708,7 +720,7 @@ export component WorkSegmentView inherits VerticalLayout {
                             Image {
                                 width: 12px;
                                 height: 12px;
-                                source: (root.side-mode ? root.local-thinking : entry.thinking-expanded)
+                                source: (root.side-mode ? local-entry-thinking : entry.thinking-expanded)
                                     ? @image-url("../../assets/icons/chevron-down.svg")
                                     : @image-url("../../assets/icons/chevron-right.svg");
                                 colorize: Theme.text-muted;
@@ -718,13 +730,15 @@ export component WorkSegmentView inherits VerticalLayout {
                     }
                 }
 
-                if (root.side-mode ? root.local-thinking : entry.thinking-expanded) && entry.thinking-blocks.length > 0 : Rectangle {
+                if (root.side-mode ? local-entry-thinking : entry.thinking-expanded) && entry.thinking-blocks.length > 0 : Rectangle {
                     min-width: 0px;
                     clip: true;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.bg-thinking;
+                    background: transparent;
                     VerticalLayout {
-                        padding: 10px;
+                        padding-left: 14px;
+                        padding-right: 6px;
+                        padding-top: 2px;
+                        padding-bottom: 4px;
                         spacing: 4px;
                         for block in entry.thinking-blocks : MarkdownBlockView {
                             blk: block;
@@ -743,6 +757,7 @@ export component WorkSegmentView inherits VerticalLayout {
 
                 for tc in entry.tool-calls : ToolCallRow {
                     tc: tc;
+                    side-mode: root.side-mode;
                     toggle-expand(tid) => { root.toggle-tool(entry.id, tid); }
                     copy-text(t) => { root.copy-text(t); }
                 }
@@ -788,6 +803,7 @@ export component WorkSegmentView inherits VerticalLayout {
                 max-lines: 1;
                 horizontal-stretch: item.detail != "" ? 0 : 1;
                 vertical-alignment: center;
+                link-clicked(url) => { root.link-clicked(url); }
             }
 
             if item.detail != "" : Text {

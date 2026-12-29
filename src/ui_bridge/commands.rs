@@ -388,6 +388,7 @@ impl Context {
                                 .into_iter()
                                 .map(|row| TreeNodeItem {
                                     entry_id: row.entry_id.into(),
+                                    label_preview: super::flatten_single_line(&row.label).into(),
                                     label: row.label.into(),
                                     label_long: row.label_long,
                                     role: row.role.into(),

@@ -272,6 +272,9 @@ export component MainWindow inherits Window {
 
     // Analytics State
     in-out property <string> analytics-range: "30d";
+    in-out property <string> analytics-custom-start: "";
+    in-out property <string> analytics-custom-end: "";
+    in-out property <string> analytics-custom-error: "";
     in-out property <bool> analytics-loading: false;
     in-out property <string> kpi-cost-value: "$0.000";
     in-out property <string> kpi-cost-sub: "";
@@ -508,6 +511,7 @@ export component MainWindow inherits Window {
 
     // Callbacks — Analytics
     callback analytics-range-changed(string);
+    callback analytics-apply-custom-range(string, string);
     callback analytics-refresh;
 
     // Callbacks — Global Settings & Visual Model Manager
@@ -984,6 +988,9 @@ export component MainWindow inherits Window {
                     if root.active-page == 1 : AnalyticsView {
                         vertical-stretch: 1;
                         selected-range: root.analytics-range;
+                        custom-start <=> root.analytics-custom-start;
+                        custom-end <=> root.analytics-custom-end;
+                        custom-error: root.analytics-custom-error;
                         is-loading: root.analytics-loading;
                         kpi-cost-value: root.kpi-cost-value;
                         kpi-cost-sub: root.kpi-cost-sub;
@@ -1006,6 +1013,9 @@ export component MainWindow inherits Window {
                         range-changed(r) => {
                             root.analytics-range = r;
                             root.analytics-range-changed(r);
+                        }
+                        apply-custom-range(start, end) => {
+                            root.analytics-apply-custom-range(start, end);
                         }
                         refresh => { root.analytics-refresh(); }
                     }

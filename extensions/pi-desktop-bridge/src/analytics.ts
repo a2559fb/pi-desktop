@@ -1,7 +1,7 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { aggregateFiles, type AnalyticsOptions, type AnalyticsResult } from "./analytics-core.ts";
 
-export { aggregateFiles, localDayKey, parseSessionFileRecords, type AnalyticsOptions, type AnalyticsRange, type AnalyticsResult } from "./analytics-core.ts";
+export { aggregateFiles, localDayKey, localHourKey, parseSessionFileRecords, type AnalyticsOptions, type AnalyticsRange, type AnalyticsResult } from "./analytics-core.ts";
 
 const CACHE_TTL_MS = 15_000;
 
@@ -18,7 +18,7 @@ export async function computeAnalytics(options: ComputeAnalyticsOptions = {}): P
   const force = options.force === true;
   const range = options.range ?? "30d";
   const cwd = options.cwd?.trim() || "";
-  const cacheKey = `${range}:${cwd}`;
+  const cacheKey = `${range}:${cwd}:${options.fromMs ?? ""}:${options.toMs ?? ""}`;
 
   if (force) {
     cachedFiles = null;

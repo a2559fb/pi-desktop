@@ -235,16 +235,23 @@ fn thinking_preview_three_tier_fallback_and_tool_summary() {
         ("Evaluated schema v2 options".to_string(), true)
     );
 
-    // Tier 2: first non-empty line of raw thinking (expandable, truncated at 96 chars)
+    // Tier 2: space-joined raw thinking; single-line short thought is NOT expandable, multiline IS
     let mut t2 = base.clone();
     t2.has_thinking_block = true;
     t2.thinking = "\n  Checking existing integration test layout.\nSecond line.".into();
     assert_eq!(
         format_thinking_preview(&t2),
         (
-            "Checking existing integration test layout.Second line.".to_string(),
+            "Checking existing integration test layout. Second line.".to_string(),
             true
         )
+    );
+    let mut t2_single = base.clone();
+    t2_single.has_thinking_block = true;
+    t2_single.thinking = "Short single-line thought.".into();
+    assert_eq!(
+        format_thinking_preview(&t2_single),
+        ("Short single-line thought.".to_string(), false)
     );
 
     // Tier 3a: streaming with thinking block and no content yet -> "Thinking…"

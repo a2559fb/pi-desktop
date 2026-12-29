@@ -145,6 +145,7 @@ pub enum UiCommand {
     QuickPrompt(String),
 
     AnalyticsRangeChanged(String),
+    AnalyticsApplyCustomRange(String, String),
     AnalyticsRefresh {
         force: bool,
     },
@@ -480,6 +481,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_quick_prompt, p => UiCommand::QuickPrompt(p.to_string()));
 
     bind!(on_analytics_range_changed, r => UiCommand::AnalyticsRangeChanged(r.to_string()));
+    bind!(on_analytics_apply_custom_range, start, end => UiCommand::AnalyticsApplyCustomRange(start.to_string(), end.to_string()));
     bind!(on_analytics_refresh, => UiCommand::AnalyticsRefresh { force: true });
 
     bind!(on_settings_tab_changed, t_idx => UiCommand::SettingsTabChanged(t_idx));
@@ -1291,13 +1293,27 @@ async fn handle_extension_ui(
             let msg = req.message.unwrap_or_default();
             if let Some(raw) = msg.strip_prefix("todo-progress:") {
                 let items = serde_json::from_str::<Vec<serde_json::Value>>(raw).unwrap_or_default();
-                let parsed: Vec<(String, bool)> = items
+                let parsed: Vec<(String, bool, String)> = items
                     .into_iter()
                     .filter_map(|item| {
                         item.get("id")?.as_u64()?;
                         let text = item.get("text")?.as_str()?.to_string();
-                        let done = item.get("done")?.as_bool()?;
-                        Some((text, done))
+                        let done = item.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let status = match item.get("status").and_then(|v| v.as_str()) {
+                            Some("pending") => "pending",
+                            Some("in_progress") => "in_progress",
+                            Some("completed") => "completed",
+                            _ => {
+                                if done {
+                                    "completed"
+                                } else {
+                                    "pending"
+                                }
+                            }
+                        }
+                        .to_string();
+                        let done = done || status == "completed";
+                        Some((text, done, status))
                     })
                     .collect();
                 let is_active = {
@@ -1310,9 +1326,10 @@ async fn handle_extension_ui(
                 if is_active {
                     let entries: Vec<TodoDisplayItem> = parsed
                         .into_iter()
-                        .map(|(text, done)| TodoDisplayItem {
+                        .map(|(text, done, status)| TodoDisplayItem {
                             text: text.into(),
                             done,
+                            status: status.into(),
                         })
                         .collect();
                     let _ = slint::invoke_from_event_loop({
@@ -3494,7 +3511,39 @@ async fn handle_ui_command(
             }
         },
         UiCommand::LinkClicked(url) => {
-            open_external_url(&url);
+            let (cwd, roots) = {
+                let st = state.lock().await;
+                let cwd = st.active_cwd().unwrap_or_default();
+                let mut roots = Vec::new();
+                if !cwd.is_empty() {
+                    let root_key = st.projects.root(&cwd).to_string();
+                    roots.push(root_key.clone());
+                    for (path, meta) in &st.projects.0 {
+                        if meta.parent.as_deref() == Some(root_key.as_str()) {
+                            roots.push(path.clone());
+                        }
+                    }
+                }
+                (cwd, roots)
+            };
+            match resolve_clicked_link(&url, &cwd, &roots) {
+                ClickedLinkTarget::ExternalUrl(target) => open_external_url(&target),
+                ClickedLinkTarget::LocalPath(path) => {
+                    open_system_target(&path.to_string_lossy());
+                }
+                ClickedLinkTarget::Unresolved(raw) => {
+                    show_command_output(
+                        ui,
+                        state,
+                        tr("Link", "链接"),
+                        format!(
+                            "{}: {raw}",
+                            tr("Could not open link or file", "无法打开链接或文件")
+                        ),
+                    )
+                    .await;
+                }
+            }
         }
         UiCommand::LoadOlderTurns => {
             let increased = {
@@ -3816,27 +3865,59 @@ async fn handle_ui_command(
             });
         }
         UiCommand::AnalyticsRangeChanged(range) => {
-            let cached_hit = {
+            let mut default_dates: Option<(String, String)> = None;
+            let (cached_hit, custom_from, custom_to) = {
                 let mut st = state.lock().await;
                 st.analytics_range = range.clone();
-                let key = (range.clone(), st.analytics_cwd.clone());
+                st.analytics_custom_error.clear();
+                if range == "custom" && st.analytics_custom_start.trim().is_empty() {
+                    let today = chrono::Local::now().date_naive();
+                    let start = today - chrono::Duration::days(6);
+                    let start_s = start.format("%Y-%m-%d").to_string();
+                    let end_s = today.format("%Y-%m-%d").to_string();
+                    st.analytics_custom_from_ms = parse_analytics_datetime(&start_s, false).ok();
+                    st.analytics_custom_to_ms = parse_analytics_datetime(&end_s, true).ok();
+                    st.analytics_custom_start = start_s.clone();
+                    st.analytics_custom_end = end_s.clone();
+                    default_dates = Some((start_s, end_s));
+                }
+                let cache_key = if range == "custom" {
+                    format!(
+                        "custom:{}:{}",
+                        st.analytics_custom_from_ms.unwrap_or(0),
+                        st.analytics_custom_to_ms.unwrap_or(0)
+                    )
+                } else {
+                    range.clone()
+                };
+                let key = (cache_key, st.analytics_cwd.clone());
                 if let Some((at, data)) = st.analytics_cache.get(&key)
                     && at.elapsed() < Duration::from_secs(30)
                 {
                     st.analytics = data.clone();
                     st.analytics_loading = false;
-                    true
+                    (true, st.analytics_custom_from_ms, st.analytics_custom_to_ms)
                 } else {
                     st.analytics_loading = true;
-                    false
+                    (
+                        false,
+                        st.analytics_custom_from_ms,
+                        st.analytics_custom_to_ms,
+                    )
                 }
             };
+            let _ = (custom_from, custom_to);
             let range_ui = range.clone();
             let _ = slint::invoke_from_event_loop({
                 let ui = ui.clone();
                 move || {
                     if let Some(u) = ui.upgrade() {
                         u.set_analytics_range(SharedString::from(range_ui));
+                        u.set_analytics_custom_error(SharedString::from(""));
+                        if let Some((s, e)) = default_dates {
+                            u.set_analytics_custom_start(SharedString::from(s));
+                            u.set_analytics_custom_end(SharedString::from(e));
+                        }
                         u.set_analytics_loading(!cached_hit);
                     }
                 }
@@ -3848,23 +3929,87 @@ async fn handle_ui_command(
                 let _ = cmd_tx.send(UiCommand::AnalyticsRefresh { force: false });
             }
         }
+        UiCommand::AnalyticsApplyCustomRange(start_raw, end_raw) => {
+            let parsed_start = parse_analytics_datetime(&start_raw, false);
+            let parsed_end = parse_analytics_datetime(&end_raw, true);
+            match (parsed_start, parsed_end) {
+                (Ok(mut from_ms), Ok(mut to_ms)) => {
+                    if from_ms > to_ms {
+                        std::mem::swap(&mut from_ms, &mut to_ms);
+                    }
+                    {
+                        let mut st = state.lock().await;
+                        st.analytics_range = "custom".to_string();
+                        st.analytics_custom_start = start_raw.trim().to_string();
+                        st.analytics_custom_end = end_raw.trim().to_string();
+                        st.analytics_custom_from_ms = Some(from_ms);
+                        st.analytics_custom_to_ms = Some(to_ms);
+                        st.analytics_custom_error.clear();
+                    }
+                    let ui_c = ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = ui_c.upgrade() {
+                            u.set_analytics_range(SharedString::from("custom"));
+                            u.set_analytics_custom_error(SharedString::from(""));
+                        }
+                    });
+                    let _ = cmd_tx.send(UiCommand::AnalyticsRefresh { force: true });
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    state.lock().await.analytics_custom_error = e.clone();
+                    let ui_c = ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(u) = ui_c.upgrade() {
+                            u.set_analytics_custom_error(SharedString::from(e));
+                        }
+                    });
+                }
+            }
+        }
         UiCommand::AnalyticsRefresh { force } => {
-            let (range, cwd, seq, cached_hit) = {
+            let (range, cwd, from_ms, to_ms, cache_range_key, seq, cached_hit) = {
                 let mut st = state.lock().await;
                 let range = st.analytics_range.clone();
                 let cwd = st.analytics_cwd.clone();
-                let key = (range.clone(), cwd.clone());
+                let from_ms = (range == "custom")
+                    .then_some(st.analytics_custom_from_ms)
+                    .flatten();
+                let to_ms = (range == "custom")
+                    .then_some(st.analytics_custom_to_ms)
+                    .flatten();
+                let cache_range_key = if range == "custom" {
+                    format!("custom:{}:{}", from_ms.unwrap_or(0), to_ms.unwrap_or(0))
+                } else {
+                    range.clone()
+                };
+                let key = (cache_range_key.clone(), cwd.clone());
                 if !force
                     && let Some((at, data)) = st.analytics_cache.get(&key)
                     && at.elapsed() < Duration::from_secs(30)
                 {
                     st.analytics = data.clone();
                     st.analytics_loading = false;
-                    (range, cwd, st.analytics_req_seq, true)
+                    (
+                        range,
+                        cwd,
+                        from_ms,
+                        to_ms,
+                        cache_range_key,
+                        st.analytics_req_seq,
+                        true,
+                    )
                 } else {
                     st.analytics_req_seq += 1;
                     st.analytics_loading = true;
-                    (range, cwd, st.analytics_req_seq, false)
+                    (
+                        range,
+                        cwd,
+                        from_ms,
+                        to_ms,
+                        cache_range_key,
+                        st.analytics_req_seq,
+                        false,
+                    )
                 }
             };
             if cached_hit {
@@ -3897,12 +4042,15 @@ async fn handle_ui_command(
                 } else {
                     Some(cwd.as_str())
                 };
-                match pool_c.fetch_analytics(&range, cwd_opt, force).await {
+                match pool_c
+                    .fetch_analytics_range(&range, cwd_opt, force, from_ms, to_ms)
+                    .await
+                {
                     Ok(data) => {
                         let is_latest = {
                             let mut st = state_c.lock().await;
                             st.analytics_cache.insert(
-                                (range.clone(), cwd.clone()),
+                                (cache_range_key.clone(), cwd.clone()),
                                 (Instant::now(), data.clone()),
                             );
                             if st.analytics_req_seq == seq {
@@ -6486,7 +6634,7 @@ mod window_tests {
             out[1].process_summary,
             format!(
                 "{} · {} · bash",
-                super::tr("Process", "过程"),
+                super::tr("Steps", "步骤"),
                 super::tr("Thought", "思考")
             )
         );
@@ -6550,7 +6698,7 @@ mod window_tests {
     fn default_session_title_skips_line_breaks_until_limit() {
         assert_eq!(
             super::default_session_title("第一行\n第二行", 48),
-            "第一行第二行"
+            "第一行 第二行"
         );
         assert_eq!(
             super::default_session_title("abc\r\n\u{2028}def", 48),
@@ -8225,8 +8373,21 @@ struct TreeRowData {
     process_items: Vec<TreeProcessItem>,
 }
 
+fn flatten_single_line(text: &str) -> String {
+    text.split(['\r', '\n', '\u{2028}', '\u{2029}'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn tree_text_long(text: &str) -> bool {
-    text.chars().count() > 280 || text.lines().count() > 4
+    text.chars().count() > 96
+        || text
+            .split(['\r', '\n', '\u{2028}', '\u{2029}'])
+            .filter(|l| !l.trim().is_empty())
+            .count()
+            > 1
 }
 
 fn clip_tree_text(text: &str, max_chars: usize) -> String {
@@ -8486,7 +8647,7 @@ fn tree_process_summary(items: &[TreeProcessItem]) -> String {
     if parts.is_empty() {
         String::new()
     } else {
-        format!("{} · {}", tr("Process", "过程"), parts.join(" · "))
+        format!("{} · {}", tr("Steps", "步骤"), parts.join(" · "))
     }
 }
 
@@ -8985,7 +9146,7 @@ fn collect_visible_tree_rows(
         let group = pending.get_or_insert_with(|| TreeRowData {
             entry_id: row.entry_id.clone(),
             depth: row.depth,
-            role: tr("Activity", "过程").into(),
+            role: tr("Activity", "活动").into(),
             kind: "group".into(),
             ..Default::default()
         });
@@ -9000,9 +9161,9 @@ fn collect_visible_tree_rows(
             ("entry", row.role.clone())
         };
         let summary = if row.kind == "process" {
-            row.process_summary.clone()
+            flatten_single_line(&row.process_summary)
         } else {
-            row.label.clone()
+            flatten_single_line(&row.label)
         };
         group.process_items.push(TreeProcessItem {
             kind: kind.into(),
@@ -9023,11 +9184,11 @@ fn collect_visible_tree_rows(
         if row.kind == "group" {
             let n = row.process_items.len();
             row.process_summary = if crate::chinese_ui() {
-                format!("过程 · {n} 项")
+                format!("步骤 · {n} 项")
             } else if n == 1 {
-                "Activity · 1 item".to_string()
+                "Steps · 1 item".to_string()
             } else {
-                format!("Activity · {n} items")
+                format!("Steps · {n} items")
             };
         }
     }
@@ -9044,16 +9205,131 @@ fn flatten_tree_nodes(
     collect_visible_tree_rows(&nodes, &roots, depth, leaf_id, out);
 }
 
-fn is_cjk_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3000..=0x303F
-            | 0x3040..=0x30FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xF900..=0xFAFF
-            | 0xFF00..=0xFFEF
-    )
+#[derive(Debug, PartialEq, Eq)]
+enum ClickedLinkTarget {
+    ExternalUrl(String),
+    LocalPath(PathBuf),
+    Unresolved(String),
+}
+
+fn percent_decode_utf8(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn strip_line_col_suffix(s: &str) -> &str {
+    // Strip trailing `:line` or `:line:col` when numeric
+    let mut trimmed = s;
+    for _ in 0..2 {
+        if let Some((head, tail)) = trimmed.rsplit_once(':')
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+            && !head.is_empty()
+            && !(head.len() == 1 && head.as_bytes()[0].is_ascii_alphabetic())
+        {
+            trimmed = head;
+        } else {
+            break;
+        }
+    }
+    trimmed
+}
+
+fn resolve_clicked_link(raw: &str, cwd: &str, project_roots: &[String]) -> ClickedLinkTarget {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ClickedLinkTarget::Unresolved(String::new());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        return ClickedLinkTarget::ExternalUrl(trimmed.to_string());
+    }
+    if lower.starts_with("file://") {
+        let after = &trimmed[7..];
+        let no_frag = after.split('#').next().unwrap_or(after);
+        let decoded = percent_decode_utf8(no_frag);
+        let path_str = strip_line_col_suffix(&decoded);
+        let candidate = PathBuf::from(path_str);
+        if candidate.exists() {
+            return ClickedLinkTarget::LocalPath(candidate);
+        }
+        return ClickedLinkTarget::Unresolved(trimmed.to_string());
+    }
+    let no_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let decoded = percent_decode_utf8(no_frag);
+    let no_loc = strip_line_col_suffix(&decoded);
+    let direct = PathBuf::from(no_loc);
+    if direct.is_absolute() && direct.exists() {
+        return ClickedLinkTarget::LocalPath(direct);
+    }
+    if !cwd.trim().is_empty() {
+        let candidate = PathBuf::from(cwd.trim()).join(no_loc);
+        if candidate.exists() {
+            return ClickedLinkTarget::LocalPath(candidate);
+        }
+    }
+    for root in project_roots {
+        if !root.trim().is_empty() {
+            let candidate = PathBuf::from(root.trim()).join(no_loc);
+            if candidate.exists() {
+                return ClickedLinkTarget::LocalPath(candidate);
+            }
+        }
+    }
+    ClickedLinkTarget::Unresolved(trimmed.to_string())
+}
+
+fn parse_analytics_datetime(input: &str, is_end: bool) -> Result<i64, String> {
+    use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
+    let s = input.trim();
+    if s.is_empty() {
+        return Err(tr("Enter a date (YYYY-MM-DD)", "请输入日期（YYYY-MM-DD）").to_string());
+    }
+    let dt_naive = if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        if is_end {
+            date.and_hms_milli_opt(23, 59, 59, 999).unwrap()
+        } else {
+            date.and_hms_opt(0, 0, 0).unwrap()
+        }
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        dt
+    } else if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S") {
+        dt
+    } else {
+        return Err(tr(
+            "Invalid date format. Use YYYY-MM-DD or YYYY-MM-DD HH:MM.",
+            "日期格式无效，请使用 YYYY-MM-DD 或 YYYY-MM-DD HH:MM。",
+        )
+        .to_string());
+    };
+    let mapped = Local.from_local_datetime(&dt_naive);
+    let local_dt = mapped
+        .earliest()
+        .or_else(|| mapped.latest())
+        .ok_or_else(|| tr("Invalid local date/time", "无效的本地日期或时间").to_string())?;
+    Ok(local_dt.timestamp_millis())
 }
 
 fn default_session_title(first_message: &str, limit: usize) -> String {
@@ -9066,8 +9342,6 @@ fn default_session_title(first_message: &str, limit: usize) -> String {
         if let (Some(prev), Some(next)) = (out.chars().last(), trimmed.chars().next())
             && !prev.is_whitespace()
             && !next.is_whitespace()
-            && !is_cjk_char(prev)
-            && !is_cjk_char(next)
         {
             if out.chars().count() >= limit {
                 return out;
@@ -9741,7 +10015,7 @@ async fn prepare_chat_update(
         retry_note: String,
         steering: Vec<String>,
         follow_up: Vec<String>,
-        todos: Vec<(String, bool)>,
+        todos: Vec<(String, bool, String)>,
         raw_messages: Vec<ChatMessageState>,
         visible_turn_limit: usize,
         expanded_work_segments: HashMap<String, bool>,
@@ -9951,7 +10225,7 @@ async fn prepare_chat_update(
                 } else if has_tools {
                     tr("Worked", "已完成").to_string()
                 } else {
-                    tr("Thought", "思考过程").to_string()
+                    tr("Thought", "思考").to_string()
                 };
                 let work_expanded = snap
                     .expanded_work_segments
@@ -10048,7 +10322,7 @@ async fn prepare_chat_update(
                                 preview = tr("Thinking…", "思考中…").into();
                             }
                             if preview == "Thought" {
-                                preview = tr("Thought", "思考过程").into();
+                                preview = tr("Thought", "思考").into();
                             }
                         }
                         if !preview.is_empty() {
@@ -10520,9 +10794,10 @@ async fn prepare_chat_update(
             let todo_items: Vec<TodoDisplayItem> = snap
                 .todos
                 .into_iter()
-                .map(|(text, done)| TodoDisplayItem {
+                .map(|(text, done, status)| TodoDisplayItem {
                     text: text.into(),
                     done,
+                    status: status.into(),
                 })
                 .collect();
             u.set_todo_items(ModelRc::from(Rc::new(VecModel::from(todo_items))));
@@ -13170,5 +13445,69 @@ mod ui_change_tests {
         )));
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn resolve_clicked_link_handles_external_file_and_relative_paths() {
+        let temp = std::env::temp_dir().join(format!("pi-link-test-{}", uuid::Uuid::new_v4()));
+        let ws = temp.join("ws");
+        let root2 = temp.join("root2");
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::create_dir_all(&root2).unwrap();
+        let doc = ws.join("docs").join("my guide.md");
+        let other = root2.join("notes.txt");
+        std::fs::write(&doc, "hi").unwrap();
+        std::fs::write(&other, "ok").unwrap();
+
+        assert_eq!(
+            resolve_clicked_link("https://example.com/a", &ws.to_string_lossy(), &[]),
+            ClickedLinkTarget::ExternalUrl("https://example.com/a".into())
+        );
+        assert_eq!(
+            resolve_clicked_link("docs/my%20guide.md#L10-L20", &ws.to_string_lossy(), &[]),
+            ClickedLinkTarget::LocalPath(doc.clone())
+        );
+        assert_eq!(
+            resolve_clicked_link(
+                &format!("file://{}#L5", doc.to_string_lossy().replace(' ', "%20")),
+                "",
+                &[]
+            ),
+            ClickedLinkTarget::LocalPath(doc.clone())
+        );
+        assert_eq!(
+            resolve_clicked_link(
+                "notes.txt:12:4",
+                &ws.to_string_lossy(),
+                &[root2.to_string_lossy().into_owned()]
+            ),
+            ClickedLinkTarget::LocalPath(other)
+        );
+        assert_eq!(
+            resolve_clicked_link("missing/file.rs", &ws.to_string_lossy(), &[]),
+            ClickedLinkTarget::Unresolved("missing/file.rs".into())
+        );
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn tree_preview_flattens_lines_and_marks_multiline_expandable() {
+        assert_eq!(
+            flatten_single_line("第一行\n  第二行 \r\n第三行"),
+            "第一行 第二行 第三行"
+        );
+        assert!(tree_text_long("line 1\nline 2"));
+        assert!(!tree_text_long("short single line"));
+    }
+
+    #[test]
+    fn parse_analytics_datetime_supports_date_and_time() {
+        let start = parse_analytics_datetime("2026-01-10", false).unwrap();
+        let end = parse_analytics_datetime("2026-01-10", true).unwrap();
+        assert!(end > start);
+        let with_time = parse_analytics_datetime("2026-01-10 14:30", false).unwrap();
+        assert!(with_time > start && with_time < end);
+        assert!(parse_analytics_datetime("not-a-date", false).is_err());
     }
 }

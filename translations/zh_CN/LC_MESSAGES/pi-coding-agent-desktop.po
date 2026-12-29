@@ -281,7 +281,7 @@ msgid "Default Model"
 msgstr "默认模型"
 
 msgid "Hide thinking blocks by default"
-msgstr "默认隐藏思考过程"
+msgstr "默认隐藏思考内容"
 
 msgid "Steering delivery mode"
 msgstr "引导消息发送方式"
@@ -680,7 +680,7 @@ msgid "Auto-saves changes to .pi/settings.json. Choose 'Inherit global default' 
 msgstr "自动保存到 .pi/settings.json。选择“继承全局默认值”或 inherit 使用全局设置"
 
 msgid "Hide thinking blocks"
-msgstr "隐藏思考过程"
+msgstr "隐藏思考内容"
 
 msgid "Compaction, Retries & Transport"
 msgstr "压缩、重试与传输"
@@ -1554,3 +1554,42 @@ msgstr "权限"
 
 msgid "Tool permissions"
 msgstr "工具权限"
+
+msgid "24H"
+msgstr "24小时"
+
+msgid "Answering…"
+msgstr "正在回答…"
+
+msgid "Apply"
+msgstr "应用"
+
+msgid "Ask about the conversation or project files…"
+msgstr "围绕当前对话或项目文件提问…"
+
+msgid "From"
+msgstr "开始"
+
+msgid "Interactive terminal"
+msgstr "交互式终端"
+
+msgid "No active adaptive tasks"
+msgstr "暂无活动自适应任务"
+
+msgid "No files in this folder"
+msgstr "此文件夹为空"
+
+msgid "No saved notes yet"
+msgstr "暂无已保存记忆"
+
+msgid "Persistent embedded terminal using your system default shell"
+msgstr "每个对话持久保留一个使用系统默认 Shell 的内嵌终端"
+
+msgid "Restart terminal"
+msgstr "重启终端"
+
+msgid "This folder is not a Git repository"
+msgstr "当前目录不是 Git 仓库"
+
+msgid "To"
+msgstr "结束"

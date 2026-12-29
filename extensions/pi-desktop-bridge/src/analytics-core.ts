@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 
-export type AnalyticsRange = "today" | "7d" | "30d" | "all";
+export type AnalyticsRange = "24h" | "today" | "7d" | "30d" | "all" | "custom";
 
 interface UsageNumbers {
   input: number;
@@ -110,6 +110,14 @@ export function localDayKey(tsMs: number): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+export function localHourKey(tsMs: number): string {
+  const d = new Date(tsMs);
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const h = String(d.getHours()).padStart(2, "0");
+  return `${m}-${day} ${h}:00`;
 }
 
 function parseTimestamp(entryTs: unknown, msgTs: unknown): number {
@@ -234,12 +242,16 @@ export interface AnalyticsOptions {
   range?: AnalyticsRange;
   cwd?: string;
   nowMs?: number;
+  fromMs?: number;
+  toMs?: number;
 }
 
 export interface AnalyticsResult {
   range: AnalyticsRange;
   generatedAt: string;
   cwdFilter?: string;
+  fromMs?: number;
+  toMs?: number;
   totals: {
     sessions: number;
     userMessages: number;
@@ -304,22 +316,41 @@ export interface AnalyticsResult {
   }>;
 }
 
-function cutoffMsForRange(range: AnalyticsRange, nowMs: number): number {
+function boundsForRange(
+  range: AnalyticsRange,
+  nowMs: number,
+  fromMs?: number,
+  toMs?: number,
+): { startMs: number; endMs: number; byHour: boolean } {
   const now = new Date(nowMs);
+  if (range === "24h") {
+    return { startMs: nowMs - 24 * 3600 * 1000, endMs: nowMs, byHour: true };
+  }
   if (range === "today") {
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return {
+      startMs: new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
+      endMs: nowMs,
+      byHour: true,
+    };
   }
   if (range === "7d") {
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     start.setDate(start.getDate() - 6);
-    return start.getTime();
+    return { startMs: start.getTime(), endMs: nowMs, byHour: false };
   }
   if (range === "30d") {
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     start.setDate(start.getDate() - 29);
-    return start.getTime();
+    return { startMs: start.getTime(), endMs: nowMs, byHour: false };
   }
-  return 0;
+  if (range === "custom") {
+    let startMs = typeof fromMs === "number" && Number.isFinite(fromMs) ? fromMs : 0;
+    let endMs = typeof toMs === "number" && Number.isFinite(toMs) ? toMs : nowMs;
+    if (startMs > endMs) [startMs, endMs] = [endMs, startMs];
+    const span = endMs - startMs;
+    return { startMs, endMs, byHour: span > 0 && span <= 48 * 3600 * 1000 };
+  }
+  return { startMs: 0, endMs: 0, byHour: false };
 }
 
 export function aggregateFiles(
@@ -327,12 +358,17 @@ export function aggregateFiles(
   options: AnalyticsOptions = {},
 ): AnalyticsResult {
   const range: AnalyticsRange =
-    options.range === "today" || options.range === "7d" || options.range === "30d" || options.range === "all"
+    options.range === "24h"
+    || options.range === "today"
+    || options.range === "7d"
+    || options.range === "30d"
+    || options.range === "all"
+    || options.range === "custom"
       ? options.range
       : "30d";
   const nowMs = options.nowMs ?? Date.now();
   const todayKey = localDayKey(nowMs);
-  const cutoffMs = cutoffMsForRange(range, nowMs);
+  const { startMs, endMs, byHour } = boundsForRange(range, nowMs, options.fromMs, options.toMs);
   const cwdFilter = options.cwd && options.cwd.trim() ? options.cwd.trim() : undefined;
 
   const totalUsage = emptyUsage();
@@ -383,7 +419,8 @@ export function aggregateFiles(
         }
       }
 
-      if (cutoffMs > 0 && rec.tsMs < cutoffMs) continue;
+      if (startMs > 0 && rec.tsMs < startMs) continue;
+      if (endMs > 0 && rec.tsMs > endMs) continue;
       fileHasRangeActivity = true;
 
       if (rec.kind === "user") {
@@ -403,10 +440,11 @@ export function aggregateFiles(
       }
 
       if (rec.day !== "unknown") {
-        let dBucket = dailyMap.get(rec.day);
+        const bucketKey = byHour && rec.tsMs > 0 ? localHourKey(rec.tsMs) : rec.day;
+        let dBucket = dailyMap.get(bucketKey);
         if (!dBucket) {
-          dBucket = { day: rec.day, usage: emptyUsage(), sessions: new Set(), toolCalls: 0 };
-          dailyMap.set(rec.day, dBucket);
+          dBucket = { day: bucketKey, usage: emptyUsage(), sessions: new Set(), toolCalls: 0 };
+          dailyMap.set(bucketKey, dBucket);
         }
         dBucket.sessions.add(file.path);
         if (rec.toolNames) dBucket.toolCalls += rec.toolNames.length;
@@ -509,6 +547,7 @@ export function aggregateFiles(
     range,
     generatedAt: new Date(nowMs).toISOString(),
     cwdFilter,
+    ...(range === "custom" ? { fromMs: startMs, toMs: endMs } : {}),
     totals: {
       sessions: sessionsInRange,
       userMessages,
