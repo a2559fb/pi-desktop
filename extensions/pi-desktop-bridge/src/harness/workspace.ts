@@ -10,8 +10,8 @@ export interface GitRef { label: string; kind: "head" | "local" | "remote" | "ta
 export interface GitCommit { hash: string; short: string; subject: string; author: string; date: string; refs: GitRef[] }
 export interface GitInfo { repo: string; branch: string; staged: number; changes: number; commits: GitCommit[] }
 export interface SideToolCall { id: string; name: string; argsJson: string; argsSummary: string; output: string; isError: boolean; durationMs: number }
-export interface SideStep { thinking: string; toolCalls: SideToolCall[] }
-export interface Panel { text: string; rows?: Row[]; actions?: Row[]; root?: string; side?: {question:string; answer:string; thinking?:string; model?:string; steps?:SideStep[]}[]; git?: GitInfo }
+export interface SideStep { thinking: string; thinkingSummary?: string; text?: string; toolCalls: SideToolCall[]; timestampMs?: number; endTimestampMs?: number }
+export interface Panel { text: string; rows?: Row[]; actions?: Row[]; root?: string; side?: {question:string; answer:string; thinking?:string; model?:string; steps?:SideStep[]; timestampMs?:number; endTimestampMs?:number; errorMessage?:string}[]; git?: GitInfo }
 export type Translator = (en: string, zh: string) => string;
 const denied = /^(?:\.{1,2}|\.git|\.pi|\.ssh|\.gnupg|\.env(?:\..*)?|auth\.json|credentials?(?:\..*)?|id_(?:rsa|ed25519)|.*\.(?:p12|pem|key))$/i;
 function allowed(name: string) {

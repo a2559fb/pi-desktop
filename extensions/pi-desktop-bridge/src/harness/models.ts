@@ -3,6 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TSchema } from "typebox";
 import { envTranslator, readHarness } from "./config.ts";
+import { sendBridgeEvent } from "../protocol.ts";
 import { available, installOrchestrator, key, physical, type RoutingRuntime } from "./model-routing.ts";
 import { checkedPath, workspaceRoots, type SideStep, type SideToolCall } from "./workspace.ts";
 import { installAdaptive, type AdaptiveHandle } from "./adaptive/index.ts";
@@ -71,12 +72,25 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
   let used = 0;
   let running = 0;
   let lifetime = new AbortController();
-  let sideTurns: {question: string; answer: string; thinking: string; model: string; steps?: SideStep[]}[] = [];
+  let activeSideAbort: AbortController | undefined;
+  let sideTurns: {question: string; answer: string; thinking: string; model: string; steps?: SideStep[]; timestampMs?: number; endTimestampMs?: number; errorMessage?: string}[] = [];
   let agents = new Map<string, HelperAgent>();
   let agentSeq = 0;
   const metrics = new Map<string, { ms: number; failures: number; tokens: number }>();
-  const reset = () => { lifetime.abort(); lifetime = new AbortController(); metrics.clear(); sideTurns = []; agents = new Map(); agentSeq = 0; used = 0; };
+  const reset = () => {
+    activeSideAbort?.abort(new Error("Cancelled"));
+    activeSideAbort = undefined;
+    lifetime.abort();
+    lifetime = new AbortController();
+    metrics.clear();
+    sideTurns = [];
+    agents = new Map();
+    agentSeq = 0;
+    used = 0;
+  };
   pi.on("session_shutdown", () => {
+    activeSideAbort?.abort(new Error("Cancelled"));
+    activeSideAbort = undefined;
     lifetime.abort();
     adaptiveHandle?.onSessionShutdown();
   });
@@ -399,64 +413,282 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
     return name;
   }
 
-  async function callSideAgent(ctx: ExtensionContext, prompt: string, modelId: string) {
+  function sanitizeSideError(err: unknown): string {
+    const raw = err instanceof Error ? err.message : String(err ?? "");
+    return raw
+      .replace(/https?:\/\/[^/\s:@]+:[^/\s@]+@/gi, "https://[REDACTED]@")
+      .replace(/bearer\s+\S+/gi, "Bearer [REDACTED]")
+      .replace(/sk-[a-z0-9_-]{12,}/gi, "[REDACTED]")
+      .replace(/["']?(?:password|passwd|token|api[_-]?key|secret|credential|authorization)["']?\s*[:=]\s*["']?\S+/gi, "[REDACTED]")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 240);
+  }
+
+  async function callSideAgent(ctx: ExtensionContext, prompt: string, modelId: string, questionText: string) {
     const model = findModel(ctx, modelId);
-    const abort = AbortSignal.any([lifetime.signal, AbortSignal.timeout(120000)]);
+    const reqAbort = new AbortController();
+    activeSideAbort = reqAbort;
+    const abort = AbortSignal.any([lifetime.signal, reqAbort.signal, AbortSignal.timeout(120000)]);
     abort.throwIfAborted();
     const started = Date.now();
     const name = key(model);
     const info = metrics.get(name) ?? { ms: 0, failures: 0, tokens: 0 };
     metrics.set(name, info);
+
+    const eventReply = { hasUI: ctx.hasUI, ui: ctx.ui };
+    const emitSide = (event: Record<string, unknown>) => {
+      try {
+        sendBridgeEvent(eventReply, { type: "side_event", event });
+      } catch {
+        // Never fail or mask an error if the session context was invalidated mid-flight.
+      }
+    };
+    let pendingDelta: { type: string; contentIndex: number; delta: string } | undefined;
+    let deltaTimer: ReturnType<typeof setTimeout> | undefined;
+    const flushDelta = () => {
+      if (deltaTimer) {
+        clearTimeout(deltaTimer);
+        deltaTimer = undefined;
+      }
+      if (!pendingDelta) return;
+      const d = pendingDelta;
+      pendingDelta = undefined;
+      emitSide({
+        type: "message_update",
+        assistantMessageEvent: {
+          type: d.type,
+          contentIndex: d.contentIndex,
+          delta: d.delta,
+        },
+      });
+    };
+    const emitDelta = (type: string, contentIndex: number, delta: string) => {
+      if (pendingDelta && pendingDelta.type === type && pendingDelta.contentIndex === contentIndex) {
+        pendingDelta.delta += delta;
+      } else {
+        flushDelta();
+        pendingDelta = { type, contentIndex, delta };
+      }
+      if (!deltaTimer) {
+        deltaTimer = setTimeout(() => flushDelta(), 40);
+        deltaTimer.unref?.();
+      }
+    };
+    const emitImmediate = (event: Record<string, unknown>) => {
+      flushDelta();
+      emitSide(event);
+    };
+
     let roots: Map<string, string> | undefined;
     if (ctx.isProjectTrusted?.()) {
       roots = await workspaceRoots(ctx.cwd).catch(() => undefined);
     }
-    const messages: Array<Record<string, unknown>> = [{ role: "user", content: prompt, timestamp: Date.now() }];
+    const messages: Array<Record<string, unknown>> = [{ role: "user", content: prompt, timestamp: started }];
     const steps: SideStep[] = [];
     const allThinking: string[] = [];
+    const allTexts: string[] = [];
     let finalText = "";
     const effort = options.efforts.side || options.efforts.consult;
-    const maxSteps = roots ? 8 : 1;
+    const maxToolSteps = roots ? 8 : 0;
+    let stepStartMs = started;
+    let emittedSettled = false;
+
+    emitImmediate({ type: "agent_start" });
+    emitImmediate({
+      type: "message_start",
+      message: { role: "user", content: questionText, timestamp: started },
+    });
+
     try {
-      for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
+      for (let stepIdx = 0; stepIdx <= maxToolSteps; stepIdx++) {
         abort.throwIfAborted();
+        const allowTools = Boolean(roots && stepIdx < maxToolSteps);
+        stepStartMs = Date.now();
+        emitImmediate({
+          type: "message_start",
+          message: { role: "assistant", provider: model.provider, model: name, timestamp: stepStartMs },
+        });
         const context = {
           systemPrompt: instructions.side,
           messages: messages as never,
-          ...(roots ? { tools: SIDE_TOOL_DEFS as never } : {}),
+          ...(allowTools ? { tools: SIDE_TOOL_DEFS as never } : {}),
         };
-        const answer = effort && model.reasoning && typeof ctx.modelRegistry.streamSimple === "function"
-          ? await ctx.modelRegistry.streamSimple(model, context, { signal: abort, reasoning: effort === "off" ? undefined : effort as import("@earendil-works/pi-ai").ThinkingLevel }).result()
-          : await ctx.modelRegistry.complete(model, context, { signal: abort });
+        let answer: any;
+        if (typeof ctx.modelRegistry.streamSimple === "function") {
+          const callOpts: Record<string, unknown> = {
+            signal: abort,
+            ...(effort && model.reasoning && effort !== "off"
+              ? { reasoning: effort as import("@earendil-works/pi-ai").ThinkingLevel }
+              : {}),
+          };
+          const stream = await ctx.modelRegistry.streamSimple(model, context, callOpts as any);
+          if (stream && typeof (stream as AsyncIterable<any>)[Symbol.asyncIterator] === "function") {
+            for await (const ev of stream as AsyncIterable<any>) {
+              abort.throwIfAborted();
+              const evType = ev?.type;
+              if (evType === "text_delta" || evType === "thinking_delta" || evType === "toolcall_delta") {
+                const delta = typeof ev.delta === "string" ? ev.delta : "";
+                if (delta) emitDelta(evType, ev.contentIndex ?? 0, delta);
+              } else if (evType === "toolcall_start") {
+                const tc = ev.partial?.content?.[ev.contentIndex ?? 0];
+                emitImmediate({
+                  type: "message_update",
+                  assistantMessageEvent: {
+                    type: "toolcall_start",
+                    contentIndex: ev.contentIndex ?? 0,
+                    id: typeof tc?.id === "string" ? tc.id : "",
+                    toolName: typeof tc?.name === "string" ? tc.name : "",
+                  },
+                });
+              } else if (evType === "text_start" || evType === "thinking_start") {
+                emitImmediate({
+                  type: "message_update",
+                  assistantMessageEvent: {
+                    type: evType,
+                    contentIndex: ev.contentIndex ?? 0,
+                  },
+                });
+              } else if (evType === "text_end" || evType === "thinking_end") {
+                emitImmediate({
+                  type: "message_update",
+                  assistantMessageEvent: {
+                    type: evType,
+                    contentIndex: ev.contentIndex ?? 0,
+                    content: typeof ev.content === "string" ? ev.content : "",
+                  },
+                });
+              } else if (evType === "toolcall_end") {
+                emitImmediate({
+                  type: "message_update",
+                  assistantMessageEvent: {
+                    type: "toolcall_end",
+                    contentIndex: ev.contentIndex ?? 0,
+                    toolCall: ev.toolCall,
+                  },
+                });
+              } else if (evType === "done") {
+                answer = ev.message;
+              } else if (evType === "error") {
+                throw new Error(ev.error?.errorMessage ?? ev.error?.message ?? "Stream failed");
+              }
+            }
+            if (!answer && typeof (stream as { result?: () => Promise<any> }).result === "function") {
+              answer = await (stream as { result: () => Promise<any> }).result();
+            }
+          } else if (stream && typeof (stream as { result?: () => Promise<any> }).result === "function") {
+            answer = await (stream as { result: () => Promise<any> }).result();
+          } else {
+            answer = stream;
+          }
+        } else {
+          answer = await ctx.modelRegistry.complete(model, context, { signal: abort });
+        }
         lifetime.signal.throwIfAborted();
-        if (answer.usage) {
+        if (answer?.usage) {
           info.tokens += answer.usage.totalTokens;
           pi.appendUsage({ kind: "harness", provider: answer.provider, model: answer.model, usage: answer.usage, note: "side" });
         }
-        const thinking = answer.content.flatMap(b => b.type === "thinking" && !b.redacted ? [b.thinking] : []).join("\n\n").trim();
-        const text = answer.content.filter(b => b.type === "text").map(b => b.text).join("\n").trim();
-        const toolBlocks = answer.content.filter((b): b is { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> } => b.type === "toolCall");
+        const content = Array.isArray(answer?.content) ? answer.content : [];
+        const thinkingBlocks = content.filter((b: any) => b?.type === "thinking" && !b.redacted);
+        const thinking = thinkingBlocks.map((b: any) => String(b.thinking ?? "")).join("\n\n").trim();
+        const thinkingSummary = thinkingBlocks
+          .map((b: any) => String(b.thinkingSummary ?? b.summary ?? "").trim())
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        const text = content.filter((b: any) => b?.type === "text").map((b: any) => String(b.text ?? "")).join("\n").trim();
+        const toolBlocks = content.filter((b: any): b is { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> } => b?.type === "toolCall");
+
+        emitImmediate({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            provider: answer?.provider || model.provider,
+            model: name,
+            content,
+            stopReason: answer?.stopReason,
+            ...(answer?.errorMessage ? { errorMessage: answer.errorMessage } : {}),
+            ...(answer?.usage ? { usage: answer.usage } : {}),
+            timestamp: stepStartMs,
+          },
+        });
+
+        if (answer?.stopReason === "error") {
+          throw new Error(answer?.errorMessage || "Model returned error");
+        }
+
         if (thinking) allThinking.push(thinking);
-        if (text) finalText = text;
-        if (!roots || toolBlocks.length === 0 || answer.stopReason !== "toolUse") {
-          if (thinking) steps.push({ thinking, toolCalls: [] });
-          if (!finalText && !["stop", "length", "toolUse"].includes(answer.stopReason)) throw new Error("No response");
+        if (text) {
+          finalText = text;
+          allTexts.push(text);
+        }
+        if (!allowTools || toolBlocks.length === 0 || answer?.stopReason !== "toolUse") {
+          if (thinking || thinkingSummary) {
+            steps.push({
+              thinking,
+              ...(thinkingSummary ? { thinkingSummary } : {}),
+              ...(text ? { text } : {}),
+              toolCalls: [],
+              timestampMs: stepStartMs,
+              endTimestampMs: Date.now(),
+            });
+          }
+          if (!finalText && !["stop", "length", "toolUse"].includes(answer?.stopReason)) throw new Error("No response");
           break;
         }
-        messages.push({ role: "assistant", content: answer.content, provider: answer.provider, model: answer.model, stopReason: answer.stopReason, timestamp: Date.now() });
+        messages.push({
+          ...answer,
+          role: "assistant",
+          content,
+          api: answer?.api ?? model.api,
+          provider: answer?.provider ?? model.provider,
+          model: answer?.model ?? model.id,
+          stopReason: answer?.stopReason ?? "toolUse",
+          timestamp: answer?.timestamp ?? stepStartMs,
+        });
         const recordedCalls: SideToolCall[] = [];
         for (const call of toolBlocks) {
+          abort.throwIfAborted();
           const t0 = Date.now();
-          const args = call.arguments && typeof call.arguments === "object" ? call.arguments : {};
+          let args: Record<string, unknown> = {};
+          if (call.arguments && typeof call.arguments === "object") {
+            args = call.arguments;
+          } else if (typeof call.arguments === "string") {
+            try {
+              const parsed = JSON.parse(call.arguments);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                args = parsed as Record<string, unknown>;
+              }
+            } catch {
+              args = {};
+            }
+          }
+          emitImmediate({
+            type: "tool_execution_start",
+            toolCallId: call.id,
+            toolName: call.name,
+            args,
+          });
           const res = await runSideReadOnlyTool(roots, call.name, args);
+          const durationMs = Date.now() - t0;
+          const clippedOutput = res.output.slice(0, 16000);
+          emitImmediate({
+            type: "tool_execution_end",
+            toolCallId: call.id,
+            toolName: call.name,
+            isError: res.isError,
+            durationMs,
+            result: { content: [{ type: "text", text: clippedOutput }] },
+          });
           recordedCalls.push({
             id: call.id,
             name: call.name,
             argsJson: JSON.stringify(args),
             argsSummary: summarizeSideToolArgs(call.name, args),
-            output: res.output.slice(0, 16000),
+            output: clippedOutput,
             isError: res.isError,
-            durationMs: Date.now() - t0,
+            durationMs,
           });
           messages.push({
             role: "toolResult",
@@ -467,14 +699,60 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
             timestamp: Date.now(),
           });
         }
-        steps.push({ thinking, toolCalls: recordedCalls });
+        steps.push({
+          thinking,
+          ...(thinkingSummary ? { thinkingSummary } : {}),
+          ...(text ? { text } : {}),
+          toolCalls: recordedCalls,
+          timestampMs: stepStartMs,
+          endTimestampMs: Date.now(),
+        });
       }
       if (!finalText) throw new Error("No response");
-      return { model: name, text: finalText, thinking: allThinking.join("\n\n").trim(), steps };
-    } catch {
+      const endTimestampMs = Date.now();
+      emittedSettled = true;
+      emitImmediate({ type: "agent_settled" });
+      return {
+        model: name,
+        text: allTexts.join("\n\n").trim() || finalText,
+        thinking: allThinking.join("\n\n").trim(),
+        steps,
+        timestampMs: started,
+        endTimestampMs,
+      };
+    } catch (err) {
+      flushDelta();
+      if (reqAbort.signal.aborted || lifetime.signal.aborted) {
+        emittedSettled = true;
+        emitImmediate({ type: "agent_settled" });
+        throw new Error("Cancelled");
+      }
       info.failures++;
-      throw new Error(`${name}: ${abort.aborted ? "cancelled" : "agent request failed"}`);
-    } finally { info.ms = Date.now() - started; }
+      const detail = abort.aborted ? "cancelled" : sanitizeSideError(err) || "agent request failed";
+      const errMsg = `${name}: ${detail}`;
+      emitImmediate({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          provider: model.provider,
+          model: name,
+          content: [],
+          stopReason: "error",
+          errorMessage: errMsg,
+          timestamp: stepStartMs,
+        },
+      });
+      emittedSettled = true;
+      emitImmediate({ type: "agent_settled" });
+      throw new Error(errMsg);
+    } finally {
+      flushDelta();
+      if (!emittedSettled) {
+        emitSide({ type: "agent_settled" });
+      }
+      if (activeSideAbort === reqAbort) activeSideAbort = undefined;
+      info.ms = Date.now() - started;
+    }
   }
 
   const run = async (ctx: ExtensionContext, action: string, input: string) => {
@@ -485,7 +763,15 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
     }
     const t = envTranslator();
     if (!options.side) throw new Error(t("Side question is disabled", "旁路提问未启用"));
-    if (action === "clear") { sideTurns = []; return ""; }
+    if (action === "abort") {
+      activeSideAbort?.abort(new Error("Cancelled"));
+      return "";
+    }
+    if (action === "clear") {
+      activeSideAbort?.abort(new Error("Cancelled"));
+      sideTurns = [];
+      return "";
+    }
     if (action === "transcript") return JSON.stringify(sideTurns);
     if (action !== "side" || !input.trim() || input.length > 16000) throw new Error(t("Expected 1–16000 characters", "请输入 1 到 16000 个字符"));
     const thread = sideTurns;
@@ -495,8 +781,16 @@ export function installModels(pi: ExtensionAPI, options: ModelOptions, runtime?:
       previous: thread.map(turn => ({question: turn.question, answer: turn.answer, thinking: turn.thinking})),
       question: input,
     });
-    const answer = await callSideAgent(ctx, prompt, key(model));
-    thread.push({question: input, answer: answer.text, thinking: answer.thinking, model: answer.model, steps: answer.steps});
+    const answer = await callSideAgent(ctx, prompt, key(model), input);
+    thread.push({
+      question: input,
+      answer: answer.text,
+      thinking: answer.thinking,
+      model: answer.model,
+      steps: answer.steps,
+      timestampMs: answer.timestampMs,
+      endTimestampMs: answer.endTimestampMs,
+    });
     if (thread.length > 20) thread.shift();
     return `${answer.model}\n\n${answer.text}`;
   };

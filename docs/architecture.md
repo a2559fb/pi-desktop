@@ -19,7 +19,7 @@
 
 - `__pi_desktop__.resp`：`/desktop:<cmd> <reqId> [json]` 请求的响应封包（`{ reqId, ok, data | error }`）。
 - `__pi_desktop__.telemetry`：实时遥测快照（分支、吞吐、缓存命中率、活跃工具、系统提示词估算、上下文占用与 `modelsSignature`）。
-- `__pi_desktop__.event`：预留桥接事件键。
+- `__pi_desktop__.event`：实时桥接事件通道（例如旁路提问流式 `side_event` 思考、工具调用、正文与结束事件）。
 
 内部命令在前端补全菜单中经 `filter_user_commands` 隐藏（过滤 `desktop:` 前缀）。当前注册的桥接命令：
 

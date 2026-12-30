@@ -1,4 +1,4 @@
-import { ChatTurnItem, GitCommitItem, WorkbenchRow } from "../types.slint";
+import { ChatTurnItem, EditorChange, GitCommitItem, WorkbenchRow } from "../types.slint";
 import { Theme, Interaction, TooltipHub } from "../theme.slint";
 import { ActionButton, EmptyStateHint, FlatInput, FlatTextArea, IconButton, ScrollView } from "common.slint";
 import { Terminal, TerminalRun } from "terminal.slint";
@@ -11,6 +11,9 @@ export component Workbench inherits Rectangle {
     in property <[WorkbenchRow]> actions;
     in property <[TerminalRun]> runs;
     in property <[ChatTurnItem]> side-turns;
+    in property <bool> side-streaming: false;
+    in property <int> side-scroll-token: 0;
+    in property <int> side-follow-token: 0;
     in property <[string]> terminals;
     in property <string> terminal-active;
     in property <bool> can-create;
@@ -29,12 +32,16 @@ export component Workbench inherits Rectangle {
     in property <string> tab;
     callback request(string, string);
     callback terminal-event(string, string, int, int);
+    callback side-abort;
+    callback side-toggle-thinking(string);
+    callback side-toggle-work-segment(string, bool);
+    callback side-toggle-tool(string, string);
+    callback continue-list(string, int) -> EditorChange;
     callback tree;
     callback copy(string);
     callback link-clicked(string);
     callback close;
     private property <string> question;
-    private property <string> pending;
     private property <string> query;
     private property <bool> editing;
     private property <string> note-id;
@@ -54,7 +61,6 @@ export component Workbench inherits Rectangle {
     changed tab => { root.editing = false; root.query = ""; root.submitting = false; root.selected = ""; }
     changed busy => {
         if !self.busy && self.saving { self.saving = false; if !self.failed { self.editing = false; } }
-        if !self.busy && self.pending != "" { if self.failed && self.question == "" { self.question = self.pending; } self.pending = ""; }
         if !self.busy && self.submitting { if !self.failed { self.commit = ""; } self.submitting = false; }
     }
     function commit-staged(message: string) {
@@ -72,7 +78,13 @@ export component Workbench inherits Rectangle {
         if action == "memory" || action == "memory:save" || action == "memory:revise" || action == "memory:capture" { root.query = ""; }
         root.request(action, value);
     }
-    function send() { if !root.busy && root.question != "" { root.pending = root.question; root.question = ""; root.request("side", root.pending); } }
+    function send() {
+        if !root.side-streaming && root.question != "" {
+            let q = root.question;
+            root.question = "";
+            root.request("side", q);
+        }
+    }
     function activate-file(item: WorkbenchRow) {
         if root.busy { return; }
         if item.action == "files:expand" { root.open(item.action, item.value); }
@@ -395,7 +407,7 @@ export component Workbench inherits Rectangle {
             }
             if root.tab == "side" : VerticalLayout {
                 vertical-stretch: 1; min-width: 0px; spacing: 0px;
-                if root.failed && root.output != "" : Rectangle {
+                if root.failed && root.output != "" && root.side-turns.length == 0 : Rectangle {
                     border-radius: Theme.radius-sm; background: Theme.error-soft; border-width: 1px; border-color: Theme.error;
                     HorizontalLayout { padding: 8px; Text { text: root.output; color: Theme.error; font-size: 12px; wrap: word-wrap; min-width: 0px; } }
                 }
@@ -406,19 +418,20 @@ export component Workbench inherits Rectangle {
                     project-name: !root.failed && root.output != "" ? root.output : @tr("Ask about the conversation or project files…");
                     has-session: true;
                     loading: false;
+                    scroll-token: root.side-scroll-token;
+                    follow-token: root.side-follow-token;
                     copy-text(t) => { root.copy(t); }
                     link-clicked(u) => { root.link-clicked(u); }
                     edit-question(t) => { root.question = t; }
-                    toggle-thinking(id) => {}
-                    toggle-work-segment(id, open) => {}
+                    toggle-thinking(id) => { root.side-toggle-thinking(id); }
+                    toggle-work-segment(id, open) => { root.side-toggle-work-segment(id, open); }
                     toggle-step-tools(id, open) => {}
-                    toggle-tool(mid, tid) => {}
+                    toggle-tool(mid, tid) => { root.side-toggle-tool(mid, tid); }
                     open-tree-modal => {}
                     quick-prompt(p) => {}
                     load-older-turns => {}
                     chat-ready(seq) => {}
                 }
-                if root.busy : HorizontalLayout { padding-left: 8px; padding-bottom: 4px; Text { text: @tr("Answering…"); color: Theme.text-muted; font-size: Theme.text-sm; } }
             }
         }
         // A compact rounded composer with equal outer margins on every side.
@@ -434,7 +447,7 @@ export component Workbench inherits Rectangle {
                 text: root.question;
                 has-session: true;
                 show-context: false;
-                is-streaming: root.busy;
+                is-streaming: root.side-streaming;
                 model-label: "";
                 thinking-display: ""; model-supports-reasoning: false;
                 model-popover-open: false; context-popover-open: false;
@@ -443,7 +456,7 @@ export component Workbench inherits Rectangle {
                 status-popover-open: false;
                 text-changed(t) => { root.question = t; }
                 send-prompt(p) => { root.send(); }
-                abort-run => {}
+                abort-run => { root.side-abort(); }
                 clear-queue => {}
                 toggle-model-popover => {}
                 toggle-context-popover => {}
@@ -453,7 +466,7 @@ export component Workbench inherits Rectangle {
                 remove-attachment(id) => {}
                 dismiss-command-output => {}
                 copy-command-output(t) => {}
-                continue-list(text, pos) => { return { text: text, cursor: -1 }; }
+                continue-list(text, pos) => { return root.continue-list(text, pos); }
                 editor-resized(growth) => {}
                 open-tools-settings => {}
             }

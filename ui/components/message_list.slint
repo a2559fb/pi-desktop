@@ -116,13 +116,10 @@ component CodeCard inherits Rectangle {
 
 component ToolCallRow inherits Rectangle {
     in property <ToolCallViewItem> tc;
-    in property <bool> side-mode: false;
-    private property <bool> local-expanded: false;
-    private property <bool> is-expanded: root.side-mode ? root.local-expanded : tc.expanded;
     callback toggle-expand(string);
     callback copy-text(string);
 
-    background: root.is-expanded ? Theme.bg-tool : transparent;
+    background: tc.expanded ? Theme.bg-tool : transparent;
     border-radius: Theme.radius-sm;
     vertical-stretch: 0;
     min-width: 0px;
@@ -138,13 +135,7 @@ component ToolCallRow inherits Rectangle {
             hdr-ta := TouchArea {
                 changed pressed => { Interaction.pointer-down = self.pressed; }
                 mouse-cursor: pointer;
-                clicked => {
-                    if (root.side-mode) {
-                        root.local-expanded = !root.local-expanded;
-                    } else {
-                        root.toggle-expand(tc.id);
-                    }
-                }
+                clicked => { root.toggle-expand(tc.id); }
             }
 
             HorizontalLayout {
@@ -202,7 +193,7 @@ component ToolCallRow inherits Rectangle {
                     Image {
                         width: 12px;
                         height: 12px;
-                        source: root.is-expanded
+                        source: tc.expanded
                             ? @image-url("../../assets/icons/chevron-down.svg")
                             : @image-url("../../assets/icons/chevron-right.svg");
                         colorize: Theme.text-muted;
@@ -212,7 +203,7 @@ component ToolCallRow inherits Rectangle {
             }
         }
 
-        if root.is-expanded : VerticalLayout {
+        if tc.expanded : VerticalLayout {
             spacing: 8px;
             padding-left: 10px;
             padding-right: 10px;
@@ -519,10 +510,6 @@ export component MarkdownBlockView inherits VerticalLayout {
 export component WorkSegmentView inherits VerticalLayout {
     in property <TurnSegmentItem> seg;
     in property <[LiveActivityItem]> live-items;
-    in property <bool> side-mode: false;
-    private property <bool> local-expanded: false;
-    private property <bool> local-thinking: false;
-    property <bool> expanded: root.side-mode ? root.local-expanded : seg.work-expanded;
     callback toggle-work-segment(string, bool);
     callback toggle-thinking(string);
     callback toggle-step-tools(string, bool);
@@ -544,7 +531,7 @@ export component WorkSegmentView inherits VerticalLayout {
         work-ta := TouchArea {
             changed pressed => { Interaction.pointer-down = self.pressed; }
             mouse-cursor: pointer;
-            clicked => { if root.side-mode { root.local-expanded = !root.local-expanded; } else { root.toggle-work-segment(seg.id, !root.expanded); } }
+            clicked => { root.toggle-work-segment(seg.id, !seg.work-expanded); }
         }
 
         HorizontalLayout {
@@ -571,7 +558,7 @@ export component WorkSegmentView inherits VerticalLayout {
                 Image {
                     width: 12px;
                     height: 12px;
-                    source: root.expanded
+                    source: seg.work-expanded
                         ? @image-url("../../assets/icons/chevron-down.svg")
                         : @image-url("../../assets/icons/chevron-right.svg");
                     colorize: Theme.text-muted;
@@ -582,7 +569,7 @@ export component WorkSegmentView inherits VerticalLayout {
     }
 
     // Collapsed live process block: transparent bounded viewport showing latest activities
-    if seg.work-is-live && !root.expanded && root.live-items.length > 0 : Rectangle {
+    if seg.work-is-live && !seg.work-expanded && root.live-items.length > 0 : Rectangle {
         height: 96px;
         vertical-stretch: 0;
         background: transparent;
@@ -661,13 +648,12 @@ export component WorkSegmentView inherits VerticalLayout {
     }
 
     // Indent 1 (16px relative to main body): independent thinking row + per-tool rows
-    if root.expanded && seg.work-entries.length > 0 : VerticalLayout {
+    if seg.work-expanded && seg.work-entries.length > 0 : VerticalLayout {
         padding-left: 16px;
         spacing: 5px;
         vertical-stretch: 0;
 
         for entry in seg.work-entries : VerticalLayout {
-            private property <bool> local-entry-thinking: false;
             spacing: 3px;
             vertical-stretch: 0;
             min-width: 0px;
@@ -689,7 +675,7 @@ export component WorkSegmentView inherits VerticalLayout {
                         changed pressed => { Interaction.pointer-down = self.pressed; }
                         enabled: entry.thinking-can-expand;
                         mouse-cursor: entry.thinking-can-expand ? pointer : default;
-                        clicked => { if root.side-mode { local-entry-thinking = !local-entry-thinking; } else { root.toggle-thinking(entry.id); } }
+                        clicked => { root.toggle-thinking(entry.id); }
                     }
 
                     HorizontalLayout {
@@ -720,7 +706,7 @@ export component WorkSegmentView inherits VerticalLayout {
                             Image {
                                 width: 12px;
                                 height: 12px;
-                                source: (root.side-mode ? local-entry-thinking : entry.thinking-expanded)
+                                source: entry.thinking-expanded
                                     ? @image-url("../../assets/icons/chevron-down.svg")
                                     : @image-url("../../assets/icons/chevron-right.svg");
                                 colorize: Theme.text-muted;
@@ -730,7 +716,7 @@ export component WorkSegmentView inherits VerticalLayout {
                     }
                 }
 
-                if (root.side-mode ? local-entry-thinking : entry.thinking-expanded) && entry.thinking-blocks.length > 0 : Rectangle {
+                if entry.thinking-expanded && entry.thinking-blocks.length > 0 : Rectangle {
                     min-width: 0px;
                     clip: true;
                     background: transparent;
@@ -757,7 +743,6 @@ export component WorkSegmentView inherits VerticalLayout {
 
                 for tc in entry.tool-calls : ToolCallRow {
                     tc: tc;
-                    side-mode: root.side-mode;
                     toggle-expand(tid) => { root.toggle-tool(entry.id, tid); }
                     copy-text(t) => { root.copy-text(t); }
                 }
@@ -767,7 +752,7 @@ export component WorkSegmentView inherits VerticalLayout {
 
     // Expanded live process block (synthetic streaming-text block has no detailed entries):
     // show the complete activity list without a height cap or background.
-    if root.expanded && seg.work-entries.length == 0 && root.live-items.length > 0 : VerticalLayout {
+    if seg.work-expanded && seg.work-entries.length == 0 && root.live-items.length > 0 : VerticalLayout {
         padding-left: 16px;
         padding-right: 8px;
         spacing: 3px;
@@ -1043,9 +1028,9 @@ export component MessageList inherits Rectangle {
             clip: true;
 
             msg-col := VerticalLayout {
-                x: Math.max(32px, (parent.width - 840px) / 2);
+                x: root.side-mode ? 2px : Math.max(32px, (parent.width - 840px) / 2);
                 y: 0px;
-                width: Math.min(840px, Math.max(0px, parent.width - 64px));
+                width: root.side-mode ? Math.max(0px, parent.width - 4px) : Math.min(840px, Math.max(0px, parent.width - 64px));
                 padding-top: root.side-mode ? 12px : 28px;
                 padding-bottom: root.side-mode ? 16px : 32px;
                 spacing: root.side-mode ? 18px : 30px;
@@ -1242,16 +1227,16 @@ export component MessageList inherits Rectangle {
                     if turn.user-text != "" || turn.user-image-count > 0 : HorizontalLayout {
                         alignment: end;
                         Rectangle {
-                            max-width: 680px;
+                            max-width: root.side-mode ? Math.max(120px, parent.width - 28px) : 680px;
                             border-radius: 20px;
                             background: Theme.bg-user-bubble;
 
-                            if !root.side-mode : TouchArea {
+                            TouchArea {
                                 pointer-event(e) => {
                                     if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                                         root.message-menu-copy-text = turn.user-text;
                                         root.message-menu-copy-label = @tr("Copy message");
-                                        root.message-menu-has-fork = true;
+                                        root.message-menu-has-fork = !root.side-mode;
                                         root.message-menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
                                         root.message-menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
                                         root.message-menu-open = true;
@@ -1297,7 +1282,6 @@ export component MessageList inherits Rectangle {
 
                             if seg.kind == "work" : WorkSegmentView {
                                 seg: seg;
-                                side-mode: root.side-mode;
                                 live-items: turn.live-items;
                                 toggle-work-segment(wid, open) => {
                                     root.toggle-work-segment(wid, open);
@@ -1321,12 +1305,12 @@ export component MessageList inherits Rectangle {
                                 vertical-stretch: 0;
                                 height: seg-body.preferred-height;
 
-                                if !root.side-mode : TouchArea {
+                                TouchArea {
                                     pointer-event(e) => {
                                         if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                                             root.message-menu-copy-text = turn.turn-copy-text;
                                             root.message-menu-copy-label = @tr("Copy response");
-                                            root.message-menu-has-fork = true;
+                                            root.message-menu-has-fork = !root.side-mode;
                                             root.message-menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
                                             root.message-menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
                                             root.message-menu-open = true;

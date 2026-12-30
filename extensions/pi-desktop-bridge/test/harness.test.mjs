@@ -1402,3 +1402,208 @@ test("spill store offloads oversized tool outputs, paginates via branch_read, an
   const pageLast = await tools.branch_read.execute("p2", { id: spillId, offset: big.length - 10, limit: 50 }, undefined, undefined, ctx);
   assert.match(pageLast.content[0].text, /_TAIL_MARK/);
 });
+
+test("side question streams activity events over bridge channel and supports abort", async t => {
+  const { BRIDGE_EVENT_KEY } = await import("../src/protocol.ts");
+  const { ctx, pi, cwd, dir } = harness(t);
+  writeFileSync(join(cwd, "note.txt"), "stream parity ok");
+  const emitted = [];
+  ctx.ui.setStatus = (key, text) => {
+    if (key === BRIDGE_EVENT_KEY && text) emitted.push(JSON.parse(text));
+  };
+  const models = [{ id: "side-s", provider: "fixture", api: "openai", reasoning: true, contextWindow: 8192, maxTokens: 4096, cost: { input: 0, output: 0 } }];
+  ctx.model = models[0];
+  ctx.scopedModels = [];
+  let step = 0;
+  ctx.modelRegistry = {
+    getAvailable: () => models,
+    streamSimple: (_model, _context) => {
+      step++;
+      const isFirst = step === 1;
+      const finalMsg = isFirst
+        ? {
+            provider: "fixture", model: "side-s", stopReason: "toolUse",
+            usage: { input: 1, output: 2, totalTokens: 3 },
+            content: [
+              { type: "thinking", thinking: "Checking note.txt first." },
+              { type: "toolCall", id: "sc1", name: "read_file", arguments: { path: "note.txt" } },
+            ],
+          }
+        : {
+            provider: "fixture", model: "side-s", stopReason: "stop",
+            usage: { input: 2, output: 3, totalTokens: 5 },
+            content: [{ type: "text", text: "note.txt says stream parity ok" }],
+          };
+      async function* gen() {
+        if (isFirst) {
+          yield { type: "thinking_start", contentIndex: 0, partial: { content: [] } };
+          yield { type: "thinking_delta", contentIndex: 0, delta: "Checking ", partial: { content: [] } };
+          yield { type: "thinking_delta", contentIndex: 0, delta: "note.txt first.", partial: { content: [] } };
+          yield { type: "thinking_end", contentIndex: 0, content: "Checking note.txt first.", partial: { content: [] } };
+          yield { type: "toolcall_start", contentIndex: 1, partial: { content: [{}, { type: "toolCall", id: "sc1", name: "read_file" }] } };
+          yield { type: "toolcall_end", contentIndex: 1, toolCall: finalMsg.content[1], partial: finalMsg };
+        } else {
+          yield { type: "text_start", contentIndex: 0, partial: { content: [] } };
+          yield { type: "text_delta", contentIndex: 0, delta: "note.txt says stream parity ok", partial: { content: [] } };
+          yield { type: "text_end", contentIndex: 0, content: "note.txt says stream parity ok", partial: { content: [] } };
+        }
+        yield { type: "done", message: finalMsg };
+      }
+      const stream = gen();
+      stream.result = async () => finalMsg;
+      return stream;
+    },
+  };
+  const opts = parseHarness({ models: { mode: "off", side: true, title: false, roles: { side: "fixture/side-s" } } }).models;
+  const run = installModels(pi, opts, { adaptiveBaseDir: join(dir, "unused") });
+  const reply = await run(ctx, "side", "read note.txt");
+  assert.match(reply, /stream parity ok/);
+  const types = emitted.filter(e => e.type === "side_event").map(e => e.event.type);
+  assert.ok(types.includes("agent_start"));
+  assert.ok(types.includes("message_start"));
+  assert.ok(types.includes("message_update"));
+  assert.ok(types.includes("tool_execution_start"));
+  assert.ok(types.includes("tool_execution_end"));
+  assert.ok(types.includes("message_end"));
+  assert.ok(types.includes("agent_settled"));
+  // Verify abort cancels an in-flight streaming side question cleanly.
+  ctx.modelRegistry.streamSimple = (_model, _context, callOpts) => {
+    async function* gen() {
+      await new Promise((_res, rej) => {
+        callOpts.signal.addEventListener("abort", () => rej(new Error("aborted")));
+      });
+    }
+    return gen();
+  };
+  const inflight = run(ctx, "side", "will cancel");
+  await new Promise(resolve => setTimeout(resolve, 15));
+  await run(ctx, "abort", "");
+  await assert.rejects(inflight, /Cancelled/);
+});
+
+test("side question preserves assistant api/provider/model/signatures across tool calls and synthesizes after tool limit", async t => {
+  const { ctx, pi, cwd, dir } = harness(t);
+  writeFileSync(join(cwd, "data.txt"), "replay marker");
+  const models = [{ id: "side-r", provider: "fixture", api: "anthropic-messages", reasoning: true, contextWindow: 8192, maxTokens: 4096, cost: { input: 0, output: 0 } }];
+  ctx.model = models[0];
+  ctx.scopedModels = [];
+  const seenStep2Messages = [];
+  let step = 0;
+  ctx.modelRegistry = {
+    getAvailable: () => models,
+    streamSimple: (_model, context) => {
+      step++;
+      if (step === 2) {
+        seenStep2Messages.push(...context.messages);
+      }
+      const isFinal = step === 2;
+      const finalMsg = isFinal
+        ? {
+            role: "assistant",
+            api: "anthropic-messages",
+            provider: "fixture",
+            model: "side-r",
+            stopReason: "stop",
+            usage: { input: 2, output: 2, totalTokens: 4 },
+            content: [{ type: "text", text: "Saw replay marker" }],
+          }
+        : {
+            role: "assistant",
+            api: "anthropic-messages",
+            provider: "fixture",
+            model: "side-r",
+            stopReason: "toolUse",
+            responseId: "resp-1",
+            usage: { input: 1, output: 2, totalTokens: 3 },
+            content: [
+              { type: "thinking", thinking: "Inspect data.txt", thinkingSignature: "sig-think-1" },
+              { type: "toolCall", id: "tc-sig", name: "read_file", arguments: { path: "data.txt" }, thoughtSignature: "sig-tool-1" },
+            ],
+          };
+      async function* gen() {
+        yield { type: "done", message: finalMsg };
+      }
+      const stream = gen();
+      stream.result = async () => finalMsg;
+      return stream;
+    },
+  };
+  const opts = parseHarness({ models: { mode: "off", side: true, title: false, roles: { side: "fixture/side-r" } } }).models;
+  const run = installModels(pi, opts, { adaptiveBaseDir: join(dir, "unused") });
+  const reply = await run(ctx, "side", "check data.txt");
+  assert.match(reply, /Saw replay marker/);
+  const replayed = seenStep2Messages.find(m => m.role === "assistant");
+  assert.ok(replayed);
+  assert.equal(replayed.api, "anthropic-messages");
+  assert.equal(replayed.provider, "fixture");
+  assert.equal(replayed.model, "side-r");
+  assert.equal(replayed.responseId, "resp-1");
+  assert.equal(replayed.content[0].thinkingSignature, "sig-think-1");
+  assert.equal(replayed.content[1].thoughtSignature, "sig-tool-1");
+
+  // Exhausting tool steps (8) must trigger a final synthesis call with no tools.
+  let loopCalls = 0;
+  let lastHadTools = true;
+  ctx.modelRegistry.streamSimple = (_model, context) => {
+    loopCalls++;
+    lastHadTools = Boolean(context.tools?.length);
+    const finalMsg = context.tools?.length
+      ? {
+          role: "assistant",
+          api: "anthropic-messages",
+          provider: "fixture",
+          model: "side-r",
+          stopReason: "toolUse",
+          usage: { input: 1, output: 1, totalTokens: 2 },
+          content: [{ type: "toolCall", id: `loop-${loopCalls}`, name: "list_dir", arguments: {} }],
+        }
+      : {
+          role: "assistant",
+          api: "anthropic-messages",
+          provider: "fixture",
+          model: "side-r",
+          stopReason: "stop",
+          usage: { input: 1, output: 1, totalTokens: 2 },
+          content: [{ type: "text", text: "Final synthesis after cap" }],
+        };
+    async function* gen() {
+      yield { type: "done", message: finalMsg };
+    }
+    const stream = gen();
+    stream.result = async () => finalMsg;
+    return stream;
+  };
+  const capReply = await run(ctx, "side", "loop until cap");
+  assert.equal(loopCalls, 9);
+  assert.equal(lastHadTools, false);
+  assert.match(capReply, /Final synthesis after cap/);
+});
+
+test("side question returns Cancelled cleanly if session_shutdown fires mid-stream with stale ctx", async t => {
+  const { ctx, pi, events, dir } = harness(t);
+  let stale = false;
+  const uiBacking = ctx.ui;
+  Object.defineProperty(ctx, "hasUI", { get: () => { if (stale) throw new Error("stale ctx"); return true; } });
+  Object.defineProperty(ctx, "ui", { get: () => { if (stale) throw new Error("stale ctx"); return uiBacking; } });
+  const models = [{ id: "side-stale", provider: "fixture", api: "openai", contextWindow: 8192, maxTokens: 4096, cost: { input: 0, output: 0 } }];
+  ctx.model = models[0];
+  ctx.scopedModels = [];
+  ctx.modelRegistry = {
+    getAvailable: () => models,
+    streamSimple: (_model, _context, callOpts) => {
+      async function* gen() {
+        await new Promise((_res, rej) => {
+          callOpts.signal.addEventListener("abort", () => rej(new Error("aborted")));
+        });
+      }
+      return gen();
+    },
+  };
+  const opts = parseHarness({ models: { mode: "off", side: true, title: false, roles: { side: "fixture/side-stale" } } }).models;
+  const run = installModels(pi, opts, { adaptiveBaseDir: join(dir, "unused") });
+  const inflight = run(ctx, "side", "interrupt by shutdown");
+  await new Promise(resolve => setTimeout(resolve, 15));
+  stale = true;
+  events.session_shutdown();
+  await assert.rejects(inflight, /^Error: Cancelled$/);
+});

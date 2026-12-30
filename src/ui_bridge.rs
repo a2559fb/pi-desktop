@@ -109,6 +109,10 @@ pub enum UiCommand {
     ToggleWorkSegment(String, bool),
     ToggleStepTools(String, bool),
     ToggleTool(String, String),
+    SideAbort,
+    SideToggleThinking(String),
+    SideToggleWorkSegment(String, bool),
+    SideToggleTool(String, String),
     CopyText(String),
     LinkClicked(String),
     LoadOlderTurns,
@@ -462,6 +466,10 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_toggle_work_segment, wid, open => UiCommand::ToggleWorkSegment(wid.to_string(), open));
     bind!(on_toggle_step_tools, sid, open => UiCommand::ToggleStepTools(sid.to_string(), open));
     bind!(on_toggle_tool, mid, tid => UiCommand::ToggleTool(mid.to_string(), tid.to_string()));
+    bind!(on_side_abort, => UiCommand::SideAbort);
+    bind!(on_side_toggle_thinking, id => UiCommand::SideToggleThinking(id.to_string()));
+    bind!(on_side_toggle_work_segment, wid, open => UiCommand::SideToggleWorkSegment(wid.to_string(), open));
+    bind!(on_side_toggle_tool, mid, tid => UiCommand::SideToggleTool(mid.to_string(), tid.to_string()));
     bind!(on_copy_text, s => UiCommand::CopyText(s.to_string()));
     bind!(on_copy_command_output, s => UiCommand::CopyText(s.to_string()));
     bind!(on_dismiss_command_output, => UiCommand::DismissCommandOutput);
@@ -944,6 +952,7 @@ async fn run_event_loop(
     }
 
     let mut dirty_chat = false;
+    let mut dirty_side = false;
     let mut dirty_footer = false;
     let mut dirty_sidebar = false;
     let mut flush_interval = tokio::time::interval(Duration::from_millis(32));
@@ -1091,6 +1100,20 @@ async fn run_event_loop(
                             refresh_worker_models_in_bg(&ui, &pool, &state, session_key).await;
                         }
                     }
+                    PoolEvent::BridgeEvent { session_key, event } => {
+                        if event.get("type").and_then(Value::as_str) == Some("side_event")
+                            && let Some(inner) = event.get("event")
+                        {
+                            let mut st = state.lock().await;
+                            let is_active = st.active_session_key.as_deref() == Some(&session_key);
+                            if let Some(sv) = st.sessions.get_mut(&session_key)
+                                && sv.side_chat.apply_event(inner)
+                                && is_active
+                            {
+                                dirty_side = true;
+                            }
+                        }
+                    }
                     PoolEvent::ExtensionUi { session_key, request } => {
                         handle_extension_ui(&ui, &pool, &state, session_key, request).await;
                         dirty_footer = true;
@@ -1121,6 +1144,7 @@ async fn run_event_loop(
                                 sv.disconnected();
                                 if st.active_session_key.as_deref() == Some(&session_key) {
                                     dirty_chat = true;
+                                    dirty_side = true;
                                     dirty_footer = true;
                                     drop(st);
                                     sync_widgets(&ui, &state).await;
@@ -1171,6 +1195,10 @@ async fn run_event_loop(
                     if dirty_chat {
                         dirty_chat = false;
                         sync_active_chat(&ui, &state, true).await;
+                    }
+                    if dirty_side {
+                        dirty_side = false;
+                        sync_side_chat(&ui, &state, false, true).await;
                     }
                     if dirty_footer {
                         dirty_footer = false;
@@ -1262,9 +1290,7 @@ async fn run_event_loop(
                         let Some(signature) = session_file_signature(&path) else {
                             continue;
                         };
-                        if sv.is_streaming
-                            || sv.is_compacting
-                            || sv.switching_session
+                        if session_busy_for_reload(sv)
                             || (Some(&key) == active_key.as_ref() && active_loading)
                         {
                             sv.file_signature = Some(signature);
@@ -3580,6 +3606,60 @@ async fn handle_ui_command(
                 }
             }
             sync_active_chat(ui, state, false).await;
+        }
+        UiCommand::SideAbort => {
+            let key = state.lock().await.active_session_key.clone();
+            if let Some(key) = key {
+                let pool_c = pool.clone();
+                tokio::spawn(async move {
+                    if let Some(worker) = pool_c.get_worker(&key).await {
+                        let _ = worker
+                            .call_bridge::<Value>(
+                                "workbench",
+                                Some(json!({
+                                    "action": "side:abort",
+                                    "input": "",
+                                    "chinese": crate::chinese_ui(),
+                                })),
+                                Duration::from_secs(5),
+                            )
+                            .await;
+                    }
+                });
+            }
+        }
+        UiCommand::SideToggleThinking(msg_id) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut()
+                    && let Some(msg) = sv.side_chat.messages.iter_mut().find(|m| m.id == msg_id)
+                {
+                    msg.thinking_expanded = !msg.thinking_expanded;
+                }
+            }
+            sync_side_chat(ui, state, false, false).await;
+        }
+        UiCommand::SideToggleWorkSegment(work_id, open) => {
+            if let Some(sv) = state.lock().await.active_session_mut() {
+                sv.side_chat.expanded_work_segments.insert(work_id, open);
+            }
+            sync_side_chat(ui, state, false, false).await;
+        }
+        UiCommand::SideToggleTool(_entry_id, tc_id) => {
+            {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.active_session_mut() {
+                    'outer: for msg in &mut sv.side_chat.messages {
+                        for tc in &mut msg.tool_calls {
+                            if tc.id == tc_id {
+                                tc.expanded = !tc.expanded;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+            sync_side_chat(ui, state, false, false).await;
         }
         UiCommand::CopyText(text) => match copy_to_clipboard(&text) {
             Ok(()) => {}
@@ -6284,6 +6364,13 @@ async fn reload_session_from_external(
         |st: &AppState| st.active_session_key.as_deref() == Some(session_key.as_str());
     let active = {
         let st = state.lock().await;
+        if st
+            .sessions
+            .get(&session_key)
+            .is_some_and(session_busy_for_reload)
+        {
+            return;
+        }
         is_active_now(&st)
     };
 
@@ -6352,7 +6439,7 @@ async fn reload_session_from_external(
         let Some(sv) = st.sessions.get_mut(&session_key) else {
             return;
         };
-        if sv.is_streaming || sv.is_compacting || sv.switching_session {
+        if session_busy_for_reload(sv) {
             return;
         }
         let previous_limit = sv.visible_turn_limit;
@@ -6362,6 +6449,7 @@ async fn reload_session_from_external(
         sv.available_models = hs.models;
         sv.available_thinking_levels = hs.thinking_levels;
         sv.commands = hs.commands;
+        sv.side_chat.clear();
         sv.load_messages_from_rpc_with_orchestration(&hs.messages, &hs.orchestrated_assistants);
         sv.visible_turn_limit = previous_limit.max(pi_desktop::state::INITIAL_VISIBLE_TURNS);
         sv.file_signature = session_file_signature(&session_path);
@@ -6372,6 +6460,7 @@ async fn reload_session_from_external(
     if active_updated {
         sync_sidebar(ui, state).await;
         sync_active_chat(ui, state, true).await;
+        sync_side_chat(ui, state, false, false).await;
         sync_widgets(ui, state).await;
         sync_footer(ui, state).await;
         sync_dialog(ui, state).await;
@@ -9533,6 +9622,7 @@ async fn sync_all(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     });
     sync_sidebar(ui, state).await;
     sync_active_chat(ui, state, false).await;
+    sync_side_chat(ui, state, false, false).await;
     sync_widgets(ui, state).await;
     sync_footer(ui, state).await;
     sync_dialog(ui, state).await;
@@ -10280,572 +10370,14 @@ async fn prepare_chat_update(
         move || {
             let Some(u) = ui.upgrade() else { return };
             let now_ms = Utc::now().timestamp_millis();
-
-            let build_blocks = markdown_blocks;
-
-            struct PendingWorkEntry {
-                item: WorkEntryItem,
-                tools: Vec<ToolCallState>,
-                thinking_full: String,
-            }
-
-            #[derive(Default)]
-            struct PendingWork {
-                id: String,
-                entries: Vec<PendingWorkEntry>,
-                start_ms: Option<i64>,
-                end_ms: Option<i64>,
-                tool_dur_sum_ms: u64,
-                is_live: bool,
-            }
-
-            let flush_work = |pw: &mut Option<PendingWork>,
-                              closing_ts: Option<i64>,
-                              out: &mut Vec<TurnSegmentItem>| {
-                let Some(w) = pw.take() else { return };
-                if w.entries.is_empty() {
-                    return;
-                }
-                let end_ms = match (w.end_ms, closing_ts) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (Some(a), None) => Some(a),
-                    (None, b) => b,
-                };
-                let wall_ms = match (w.start_ms, end_ms) {
-                    (Some(s), Some(e)) if e > s && (e - s) < 86_400_000 => (e - s) as u64,
-                    _ => 0,
-                };
-                let dur_ms = wall_ms.max(w.tool_dur_sum_ms);
-                let has_tools = w.entries.iter().any(|e| !e.tools.is_empty());
-                let work_summary = if w.is_live {
-                    tr("Working…", "处理中…").to_string()
-                } else if dur_ms > 0 {
-                    format!(
-                        "{} {}",
-                        tr("Worked for", "用时"),
-                        format_duration_ui(dur_ms)
-                    )
-                } else if has_tools {
-                    tr("Worked", "已完成").to_string()
-                } else {
-                    tr("Thought", "思考").to_string()
-                };
-                let work_expanded = snap
-                    .expanded_work_segments
-                    .get(&w.id)
-                    .copied()
-                    .unwrap_or(false);
-
-                let work_entries: Vec<WorkEntryItem> = w
-                    .entries
-                    .into_iter()
-                    .map(
-                        |PendingWorkEntry {
-                             mut item,
-                             tools,
-                             thinking_full,
-                         }| {
-                            if !tools.is_empty() {
-                                let preparing = tools.iter().any(|tc| tc.is_preparing);
-                                item.tools_summary = if preparing {
-                                    tr("Preparing tool call…", "正在准备工具调用…")
-                                        .to_string()
-                                        .into()
-                                } else {
-                                    summarize_tool_calls_localized(&tools, crate::chinese_ui())
-                                        .into()
-                                };
-                                item.expanded = false;
-                                item.can_expand = item.thinking_can_expand || !tools.is_empty();
-                                let tc_items: Vec<ToolCallViewItem> = tools
-                                    .into_iter()
-                                    .map(|tc| ToolCallViewItem {
-                                        id: SharedString::from(tc.id),
-                                        name: SharedString::from(tc.name),
-                                        args_summary: SharedString::from(tc.args_summary),
-                                        args_json: SharedString::from(tc.args_json),
-                                        output: SharedString::from(tc.output),
-                                        duration_label: SharedString::from(
-                                            tc.duration_ms
-                                                .map(format_duration_short)
-                                                .unwrap_or_default(),
-                                        ),
-                                        is_running: tc.is_running,
-                                        is_preparing: tc.is_preparing,
-                                        is_error: tc.is_error,
-                                        expanded: tc.expanded,
-                                    })
-                                    .collect();
-                                item.tool_calls = ModelRc::from(Rc::new(VecModel::from(tc_items)));
-                            }
-                            if item.thinking_expanded
-                                && item.has_thinking
-                                && !thinking_full.trim().is_empty()
-                            {
-                                item.thinking_blocks = ModelRc::from(Rc::new(VecModel::from(
-                                    build_blocks(&thinking_full),
-                                )));
-                            }
-                            item
-                        },
-                    )
-                    .collect();
-
-                out.push(TurnSegmentItem {
-                    id: SharedString::from(w.id),
-                    kind: SharedString::from("work"),
-                    work_summary: SharedString::from(work_summary),
-                    work_expanded,
-                    work_is_live: w.is_live,
-                    work_entries: ModelRc::from(Rc::new(VecModel::from(work_entries))),
-                    blocks: ModelRc::default(),
-                    error_message: SharedString::from(""),
-                    revision: SharedString::from(""),
-                });
-            };
-
-            struct TurnBuilder {
-                id: String,
-                user_text: String,
-                user_image_count: i32,
-                user_entry_id: String,
-                assistants: Vec<ChatMessageState>,
-            }
-
-            let flush_turn = |tb: TurnBuilder, running: bool, out: &mut Vec<ChatTurnItem>| {
-                let mut segments: Vec<TurnSegmentItem> = Vec::new();
-                let mut pending: Option<PendingWork> = None;
-
-                for (index, m) in tb.assistants.iter().enumerate() {
-                    // 1. Thinking block belongs inside Work
-                    if !snap.hide_thinking_default {
-                        let (mut preview, can_expand) = format_thinking_preview(m);
-                        if m.thinking_summary.trim().is_empty() && m.thinking.trim().is_empty() {
-                            if preview == "Thinking…" {
-                                preview = tr("Thinking…", "思考中…").into();
-                            }
-                            if preview == "Thought" {
-                                preview = tr("Thought", "思考").into();
-                            }
-                        }
-                        if !preview.is_empty() {
-                            let pw = pending.get_or_insert_with(|| PendingWork {
-                                id: format!("work-{}", m.id),
-                                start_ms: m.timestamp_ms,
-                                ..Default::default()
-                            });
-                            if pw.start_ms.is_none() {
-                                pw.start_ms = m.timestamp_ms;
-                            }
-                            if m.is_streaming && m.text.trim().is_empty() && m.tool_calls.is_empty()
-                            {
-                                pw.is_live = true;
-                            }
-                            // Summary stays full (parsed before visual elision); raw thinking
-                            // text is capped to the leading characters by format_thinking_preview.
-                            let source = preview.as_str();
-                            let full = if m.thinking.trim().is_empty() {
-                                &m.thinking_summary
-                            } else {
-                                &m.thinking
-                            };
-                            pw.entries.push(PendingWorkEntry {
-                                item: WorkEntryItem {
-                                    id: m.id.clone().into(),
-                                    has_thinking: true,
-                                    thinking_preview: to_slint_styled_text(source, source),
-                                    thinking_blocks: ModelRc::default(),
-                                    thinking_can_expand: can_expand
-                                        || !m.thinking_summary.trim().is_empty(),
-                                    thinking_expanded: m.thinking_expanded,
-                                    expanded: m.thinking_expanded,
-                                    can_expand: can_expand || !m.thinking_summary.trim().is_empty(),
-                                    ..Default::default()
-                                },
-                                tools: Vec::new(),
-                                thinking_full: full.to_string(),
-                            });
-                        }
-                    }
-
-                    // 2. Visible assistant prose always stays in main body (flushes preceding Work).
-                    // When the model starts streaming this message, the previous activity flow
-                    // enters its ended state ("用时 …") above the streaming message.
-                    if !m.text.trim().is_empty() {
-                        if running && m.is_streaming {
-                            if let Some(work) = &mut pending {
-                                work.is_live = false;
-                            }
-                        }
-                        let closing_ts = if running && m.is_streaming {
-                            Some(now_ms)
-                        } else {
-                            m.timestamp_ms
-                        };
-                        flush_work(&mut pending, closing_ts, &mut segments);
-                        let blocks = build_blocks(&m.text);
-                        segments.push(TurnSegmentItem {
-                            id: SharedString::from(format!("msg-{}", m.id)),
-                            kind: SharedString::from("message"),
-                            work_summary: SharedString::from(""),
-                            work_expanded: false,
-                            work_is_live: false,
-                            work_entries: ModelRc::default(),
-                            blocks: ModelRc::from(Rc::new(VecModel::from(blocks))),
-                            error_message: SharedString::from(""),
-                            revision: SharedString::from(""),
-                        });
-                    }
-
-                    // 3. Tool calls always stay inside Work (consecutive tool calls merge into one group row)
-                    if !m.tool_calls.is_empty() {
-                        let started_here = pending.is_none();
-                        let pw = pending.get_or_insert_with(|| PendingWork {
-                            id: format!("work-tools-{}", m.id),
-                            start_ms: m.tools_start_ms.or(m.timestamp_ms),
-                            ..Default::default()
-                        });
-                        if !started_here && pw.start_ms.is_none() {
-                            pw.start_ms = m.tools_start_ms.or(m.timestamp_ms);
-                        }
-                        for tc in &m.tool_calls {
-                            if let Some(d) = tc.duration_ms {
-                                pw.tool_dur_sum_ms += d;
-                            }
-                        }
-                        let step_end = m.end_timestamp_ms.or(m.tools_end_ms);
-                        if let Some(e) = step_end {
-                            pw.end_ms = Some(pw.end_ms.map_or(e, |prev| prev.max(e)));
-                        }
-                        if m.is_streaming || m.tool_calls.iter().any(|tc| tc.is_running) {
-                            pw.is_live = true;
-                        }
-                        // Associate reasoning only with its own message. A prose segment above
-                        // flushes the pending work and prevents merging across visible text.
-                        if let Some(last) = pw.entries.last_mut()
-                            && (!last.item.has_thinking || last.item.id.as_str() == m.id)
-                        {
-                            last.tools.extend(m.tool_calls.iter().cloned());
-                        } else {
-                            pw.entries.push(PendingWorkEntry {
-                                item: WorkEntryItem {
-                                    id: m.id.clone().into(),
-                                    ..Default::default()
-                                },
-                                tools: m.tool_calls.clone(),
-                                thinking_full: String::new(),
-                            });
-                        }
-                    }
-
-                    // 4. Error banner stays in main body
-                    // Failed attempts are reported by the retry strip, not as a stack of
-                    // terminal errors while the agent is still recovering.
-                    if m.is_error
-                        && !m.error_message.is_empty()
-                        && !running
-                        && index + 1 == tb.assistants.len()
-                    {
-                        flush_work(
-                            &mut pending,
-                            m.end_timestamp_ms.or(m.timestamp_ms),
-                            &mut segments,
-                        );
-                        segments.push(TurnSegmentItem {
-                            id: SharedString::from(format!("err-{}", m.id)),
-                            kind: SharedString::from("error"),
-                            work_summary: SharedString::from(""),
-                            work_expanded: false,
-                            work_is_live: false,
-                            work_entries: ModelRc::default(),
-                            blocks: ModelRc::default(),
-                            error_message: SharedString::from(m.error_message.clone()),
-                            revision: SharedString::from(""),
-                        });
-                    }
-                }
-                let mut live_items: Vec<LiveActivityItem> = Vec::new();
-                if running {
-                    if let Some(work) = pending.as_ref() {
-                        for entry in &work.entries {
-                            if entry.item.has_thinking {
-                                live_items.push(LiveActivityItem {
-                                    kind: SharedString::from("thinking"),
-                                    text: entry.item.thinking_preview.clone(),
-                                    detail: SharedString::from(""),
-                                    tone: SharedString::from("muted"),
-                                });
-                            }
-                            for tc in &entry.tools {
-                                let name = tc.name.trim();
-                                let (label, kind, tone) = if tc.is_preparing {
-                                    (
-                                        tr("Preparing tool call", "正在准备工具调用"),
-                                        "preparing",
-                                        "muted",
-                                    )
-                                } else if tc.is_running {
-                                    (tr("Running tool", "正在执行工具"), "tool", "running")
-                                } else if tc.is_error {
-                                    (tr("Tool failed", "工具调用失败"), "tool", "error")
-                                } else if tc.duration_ms.is_none() && tc.output.is_empty() {
-                                    (tr("Calling tool", "正在调用工具"), "tool", "running")
-                                } else {
-                                    (tr("Called tool", "已调用工具"), "tool", "done")
-                                };
-                                let text = if name.is_empty() {
-                                    label.to_string()
-                                } else {
-                                    format!("{label} {name}")
-                                };
-                                let detail = if tc.is_running && !tc.output.trim().is_empty() {
-                                    let line = tc
-                                        .output
-                                        .lines()
-                                        .rev()
-                                        .find(|l| !l.trim().is_empty())
-                                        .unwrap_or("")
-                                        .trim();
-                                    line.chars().take(96).collect::<String>()
-                                } else {
-                                    tc.args_summary.clone()
-                                };
-                                live_items.push(LiveActivityItem {
-                                    kind: SharedString::from(kind),
-                                    text: slint::StyledText::from_plain_text(&text),
-                                    detail: SharedString::from(detail),
-                                    tone: SharedString::from(tone),
-                                });
-                            }
-                        }
-                    }
-                    const MAX_LIVE_ITEMS: usize = 12;
-                    if live_items.len() > MAX_LIVE_ITEMS {
-                        live_items = live_items.split_off(live_items.len() - MAX_LIVE_ITEMS);
-                    }
-                }
-                if running && let Some(work) = &mut pending {
-                    work.is_live = true;
-                }
-                flush_work(&mut pending, None, &mut segments);
-                let streaming_visible_text = tb
-                    .assistants
-                    .last()
-                    .is_some_and(|m| m.is_streaming && !m.text.trim().is_empty());
-                if running && !streaming_visible_text && !segments.iter().any(|s| s.work_is_live) {
-                    let live_id = format!("work-live-{}", tb.id);
-                    let live_expanded = snap
-                        .expanded_work_segments
-                        .get(&live_id)
-                        .copied()
-                        .unwrap_or(false);
-                    segments.push(TurnSegmentItem {
-                        id: SharedString::from(live_id),
-                        kind: SharedString::from("work"),
-                        work_summary: SharedString::from(tr("Working…", "处理中…")),
-                        work_expanded: live_expanded,
-                        work_is_live: true,
-                        work_entries: ModelRc::default(),
-                        blocks: ModelRc::default(),
-                        error_message: SharedString::from(""),
-                        revision: SharedString::from(""),
-                    });
-                }
-
-                let turn_copy_text = tb
-                    .assistants
-                    .iter()
-                    .map(|m| m.text.trim())
-                    .filter(|t| !t.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-
-                // Single turn-level summary stats: model · relative time. Decide from
-                // the turn's own assistant history, not the model selected now.
-                let turn_orchestrated = tb.assistants.iter().any(|m| {
-                    m.orchestrated
-                        || m.tool_calls
-                            .iter()
-                            .any(|tc| matches!(tc.name.as_str(), "switch_mode" | "harness_handoff"))
-                });
-                let last_model = turn_model_label(
-                    turn_orchestrated,
-                    tb.assistants
-                        .iter()
-                        .rev()
-                        .map(|m| m.model_label.trim())
-                        .find(|s| !s.is_empty())
-                        .unwrap_or(""),
-                );
-                let last_ts = tb
-                    .assistants
-                    .iter()
-                    .rev()
-                    .find_map(|m| m.end_timestamp_ms.or(m.tools_end_ms).or(m.timestamp_ms));
-                let mut meta_parts = Vec::new();
-                if !last_model.is_empty() {
-                    meta_parts.push(last_model.to_string());
-                }
-                if let Some(lt) = last_ts {
-                    let rel = format_turn_time_ui(lt, now_ms);
-                    if !rel.is_empty() {
-                        meta_parts.push(rel);
-                    }
-                }
-                let turn_meta = meta_parts.join(" · ");
-                // Message and tool boundaries are not agent completion boundaries.
-                let is_streaming = running;
-
-                out.push(ChatTurnItem {
-                    id: SharedString::from(tb.id),
-                    kind: SharedString::from("turn"),
-                    user_text: SharedString::from(tb.user_text),
-                    user_image_count: tb.user_image_count,
-                    user_entry_id: SharedString::from(tb.user_entry_id),
-                    segments: ModelRc::from(Rc::new(VecModel::from(segments))),
-                    live_items: ModelRc::from(Rc::new(VecModel::from(live_items))),
-                    turn_copy_text: SharedString::from(turn_copy_text),
-                    turn_meta: SharedString::from(turn_meta),
-                    is_streaming,
-                    standalone_role: SharedString::from(""),
-                    standalone_title: SharedString::from(""),
-                    standalone_meta: SharedString::from(""),
-                    standalone_text: SharedString::from(""),
-                    standalone_is_error: false,
-                    revision: SharedString::from(""),
-                });
-            };
-
-            enum RawEntry {
-                Turn(TurnBuilder),
-                Standalone(ChatMessageState),
-            }
-
-            let mut raw_entries: Vec<RawEntry> = Vec::new();
-            let mut current: Option<TurnBuilder> = None;
-
-            for m in snap.raw_messages {
-                match m.role.as_str() {
-                    "user" => {
-                        if let Some(tb) = current.take() {
-                            raw_entries.push(RawEntry::Turn(tb));
-                        }
-                        current = Some(TurnBuilder {
-                            id: format!("turn-{}", m.id),
-                            user_text: m.text,
-                            user_image_count: m.image_count as i32,
-                            user_entry_id: m.entry_id.unwrap_or_default(),
-                            assistants: Vec::new(),
-                        });
-                    }
-                    "assistant" => {
-                        if let Some(tb) = current.as_mut() {
-                            tb.assistants.push(m);
-                        } else {
-                            current = Some(TurnBuilder {
-                                id: format!("turn-{}", m.id),
-                                user_text: String::new(),
-                                user_image_count: 0,
-                                user_entry_id: String::new(),
-                                assistants: vec![m],
-                            });
-                        }
-                    }
-                    _ => {
-                        if let Some(tb) = current.take() {
-                            raw_entries.push(RawEntry::Turn(tb));
-                        }
-                        raw_entries.push(RawEntry::Standalone(m));
-                    }
-                }
-            }
-            if let Some(tb) = current.take() {
-                raw_entries.push(RawEntry::Turn(tb));
-            }
-
-            // Lazy tail window: parse Markdown & StyledText ONLY for the newest visible turns
-            let (visible_entries, older_count) =
-                slice_turn_window(raw_entries, snap.visible_turn_limit);
-            let mut turns: Vec<ChatTurnItem> = Vec::with_capacity(visible_entries.len());
-            let active_turn = visible_entries
-                .iter()
-                .rposition(|e| matches!(e, RawEntry::Turn(_)));
-            for (index, entry) in visible_entries.into_iter().enumerate() {
-                match entry {
-                    RawEntry::Turn(tb) => flush_turn(
-                        tb,
-                        snap.is_streaming && Some(index) == active_turn,
-                        &mut turns,
-                    ),
-                    RawEntry::Standalone(m) => {
-                        let zh = crate::chinese_ui();
-                        let (title, meta) = match m.role.as_str() {
-                            "compaction" => {
-                                let meta = if zh && m.meta_line.ends_with(" tok") {
-                                    format!("{} Token", m.meta_line.trim_end_matches(" tok"))
-                                } else {
-                                    m.meta_line
-                                };
-                                (tr("Context compacted", "上下文已压缩").to_string(), meta)
-                            }
-                            "branch" => (tr("Branch summary", "分支摘要").to_string(), m.meta_line),
-                            "bash" => {
-                                let meta = if zh {
-                                    if let Some(code) = m.meta_line.strip_prefix("exit ") {
-                                        format!("退出码 {code}")
-                                    } else if m.meta_line == "shell" {
-                                        "终端".to_string()
-                                    } else {
-                                        m.meta_line
-                                    }
-                                } else {
-                                    m.meta_line
-                                };
-                                (tr("Shell", "终端命令").to_string(), meta)
-                            }
-                            "custom" if m.model_label == "extension" => {
-                                (tr("Extension", "扩展").to_string(), m.meta_line)
-                            }
-                            _ => (m.model_label, m.meta_line),
-                        };
-                        turns.push(ChatTurnItem {
-                            id: SharedString::from(m.id),
-                            kind: SharedString::from("standalone"),
-                            user_text: SharedString::from(""),
-                            user_image_count: 0,
-                            user_entry_id: SharedString::from(""),
-                            segments: ModelRc::default(),
-                            live_items: ModelRc::default(),
-                            turn_copy_text: SharedString::from(""),
-                            turn_meta: SharedString::from(""),
-                            is_streaming: false,
-                            standalone_role: SharedString::from(m.role),
-                            standalone_title: SharedString::from(title),
-                            standalone_meta: SharedString::from(meta),
-                            standalone_text: SharedString::from(m.text),
-                            standalone_is_error: m.is_error,
-                            revision: SharedString::from(""),
-                        });
-                    }
-                }
-            }
-
-            for turn in &mut turns {
-                if let Some(seg_vm) = turn
-                    .segments
-                    .as_any()
-                    .downcast_ref::<VecModel<TurnSegmentItem>>()
-                {
-                    for i in 0..seg_vm.row_count() {
-                        if let Some(mut seg) = seg_vm.row_data(i) {
-                            seg.revision =
-                                SharedString::from(format!("{:016x}", hash_segment(&seg)));
-                            seg_vm.set_row_data(i, seg);
-                        }
-                    }
-                }
-                turn.revision = SharedString::from(format!("{:016x}", hash_turn(turn)));
-            }
+            let (turns, older_count) = build_chat_turns_ui(
+                snap.raw_messages,
+                &snap.expanded_work_segments,
+                snap.hide_thinking_default,
+                snap.is_streaming,
+                snap.visible_turn_limit,
+                now_ms,
+            );
 
             let old_session = u.get_workbench_session();
             let session_key = SharedString::from(snap.session_key);
@@ -11141,11 +10673,625 @@ fn merge_segment_models(old: &TurnSegmentItem, new: &mut TurnSegmentItem) -> boo
     reusable
 }
 
-fn apply_turns_model(ui: &MainWindow, mut turns: Vec<ChatTurnItem>) {
-    let current = ui.get_turns();
+fn build_chat_turns_ui(
+    raw_messages: Vec<ChatMessageState>,
+    expanded_work_segments: &HashMap<String, bool>,
+    hide_thinking_default: bool,
+    is_streaming: bool,
+    visible_turn_limit: usize,
+    now_ms: i64,
+) -> (Vec<ChatTurnItem>, usize) {
+    let build_blocks = markdown_blocks;
+
+    struct PendingWorkEntry {
+        item: WorkEntryItem,
+        tools: Vec<ToolCallState>,
+        thinking_full: String,
+    }
+
+    #[derive(Default)]
+    struct PendingWork {
+        id: String,
+        entries: Vec<PendingWorkEntry>,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+        tool_dur_sum_ms: u64,
+        is_live: bool,
+    }
+
+    let flush_work = |pw: &mut Option<PendingWork>,
+                      closing_ts: Option<i64>,
+                      out: &mut Vec<TurnSegmentItem>| {
+        let Some(w) = pw.take() else { return };
+        if w.entries.is_empty() {
+            return;
+        }
+        let end_ms = match (w.end_ms, closing_ts) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
+        let wall_ms = match (w.start_ms, end_ms) {
+            (Some(s), Some(e)) if e > s && (e - s) < 86_400_000 => (e - s) as u64,
+            _ => 0,
+        };
+        let dur_ms = wall_ms.max(w.tool_dur_sum_ms);
+        let has_tools = w.entries.iter().any(|e| !e.tools.is_empty());
+        let work_summary = if w.is_live {
+            tr("Working…", "处理中…").to_string()
+        } else if dur_ms > 0 {
+            format!(
+                "{} {}",
+                tr("Worked for", "用时"),
+                format_duration_ui(dur_ms)
+            )
+        } else if has_tools {
+            tr("Worked", "已完成").to_string()
+        } else {
+            tr("Thought", "思考").to_string()
+        };
+        let work_expanded = expanded_work_segments.get(&w.id).copied().unwrap_or(false);
+
+        let work_entries: Vec<WorkEntryItem> = w
+            .entries
+            .into_iter()
+            .map(
+                |PendingWorkEntry {
+                     mut item,
+                     tools,
+                     thinking_full,
+                 }| {
+                    if !tools.is_empty() {
+                        let preparing = tools.iter().any(|tc| tc.is_preparing);
+                        item.tools_summary = if preparing {
+                            tr("Preparing tool call…", "正在准备工具调用…")
+                                .to_string()
+                                .into()
+                        } else {
+                            summarize_tool_calls_localized(&tools, crate::chinese_ui()).into()
+                        };
+                        item.expanded = false;
+                        item.can_expand = item.thinking_can_expand || !tools.is_empty();
+                        let tc_items: Vec<ToolCallViewItem> = tools
+                            .into_iter()
+                            .map(|tc| ToolCallViewItem {
+                                id: SharedString::from(tc.id),
+                                name: SharedString::from(tc.name),
+                                args_summary: SharedString::from(tc.args_summary),
+                                args_json: SharedString::from(tc.args_json),
+                                output: SharedString::from(tc.output),
+                                duration_label: SharedString::from(
+                                    tc.duration_ms
+                                        .map(format_duration_short)
+                                        .unwrap_or_default(),
+                                ),
+                                is_running: tc.is_running,
+                                is_preparing: tc.is_preparing,
+                                is_error: tc.is_error,
+                                expanded: tc.expanded,
+                            })
+                            .collect();
+                        item.tool_calls = ModelRc::from(Rc::new(VecModel::from(tc_items)));
+                    }
+                    if item.thinking_expanded
+                        && item.has_thinking
+                        && !thinking_full.trim().is_empty()
+                    {
+                        item.thinking_blocks =
+                            ModelRc::from(Rc::new(VecModel::from(build_blocks(&thinking_full))));
+                    }
+                    item
+                },
+            )
+            .collect();
+
+        out.push(TurnSegmentItem {
+            id: SharedString::from(w.id),
+            kind: SharedString::from("work"),
+            work_summary: SharedString::from(work_summary),
+            work_expanded,
+            work_is_live: w.is_live,
+            work_entries: ModelRc::from(Rc::new(VecModel::from(work_entries))),
+            blocks: ModelRc::default(),
+            error_message: SharedString::from(""),
+            revision: SharedString::from(""),
+        });
+    };
+
+    struct TurnBuilder {
+        id: String,
+        user_text: String,
+        user_image_count: i32,
+        user_entry_id: String,
+        assistants: Vec<ChatMessageState>,
+    }
+
+    let flush_turn = |tb: TurnBuilder, running: bool, out: &mut Vec<ChatTurnItem>| {
+        let mut segments: Vec<TurnSegmentItem> = Vec::new();
+        let mut pending: Option<PendingWork> = None;
+
+        for (index, m) in tb.assistants.iter().enumerate() {
+            if !hide_thinking_default {
+                let (mut preview, can_expand) = format_thinking_preview(m);
+                if m.thinking_summary.trim().is_empty() && m.thinking.trim().is_empty() {
+                    if preview == "Thinking…" {
+                        preview = tr("Thinking…", "思考中…").into();
+                    }
+                    if preview == "Thought" {
+                        preview = tr("Thought", "思考").into();
+                    }
+                }
+                if !preview.is_empty() {
+                    let pw = pending.get_or_insert_with(|| PendingWork {
+                        id: format!("work-{}", m.id),
+                        start_ms: m.timestamp_ms,
+                        ..Default::default()
+                    });
+                    if pw.start_ms.is_none() {
+                        pw.start_ms = m.timestamp_ms;
+                    }
+                    if m.is_streaming && m.text.trim().is_empty() && m.tool_calls.is_empty() {
+                        pw.is_live = true;
+                    }
+                    let source = preview.as_str();
+                    let full = if m.thinking.trim().is_empty() {
+                        &m.thinking_summary
+                    } else {
+                        &m.thinking
+                    };
+                    pw.entries.push(PendingWorkEntry {
+                        item: WorkEntryItem {
+                            id: m.id.clone().into(),
+                            has_thinking: true,
+                            thinking_preview: to_slint_styled_text(source, source),
+                            thinking_blocks: ModelRc::default(),
+                            thinking_can_expand: can_expand
+                                || !m.thinking_summary.trim().is_empty(),
+                            thinking_expanded: m.thinking_expanded,
+                            expanded: m.thinking_expanded,
+                            can_expand: can_expand || !m.thinking_summary.trim().is_empty(),
+                            ..Default::default()
+                        },
+                        tools: Vec::new(),
+                        thinking_full: full.to_string(),
+                    });
+                }
+            }
+
+            if !m.text.trim().is_empty() {
+                if running && m.is_streaming {
+                    if let Some(work) = &mut pending {
+                        work.is_live = false;
+                    }
+                }
+                let closing_ts = if running && m.is_streaming {
+                    Some(now_ms)
+                } else {
+                    m.timestamp_ms
+                };
+                flush_work(&mut pending, closing_ts, &mut segments);
+                let blocks = build_blocks(&m.text);
+                segments.push(TurnSegmentItem {
+                    id: SharedString::from(format!("msg-{}", m.id)),
+                    kind: SharedString::from("message"),
+                    work_summary: SharedString::from(""),
+                    work_expanded: false,
+                    work_is_live: false,
+                    work_entries: ModelRc::default(),
+                    blocks: ModelRc::from(Rc::new(VecModel::from(blocks))),
+                    error_message: SharedString::from(""),
+                    revision: SharedString::from(""),
+                });
+            }
+
+            if !m.tool_calls.is_empty() {
+                let started_here = pending.is_none();
+                let pw = pending.get_or_insert_with(|| PendingWork {
+                    id: format!("work-tools-{}", m.id),
+                    start_ms: m.tools_start_ms.or(m.timestamp_ms),
+                    ..Default::default()
+                });
+                if !started_here && pw.start_ms.is_none() {
+                    pw.start_ms = m.tools_start_ms.or(m.timestamp_ms);
+                }
+                for tc in &m.tool_calls {
+                    if let Some(d) = tc.duration_ms {
+                        pw.tool_dur_sum_ms += d;
+                    }
+                }
+                let step_end = m.end_timestamp_ms.or(m.tools_end_ms);
+                if let Some(e) = step_end {
+                    pw.end_ms = Some(pw.end_ms.map_or(e, |prev| prev.max(e)));
+                }
+                if m.is_streaming || m.tool_calls.iter().any(|tc| tc.is_running) {
+                    pw.is_live = true;
+                }
+                if let Some(last) = pw.entries.last_mut()
+                    && (!last.item.has_thinking || last.item.id.as_str() == m.id)
+                {
+                    last.tools.extend(m.tool_calls.iter().cloned());
+                } else {
+                    pw.entries.push(PendingWorkEntry {
+                        item: WorkEntryItem {
+                            id: m.id.clone().into(),
+                            ..Default::default()
+                        },
+                        tools: m.tool_calls.clone(),
+                        thinking_full: String::new(),
+                    });
+                }
+            }
+
+            if m.is_error
+                && !m.error_message.is_empty()
+                && !running
+                && index + 1 == tb.assistants.len()
+            {
+                flush_work(
+                    &mut pending,
+                    m.end_timestamp_ms.or(m.timestamp_ms),
+                    &mut segments,
+                );
+                segments.push(TurnSegmentItem {
+                    id: SharedString::from(format!("err-{}", m.id)),
+                    kind: SharedString::from("error"),
+                    work_summary: SharedString::from(""),
+                    work_expanded: false,
+                    work_is_live: false,
+                    work_entries: ModelRc::default(),
+                    blocks: ModelRc::default(),
+                    error_message: SharedString::from(m.error_message.clone()),
+                    revision: SharedString::from(""),
+                });
+            }
+        }
+        let mut live_items: Vec<LiveActivityItem> = Vec::new();
+        if running {
+            if let Some(work) = pending.as_ref() {
+                for entry in &work.entries {
+                    if entry.item.has_thinking {
+                        live_items.push(LiveActivityItem {
+                            kind: SharedString::from("thinking"),
+                            text: entry.item.thinking_preview.clone(),
+                            detail: SharedString::from(""),
+                            tone: SharedString::from("muted"),
+                        });
+                    }
+                    for tc in &entry.tools {
+                        let name = tc.name.trim();
+                        let (label, kind, tone) = if tc.is_preparing {
+                            (
+                                tr("Preparing tool call", "正在准备工具调用"),
+                                "preparing",
+                                "muted",
+                            )
+                        } else if tc.is_running {
+                            (tr("Running tool", "正在执行工具"), "tool", "running")
+                        } else if tc.is_error {
+                            (tr("Tool failed", "工具调用失败"), "tool", "error")
+                        } else if tc.duration_ms.is_none() && tc.output.is_empty() {
+                            (tr("Calling tool", "正在调用工具"), "tool", "running")
+                        } else {
+                            (tr("Called tool", "已调用工具"), "tool", "done")
+                        };
+                        let text = if name.is_empty() {
+                            label.to_string()
+                        } else {
+                            format!("{label} {name}")
+                        };
+                        let detail = if tc.is_running && !tc.output.trim().is_empty() {
+                            let line = tc
+                                .output
+                                .lines()
+                                .rev()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or("")
+                                .trim();
+                            line.chars().take(96).collect::<String>()
+                        } else {
+                            tc.args_summary.clone()
+                        };
+                        live_items.push(LiveActivityItem {
+                            kind: SharedString::from(kind),
+                            text: slint::StyledText::from_plain_text(&text),
+                            detail: SharedString::from(detail),
+                            tone: SharedString::from(tone),
+                        });
+                    }
+                }
+            }
+            const MAX_LIVE_ITEMS: usize = 12;
+            if live_items.len() > MAX_LIVE_ITEMS {
+                live_items = live_items.split_off(live_items.len() - MAX_LIVE_ITEMS);
+            }
+        }
+        if running && let Some(work) = &mut pending {
+            work.is_live = true;
+        }
+        flush_work(&mut pending, None, &mut segments);
+        let streaming_visible_text = tb
+            .assistants
+            .last()
+            .is_some_and(|m| m.is_streaming && !m.text.trim().is_empty());
+        if running && !streaming_visible_text && !segments.iter().any(|s| s.work_is_live) {
+            let live_id = format!("work-live-{}", tb.id);
+            let live_expanded = expanded_work_segments
+                .get(&live_id)
+                .copied()
+                .unwrap_or(false);
+            segments.push(TurnSegmentItem {
+                id: SharedString::from(live_id),
+                kind: SharedString::from("work"),
+                work_summary: SharedString::from(tr("Working…", "处理中…")),
+                work_expanded: live_expanded,
+                work_is_live: true,
+                work_entries: ModelRc::default(),
+                blocks: ModelRc::default(),
+                error_message: SharedString::from(""),
+                revision: SharedString::from(""),
+            });
+        }
+
+        let turn_copy_text = tb
+            .assistants
+            .iter()
+            .map(|m| m.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        let turn_orchestrated = tb.assistants.iter().any(|m| {
+            m.orchestrated
+                || m.tool_calls
+                    .iter()
+                    .any(|tc| matches!(tc.name.as_str(), "switch_mode" | "harness_handoff"))
+        });
+        let last_model = turn_model_label(
+            turn_orchestrated,
+            tb.assistants
+                .iter()
+                .rev()
+                .map(|m| m.model_label.trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or(""),
+        );
+        let last_ts = tb
+            .assistants
+            .iter()
+            .rev()
+            .find_map(|m| m.end_timestamp_ms.or(m.tools_end_ms).or(m.timestamp_ms));
+        let mut meta_parts = Vec::new();
+        if !last_model.is_empty() {
+            meta_parts.push(last_model.to_string());
+        }
+        if let Some(lt) = last_ts {
+            let rel = format_turn_time_ui(lt, now_ms);
+            if !rel.is_empty() {
+                meta_parts.push(rel);
+            }
+        }
+        let turn_meta = meta_parts.join(" · ");
+
+        out.push(ChatTurnItem {
+            id: SharedString::from(tb.id),
+            kind: SharedString::from("turn"),
+            user_text: SharedString::from(tb.user_text),
+            user_image_count: tb.user_image_count,
+            user_entry_id: SharedString::from(tb.user_entry_id),
+            segments: ModelRc::from(Rc::new(VecModel::from(segments))),
+            live_items: ModelRc::from(Rc::new(VecModel::from(live_items))),
+            turn_copy_text: SharedString::from(turn_copy_text),
+            turn_meta: SharedString::from(turn_meta),
+            is_streaming: running,
+            standalone_role: SharedString::from(""),
+            standalone_title: SharedString::from(""),
+            standalone_meta: SharedString::from(""),
+            standalone_text: SharedString::from(""),
+            standalone_is_error: false,
+            revision: SharedString::from(""),
+        });
+    };
+
+    enum RawEntry {
+        Turn(TurnBuilder),
+        Standalone(ChatMessageState),
+    }
+
+    let mut raw_entries: Vec<RawEntry> = Vec::new();
+    let mut current: Option<TurnBuilder> = None;
+
+    for m in raw_messages {
+        match m.role.as_str() {
+            "user" => {
+                if let Some(tb) = current.take() {
+                    raw_entries.push(RawEntry::Turn(tb));
+                }
+                current = Some(TurnBuilder {
+                    id: format!("turn-{}", m.id),
+                    user_text: m.text,
+                    user_image_count: m.image_count as i32,
+                    user_entry_id: m.entry_id.unwrap_or_default(),
+                    assistants: Vec::new(),
+                });
+            }
+            "assistant" => {
+                if let Some(tb) = current.as_mut() {
+                    tb.assistants.push(m);
+                } else {
+                    current = Some(TurnBuilder {
+                        id: format!("turn-{}", m.id),
+                        user_text: String::new(),
+                        user_image_count: 0,
+                        user_entry_id: String::new(),
+                        assistants: vec![m],
+                    });
+                }
+            }
+            _ => {
+                if let Some(tb) = current.take() {
+                    raw_entries.push(RawEntry::Turn(tb));
+                }
+                raw_entries.push(RawEntry::Standalone(m));
+            }
+        }
+    }
+    if let Some(tb) = current.take() {
+        raw_entries.push(RawEntry::Turn(tb));
+    }
+
+    let (visible_entries, older_count) = slice_turn_window(raw_entries, visible_turn_limit);
+    let mut turns: Vec<ChatTurnItem> = Vec::with_capacity(visible_entries.len());
+    let active_turn = visible_entries
+        .iter()
+        .rposition(|e| matches!(e, RawEntry::Turn(_)));
+    for (index, entry) in visible_entries.into_iter().enumerate() {
+        match entry {
+            RawEntry::Turn(tb) => {
+                flush_turn(tb, is_streaming && Some(index) == active_turn, &mut turns)
+            }
+            RawEntry::Standalone(m) => {
+                let zh = crate::chinese_ui();
+                let (title, meta) = match m.role.as_str() {
+                    "compaction" => {
+                        let meta = if zh && m.meta_line.ends_with(" tok") {
+                            format!("{} Token", m.meta_line.trim_end_matches(" tok"))
+                        } else {
+                            m.meta_line
+                        };
+                        (tr("Context compacted", "上下文已压缩").to_string(), meta)
+                    }
+                    "branch" => (tr("Branch summary", "分支摘要").to_string(), m.meta_line),
+                    "bash" => {
+                        let meta = if zh {
+                            if let Some(code) = m.meta_line.strip_prefix("exit ") {
+                                format!("退出码 {code}")
+                            } else if m.meta_line == "shell" {
+                                "终端".to_string()
+                            } else {
+                                m.meta_line
+                            }
+                        } else {
+                            m.meta_line
+                        };
+                        (tr("Shell", "终端命令").to_string(), meta)
+                    }
+                    "custom" if m.model_label == "extension" => {
+                        (tr("Extension", "扩展").to_string(), m.meta_line)
+                    }
+                    _ => (m.model_label, m.meta_line),
+                };
+                turns.push(ChatTurnItem {
+                    id: SharedString::from(m.id),
+                    kind: SharedString::from("standalone"),
+                    user_text: SharedString::from(""),
+                    user_image_count: 0,
+                    user_entry_id: SharedString::from(""),
+                    segments: ModelRc::default(),
+                    live_items: ModelRc::default(),
+                    turn_copy_text: SharedString::from(""),
+                    turn_meta: SharedString::from(""),
+                    is_streaming: false,
+                    standalone_role: SharedString::from(m.role),
+                    standalone_title: SharedString::from(title),
+                    standalone_meta: SharedString::from(meta),
+                    standalone_text: SharedString::from(m.text),
+                    standalone_is_error: m.is_error,
+                    revision: SharedString::from(""),
+                });
+            }
+        }
+    }
+
+    for turn in &mut turns {
+        if let Some(seg_vm) = turn
+            .segments
+            .as_any()
+            .downcast_ref::<VecModel<TurnSegmentItem>>()
+        {
+            for i in 0..seg_vm.row_count() {
+                if let Some(mut seg) = seg_vm.row_data(i) {
+                    seg.revision = SharedString::from(format!("{:016x}", hash_segment(&seg)));
+                    seg_vm.set_row_data(i, seg);
+                }
+            }
+        }
+        turn.revision = SharedString::from(format!("{:016x}", hash_turn(turn)));
+    }
+
+    (turns, older_count)
+}
+
+async fn sync_side_chat(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    scroll_bottom: bool,
+    follow: bool,
+) {
+    let (session_key, raw_messages, expanded_work_segments, hide_thinking_default, is_streaming) = {
+        let st = state.lock().await;
+        let hide_thinking = st.hide_thinking_block();
+        if let Some(sv) = st.active_session() {
+            let mut msgs = sv.side_chat.messages.clone();
+            for m in &mut msgs {
+                if m.role == "assistant" && !m.model_label.is_empty() {
+                    m.model_label = st.model_label_for_ref(&m.model_label);
+                }
+            }
+            (
+                sv.session_key.clone(),
+                msgs,
+                sv.side_chat.expanded_work_segments.clone(),
+                hide_thinking,
+                sv.side_chat.is_streaming,
+            )
+        } else {
+            (
+                String::new(),
+                Vec::new(),
+                HashMap::new(),
+                hide_thinking,
+                false,
+            )
+        }
+    };
+    let ui = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(u) = ui.upgrade() else { return };
+        if !session_key.is_empty()
+            && !u.get_workbench_session().is_empty()
+            && u.get_workbench_session().as_str() != session_key
+        {
+            return;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let (turns, _) = build_chat_turns_ui(
+            raw_messages,
+            &expanded_work_segments,
+            hide_thinking_default,
+            is_streaming,
+            usize::MAX,
+            now_ms,
+        );
+        if let Some(model) = apply_turns_to_model(&u.get_side_turns(), turns) {
+            u.set_side_turns(model);
+        }
+        if u.get_side_streaming() != is_streaming {
+            u.set_side_streaming(is_streaming);
+        }
+        if scroll_bottom {
+            u.set_side_scroll_token(u.get_side_scroll_token().wrapping_add(1));
+        } else if follow {
+            u.set_side_follow_token(u.get_side_follow_token().wrapping_add(1));
+        }
+    });
+}
+
+fn apply_turns_to_model(
+    current: &ModelRc<ChatTurnItem>,
+    mut turns: Vec<ChatTurnItem>,
+) -> Option<ModelRc<ChatTurnItem>> {
     let Some(vm) = current.as_any().downcast_ref::<VecModel<ChatTurnItem>>() else {
-        ui.set_turns(ModelRc::from(Rc::new(VecModel::from(turns))));
-        return;
+        return Some(ModelRc::from(Rc::new(VecModel::from(turns))));
     };
     let old_count = vm.row_count();
     let new_count = turns.len();
@@ -11155,7 +11301,7 @@ fn apply_turns_model(ui: &MainWindow, mut turns: Vec<ChatTurnItem>) {
     let new_ids: Vec<SharedString> = turns.iter().map(|t| t.id.clone()).collect();
     if old_ids.len() != old_count || new_ids.len() != new_count {
         vm.set_vec(turns);
-        return;
+        return None;
     }
     if old_count == new_count && old_ids == new_ids {
         for i in 0..new_count {
@@ -11188,6 +11334,13 @@ fn apply_turns_model(ui: &MainWindow, mut turns: Vec<ChatTurnItem>) {
         }
     } else {
         vm.set_vec(turns);
+    }
+    None
+}
+
+fn apply_turns_model(ui: &MainWindow, turns: Vec<ChatTurnItem>) {
+    if let Some(model) = apply_turns_to_model(&ui.get_turns(), turns) {
+        ui.set_turns(model);
     }
 }
 
@@ -12965,6 +13118,10 @@ fn session_file_path(sv: &SessionViewState) -> Option<String> {
         .or_else(|| sv.state.session_file.clone().filter(|p| !p.is_empty()))
 }
 
+fn session_busy_for_reload(sv: &SessionViewState) -> bool {
+    sv.is_streaming || sv.side_chat.is_streaming || sv.is_compacting || sv.switching_session
+}
+
 fn refresh_session_file_signature(sv: &mut SessionViewState) {
     sv.file_signature = session_file_path(sv)
         .as_deref()
@@ -13270,6 +13427,184 @@ mod ui_change_tests {
         assert_eq!(st.model_label_for_ref("p1/model-id-1"), "model-id-1");
         let (label, _) = default_model_display_labels(&st, "p1", "model-id-1", "Automatic");
         assert_eq!(label, "model-id-1");
+    }
+
+    #[test]
+    fn side_chat_streams_activity_preserves_expansion_and_follows_model_name_style() {
+        use pi_desktop::protocol::{
+            BridgeModelCatalogItem, BridgeModelsCatalog, BridgeProviderCatalogItem,
+        };
+        use pi_desktop::state::{SideChatState, SideRowData, SideStepData, SideToolCallData};
+
+        let mut st = AppState::default();
+        st.models_catalog = BridgeModelsCatalog {
+            providers: vec![BridgeProviderCatalogItem {
+                id: "p1".into(),
+                name: "Provider One".into(),
+                models: vec![BridgeModelCatalogItem {
+                    provider: "p1".into(),
+                    id: "side-model-id".into(),
+                    name: "Side Display Name".into(),
+                    is_available: true,
+                    is_enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut side = SideChatState::default();
+        side.begin_optimistic_turn("inspect readme".into());
+        // Duplicate matching user message_start is ignored.
+        assert!(!side.apply_event(&json!({
+            "type": "message_start",
+            "message": { "role": "user", "content": "inspect readme", "timestamp": 1000 }
+        })));
+        assert_eq!(side.messages.len(), 1);
+        side.apply_event(&json!({
+            "type": "message_start",
+            "message": { "role": "assistant", "provider": "p1", "model": "p1/side-model-id", "timestamp": 1100 }
+        }));
+        side.apply_event(&json!({
+            "type": "message_update",
+            "assistantMessageEvent": { "type": "thinking_start", "contentIndex": 0 }
+        }));
+        side.apply_event(&json!({
+            "type": "message_update",
+            "assistantMessageEvent": { "type": "thinking_delta", "contentIndex": 0, "delta": "Checking files..." }
+        }));
+        side.apply_event(&json!({
+            "type": "tool_execution_start",
+            "toolCallId": "tc-side-1",
+            "toolName": "read_file",
+            "args": { "path": "README.md" }
+        }));
+
+        let mut live_msgs = side.messages.clone();
+        for m in &mut live_msgs {
+            if m.role == "assistant" && !m.model_label.is_empty() {
+                m.model_label = st.model_label_for_ref(&m.model_label);
+            }
+        }
+        let (live_turns, _) = build_chat_turns_ui(
+            live_msgs,
+            &side.expanded_work_segments,
+            false,
+            true,
+            usize::MAX,
+            2000,
+        );
+        assert_eq!(live_turns.len(), 1);
+        assert!(live_turns[0].live_items.row_count() >= 1);
+        let first_seg = live_turns[0].segments.row_data(0).unwrap();
+        assert_eq!(first_seg.kind.as_str(), "work");
+        assert!(first_seg.work_is_live);
+        assert!(
+            first_seg.work_summary.contains("Working") || first_seg.work_summary.contains("处理中")
+        );
+
+        // Settle via load_from_side_rows while preserving expanded state.
+        side.expanded_work_segments
+            .insert("work-side-a-0-0".into(), true);
+        side.load_from_side_rows(&[SideRowData {
+            question: "inspect readme".into(),
+            answer: "Done reading.".into(),
+            thinking: "Checking files...".into(),
+            model: "p1/side-model-id".into(),
+            steps: vec![SideStepData {
+                thinking: "Checking files...".into(),
+                thinking_summary: String::new(),
+                text: String::new(),
+                tool_calls: vec![SideToolCallData {
+                    id: "tc-side-1".into(),
+                    name: "read_file".into(),
+                    args_json: r#"{"path":"README.md"}"#.into(),
+                    args_summary: "README.md".into(),
+                    output: "hello".into(),
+                    is_error: false,
+                    duration_ms: 1500,
+                }],
+                timestamp_ms: Some(1100),
+                end_timestamp_ms: Some(2600),
+            }],
+            timestamp_ms: Some(1000),
+            end_timestamp_ms: Some(3000),
+            error_message: String::new(),
+        }]);
+        assert!(side.messages[1].id == "side-a-0-0");
+        assert_eq!(side.messages[2].id, "side-a-0-1");
+
+        // Display name mode
+        let mut msgs_name = side.messages.clone();
+        for m in &mut msgs_name {
+            if m.role == "assistant" && !m.model_label.is_empty() {
+                m.model_label = st.model_label_for_ref(&m.model_label);
+            }
+        }
+        let (done_turns, _) = build_chat_turns_ui(
+            msgs_name,
+            &side.expanded_work_segments,
+            false,
+            false,
+            usize::MAX,
+            4000,
+        );
+        assert!(done_turns[0].turn_meta.contains("Side Display Name"));
+        let done_work = done_turns[0].segments.row_data(0).unwrap();
+        assert!(done_work.work_expanded);
+        assert!(
+            done_work.work_summary.contains("Worked for")
+                || done_work.work_summary.contains("用时")
+        );
+
+        // Model ID mode
+        st.model_name_style = "id".into();
+        let mut msgs_id = side.messages.clone();
+        for m in &mut msgs_id {
+            if m.role == "assistant" && !m.model_label.is_empty() {
+                m.model_label = st.model_label_for_ref(&m.model_label);
+            }
+        }
+        let (id_turns, _) = build_chat_turns_ui(
+            msgs_id,
+            &side.expanded_work_segments,
+            false,
+            false,
+            usize::MAX,
+            4000,
+        );
+        assert!(id_turns[0].turn_meta.contains("side-model-id"));
+        assert!(!id_turns[0].turn_meta.contains("Side Display Name"));
+
+        // Bridge error prefix stripping & error deduplication per turn.
+        assert_eq!(
+            workbench::clean_side_bridge_error("Bridge command workbench failed: Cancelled"),
+            "Cancelled"
+        );
+        assert_eq!(
+            workbench::clean_side_bridge_error("Bridge command workbench rejected: nope"),
+            "nope"
+        );
+        let mut err_side = SideChatState::default();
+        err_side.begin_optimistic_turn("boom".into());
+        err_side.record_error_and_settle("provider: first error".into());
+        err_side.record_error_and_settle("Bridge command workbench failed: second error".into());
+        assert_eq!(
+            err_side
+                .messages
+                .iter()
+                .filter(|m| m.role == "assistant" && m.is_error)
+                .count(),
+            1
+        );
+
+        let mut sv = SessionViewState::new("side-busy".into(), String::new(), None);
+        assert!(!session_busy_for_reload(&sv));
+        sv.side_chat.begin_optimistic_turn("running".into());
+        assert!(session_busy_for_reload(&sv));
+        sv.side_chat.settle_cancelled();
+        assert!(!session_busy_for_reload(&sv));
     }
 
     #[test]

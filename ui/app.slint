@@ -125,6 +125,13 @@ export component MainWindow inherits Window {
     in-out property <[WorkbenchRow]> workbench-rows;
     in-out property <[WorkbenchRow]> workbench-actions;
     in-out property <[ChatTurnItem]> side-turns;
+    in-out property <bool> side-streaming: false;
+    in-out property <int> side-scroll-token: 0;
+    in-out property <int> side-follow-token: 0;
+    callback side-abort;
+    callback side-toggle-thinking(string);
+    callback side-toggle-work-segment(string, bool);
+    callback side-toggle-tool(string, string);
     in-out property <string> workbench-root-name;
     in-out property <[string]> workbench-terminals;
     in-out property <string> terminal-active;
@@ -151,6 +158,7 @@ export component MainWindow inherits Window {
         if (!root.rekeying-workbench) {
             root.close-workbench();
             root.side-turns = [];
+            root.side-streaming = false;
         }
     }
     changed harness => {
@@ -192,8 +200,11 @@ export component MainWindow inherits Window {
         }
         let is-git = action == "git" || action.starts-with("git:");
         let git-navigation = action == "git:diff" || action == "git:index" || action == "git" || action == "git:back" || action == "git:select" || action == "git:back-diff" || action == "git:commit-view";
+        let is-side-ask = action == "side" && input != "";
         root.workbench-git-pending = is-git && git-navigation;
-        root.workbench-busy = true;
+        if (!is-side-ask) {
+            root.workbench-busy = true;
+        }
         root.workbench-failed = false;
         root.workbench-seq += 1;
         root.workbench-request(root.workbench-session, root.workbench-seq, action, input);
@@ -1212,6 +1223,14 @@ export component MainWindow inherits Window {
                     tabs: root.harness.tabs;
                     runs: root.terminal-runs;
                     side-turns: root.side-turns;
+                    side-streaming: root.side-streaming;
+                    side-scroll-token: root.side-scroll-token;
+                    side-follow-token: root.side-follow-token;
+                    side-abort => { root.side-abort(); }
+                    side-toggle-thinking(id) => { root.side-toggle-thinking(id); }
+                    side-toggle-work-segment(id, open) => { root.side-toggle-work-segment(id, open); }
+                    side-toggle-tool(mid, tid) => { root.side-toggle-tool(mid, tid); }
+                    continue-list(text, pos) => { return root.continue-list(text, pos); }
                     terminals: root.workbench-terminals;
                     terminal-active: root.terminal-active;
                     can-create: root.workbench-can-create;

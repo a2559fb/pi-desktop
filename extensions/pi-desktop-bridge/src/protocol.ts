@@ -62,3 +62,11 @@ export function sendTelemetry(
   if (!ctx.hasUI) return;
   ctx.ui.setStatus(BRIDGE_TELEMETRY_KEY, JSON.stringify(snapshot));
 }
+
+export function sendBridgeEvent(
+  ctx: Pick<ExtensionContext, "hasUI" | "ui">,
+  event: unknown,
+): void {
+  if (!ctx.hasUI || typeof ctx.ui?.setStatus !== "function") return;
+  ctx.ui.setStatus(BRIDGE_EVENT_KEY, JSON.stringify(event));
+}

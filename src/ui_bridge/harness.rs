@@ -763,12 +763,7 @@ pub(super) async fn reload_idle(
     let mut st = state.lock().await;
     let mut keys = vec![];
     for (key, sv) in &mut st.sessions {
-        if sv.harness_reload
-            && !sv.is_streaming
-            && !sv.is_compacting
-            && !sv.switching_session
-            && sv.pending_dialogs.is_empty()
-        {
+        if sv.harness_reload && !session_busy_for_reload(sv) && sv.pending_dialogs.is_empty() {
             sv.harness_reload = false;
             keys.push(key.clone());
         }
@@ -795,8 +790,17 @@ pub(super) async fn reload_idle(
                 return;
             }
             if let Ok(hs) = result {
-                if let Some(sv) = state.lock().await.sessions.get_mut(&key) {
-                    commands::apply_handshake(sv, hs);
+                let is_active = {
+                    let mut st = state.lock().await;
+                    let is_active = st.active_session_key.as_deref() == Some(key.as_str());
+                    if let Some(sv) = st.sessions.get_mut(&key) {
+                        sv.side_chat.clear();
+                        commands::apply_handshake(sv, hs);
+                    }
+                    is_active
+                };
+                if is_active {
+                    sync_side_chat(&ui, &state, false, false).await;
                 }
                 sync_footer(&ui, &state).await;
             } else {

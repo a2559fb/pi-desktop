@@ -1,6 +1,6 @@
 use super::*;
-use crate::{ChatTurnItem, GitCommitItem, GitRefItem, WorkbenchRow};
-use pi_desktop::markdown::to_slint_styled_text;
+use crate::{GitCommitItem, GitRefItem, WorkbenchRow};
+use pi_desktop::state::{SideRowData, SideStepData, SideToolCallData};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
@@ -78,8 +78,16 @@ struct SideToolCall {
 struct SideStep {
     #[serde(default)]
     thinking: String,
+    #[serde(default, rename = "thinkingSummary")]
+    thinking_summary: String,
+    #[serde(default)]
+    text: String,
     #[serde(default, rename = "toolCalls")]
     tool_calls: Vec<SideToolCall>,
+    #[serde(default, rename = "timestampMs")]
+    timestamp_ms: Option<i64>,
+    #[serde(default, rename = "endTimestampMs")]
+    end_timestamp_ms: Option<i64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -92,6 +100,50 @@ struct SideRow {
     model: String,
     #[serde(default)]
     steps: Vec<SideStep>,
+    #[serde(default, rename = "timestampMs")]
+    timestamp_ms: Option<i64>,
+    #[serde(default, rename = "endTimestampMs")]
+    end_timestamp_ms: Option<i64>,
+    #[serde(default, rename = "errorMessage")]
+    error_message: String,
+}
+
+fn to_side_row_data(rows: &[SideRow]) -> Vec<SideRowData> {
+    rows.iter()
+        .map(|row| SideRowData {
+            question: row.question.clone(),
+            answer: row.answer.clone(),
+            thinking: row.thinking.clone(),
+            model: row.model.clone(),
+            steps: row
+                .steps
+                .iter()
+                .map(|step| SideStepData {
+                    thinking: step.thinking.clone(),
+                    thinking_summary: step.thinking_summary.clone(),
+                    text: step.text.clone(),
+                    tool_calls: step
+                        .tool_calls
+                        .iter()
+                        .map(|tc| SideToolCallData {
+                            id: tc.id.clone(),
+                            name: tc.name.clone(),
+                            args_json: tc.args_json.clone(),
+                            args_summary: tc.args_summary.clone(),
+                            output: tc.output.clone(),
+                            is_error: tc.is_error,
+                            duration_ms: tc.duration_ms,
+                        })
+                        .collect(),
+                    timestamp_ms: step.timestamp_ms,
+                    end_timestamp_ms: step.end_timestamp_ms,
+                })
+                .collect(),
+            timestamp_ms: row.timestamp_ms,
+            end_timestamp_ms: row.end_timestamp_ms,
+            error_message: row.error_message.clone(),
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -105,6 +157,15 @@ struct Row {
     value: String,
     #[serde(default)]
     meta: String,
+}
+
+pub(super) fn clean_side_bridge_error(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("Bridge command workbench failed: ")
+        .or_else(|| trimmed.strip_prefix("Bridge command workbench rejected: "))
+        .unwrap_or(trimmed)
+        .trim()
 }
 
 pub(crate) struct Request {
@@ -225,9 +286,61 @@ impl Request {
     ) {
         // Do not hold up the event loop: the operation may be awaiting a Pi UI approval.
         tokio::spawn(async move {
+            let is_side_ask = self.action == "side" && !self.input.trim().is_empty();
+            let is_side_refresh = self.action == "side" && self.input.trim().is_empty();
+            let is_side_clear = self.action == "side:clear";
+            if is_side_ask {
+                let mut st = state.lock().await;
+                if let Some(sv) = st.sessions.get_mut(&self.key) {
+                    sv.side_chat.begin_optimistic_turn(self.input.clone());
+                }
+                drop(st);
+                pool.mark_busy(&self.key, true).await;
+                sync_side_chat(&ui, &state, true, false).await;
+            }
             let result = self.run(&state, &pool).await;
-            if result.is_ok() && self.action == "side" {
+            if result.is_ok() && is_side_ask {
                 sync_footer(&ui, &state).await;
+            }
+            if is_side_ask || is_side_refresh || is_side_clear {
+                let side_error_text = result.as_ref().err().map(|e| e.to_string());
+                let (is_active, main_streaming) = {
+                    let mut st = state.lock().await;
+                    let is_active = st.active_session_key.as_deref().unwrap_or_default()
+                        == self.key
+                        && st.active_page == ActivePage::Conversations;
+                    let mut main_streaming = false;
+                    if let Some(sv) = st.sessions.get_mut(&self.key) {
+                        main_streaming = sv.is_streaming;
+                        if is_side_ask {
+                            // Refresh before settling so appendUsage writes never trigger external switch_session reload.
+                            refresh_session_file_signature(sv);
+                        }
+                        if is_side_clear && result.is_ok() {
+                            sv.side_chat.clear();
+                        } else if let Ok(ref panel) = result {
+                            if is_side_ask || !sv.side_chat.is_streaming {
+                                let data = to_side_row_data(&panel.side);
+                                sv.side_chat.load_from_side_rows(&data);
+                            }
+                        } else if is_side_ask {
+                            let raw_err = side_error_text.clone().unwrap_or_default();
+                            let err = clean_side_bridge_error(&raw_err);
+                            if matches!(err, "Cancelled" | "已取消") {
+                                sv.side_chat.settle_cancelled();
+                            } else {
+                                sv.side_chat.record_error_and_settle(err.to_string());
+                            }
+                        }
+                    }
+                    (is_active, main_streaming)
+                };
+                if is_side_ask {
+                    pool.mark_busy(&self.key, main_streaming).await;
+                }
+                if is_active {
+                    sync_side_chat(&ui, &state, is_side_refresh, is_side_ask).await;
+                }
             }
             let st = state.lock().await;
             if st.active_session_key.as_deref().unwrap_or_default() != self.key
@@ -403,174 +516,14 @@ impl Request {
                     panel.actions
                 };
                 let rows = panel.rows;
-                if u.get_workbench_tab() == "side" {
-                    let turns: Vec<ChatTurnItem> = panel
-                        .side
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| {
-                            let mut segments: Vec<TurnSegmentItem> = Vec::new();
-                            let mut work_entries: Vec<WorkEntryItem> = Vec::new();
-                            let mut all_tool_states: Vec<ToolCallState> = Vec::new();
-                            let mut has_any_thinking = false;
-                            if !item.steps.is_empty() {
-                                for (sidx, step) in item.steps.iter().enumerate() {
-                                    let raw_think = step.thinking.trim();
-                                    let mut fake_msg = ChatMessageState::default();
-                                    fake_msg.thinking = raw_think.to_string();
-                                    fake_msg.has_thinking_block = !raw_think.is_empty();
-                                    let (think_preview, think_expandable) =
-                                        format_thinking_preview(&fake_msg);
-                                    if !raw_think.is_empty() {
-                                        has_any_thinking = true;
-                                    }
-                                    let tool_items: Vec<ToolCallViewItem> = step
-                                        .tool_calls
-                                        .iter()
-                                        .map(|tc| {
-                                            all_tool_states.push(ToolCallState {
-                                                id: tc.id.clone(),
-                                                name: tc.name.clone(),
-                                                args_json: tc.args_json.clone(),
-                                                args_summary: tc.args_summary.clone(),
-                                                output: tc.output.clone(),
-                                                is_error: tc.is_error,
-                                                is_running: false,
-                                                is_preparing: false,
-                                                duration_ms: Some(tc.duration_ms),
-                                                expanded: false,
-                                            });
-                                            ToolCallViewItem {
-                                                id: tc.id.clone().into(),
-                                                name: tc.name.clone().into(),
-                                                args_summary: tc.args_summary.clone().into(),
-                                                args_json: tc.args_json.clone().into(),
-                                                output: tc.output.clone().into(),
-                                                duration_label: if tc.duration_ms > 0 {
-                                                    format_duration_short(tc.duration_ms).into()
-                                                } else {
-                                                    "".into()
-                                                },
-                                                is_error: tc.is_error,
-                                                is_running: false,
-                                                is_preparing: false,
-                                                expanded: false,
-                                            }
-                                        })
-                                        .collect();
-                                    if !raw_think.is_empty() || !tool_items.is_empty() {
-                                        work_entries.push(WorkEntryItem {
-                                            id: format!("side-step-{index}-{sidx}").into(),
-                                            has_thinking: !raw_think.is_empty(),
-                                            thinking_preview: to_slint_styled_text(
-                                                &think_preview,
-                                                &think_preview,
-                                            ),
-                                            thinking_blocks: ModelRc::from(Rc::new(
-                                                VecModel::from(if raw_think.is_empty() {
-                                                    Vec::new()
-                                                } else {
-                                                    super::markdown_blocks(raw_think)
-                                                }),
-                                            )),
-                                            thinking_can_expand: think_expandable,
-                                            thinking_expanded: false,
-                                            tool_calls: ModelRc::from(Rc::new(VecModel::from(
-                                                tool_items,
-                                            ))),
-                                            expanded: true,
-                                            can_expand: true,
-                                            ..Default::default()
-                                        });
-                                    }
-                                }
-                            } else if !item.thinking.trim().is_empty() {
-                                let raw_think = item.thinking.trim();
-                                let mut fake_msg = ChatMessageState::default();
-                                fake_msg.thinking = raw_think.to_string();
-                                fake_msg.has_thinking_block = true;
-                                let (think_preview, think_expandable) =
-                                    format_thinking_preview(&fake_msg);
-                                has_any_thinking = true;
-                                work_entries.push(WorkEntryItem {
-                                    id: format!("side-think-{index}").into(),
-                                    has_thinking: true,
-                                    thinking_preview: to_slint_styled_text(
-                                        &think_preview,
-                                        &think_preview,
-                                    ),
-                                    thinking_blocks: ModelRc::from(Rc::new(VecModel::from(
-                                        super::markdown_blocks(raw_think),
-                                    ))),
-                                    thinking_can_expand: think_expandable,
-                                    thinking_expanded: false,
-                                    expanded: true,
-                                    can_expand: true,
-                                    ..Default::default()
-                                });
-                            }
-                            if !work_entries.is_empty() {
-                                let summary = if !all_tool_states.is_empty() {
-                                    summarize_tool_calls_localized(
-                                        &all_tool_states,
-                                        crate::chinese_ui(),
-                                    )
-                                } else if has_any_thinking {
-                                    tr("Thought", "思考").to_string()
-                                } else {
-                                    tr("Steps", "步骤").to_string()
-                                };
-                                segments.push(TurnSegmentItem {
-                                    id: format!("side-work-{index}").into(),
-                                    kind: "work".into(),
-                                    work_summary: summary.into(),
-                                    work_expanded: false,
-                                    work_is_live: false,
-                                    work_entries: ModelRc::from(Rc::new(VecModel::from(
-                                        work_entries,
-                                    ))),
-                                    blocks: ModelRc::default(),
-                                    error_message: "".into(),
-                                    revision: "".into(),
-                                });
-                            }
-                            if !item.answer.trim().is_empty() {
-                                segments.push(TurnSegmentItem {
-                                    id: format!("side-answer-{index}").into(),
-                                    kind: "message".into(),
-                                    work_summary: "".into(),
-                                    work_expanded: false,
-                                    work_is_live: false,
-                                    work_entries: ModelRc::default(),
-                                    blocks: ModelRc::from(Rc::new(VecModel::from(
-                                        super::markdown_blocks(&item.answer),
-                                    ))),
-                                    error_message: "".into(),
-                                    revision: "".into(),
-                                });
-                            }
-                            ChatTurnItem {
-                                id: format!("side-{index}").into(),
-                                kind: "turn".into(),
-                                user_text: item.question.clone().into(),
-                                user_image_count: 0,
-                                user_entry_id: "".into(),
-                                segments: ModelRc::from(Rc::new(VecModel::from(segments))),
-                                live_items: ModelRc::default(),
-                                turn_copy_text: item.answer.clone().into(),
-                                turn_meta: item.model.clone().into(),
-                                is_streaming: false,
-                                standalone_role: "".into(),
-                                standalone_title: "".into(),
-                                standalone_meta: "".into(),
-                                standalone_text: "".into(),
-                                standalone_is_error: false,
-                                revision: "".into(),
-                            }
-                        })
-                        .collect();
-                    if let Some(model) = update_vec_model_in_place(&u.get_side_turns(), turns) {
-                        u.set_side_turns(model);
+                let has_side_turns = u.get_side_turns().row_count() > 0;
+                if is_side_ask && failed && has_side_turns {
+                    // Inline turn error segment already displays this failure like Main Chat.
+                    if u.get_workbench_failed() {
+                        u.set_workbench_failed(false);
+                    }
+                    if !u.get_workbench_output().is_empty() {
+                        u.set_workbench_output("".into());
                     }
                 }
                 let convert = |rows: Vec<Row>| {

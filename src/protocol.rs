@@ -5,6 +5,7 @@ use serde_json::Value;
 
 pub const BRIDGE_RESP_KEY: &str = "__pi_desktop__.resp";
 pub const BRIDGE_TELEMETRY_KEY: &str = "__pi_desktop__.telemetry";
+pub const BRIDGE_EVENT_KEY: &str = "__pi_desktop__.event";
 pub const BRIDGE_PREFIX: &str = "__pi_desktop__.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

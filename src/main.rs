@@ -1777,7 +1777,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                         TurnSegmentItem {
                             id: "side-work-0".into(),
                             kind: "work".into(),
-                            work_summary: "Thought".into(),
+                            work_summary: "用时 3 秒".into(),
                             work_expanded: false,
                             work_is_live: false,
                             work_entries: ModelRc::from(Rc::new(VecModel::from(vec![
@@ -1815,7 +1815,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                     ]))),
                     live_items: ModelRc::default(),
                     turn_copy_text: "旁路提问拥有独立上下文，回答不会追加到主对话。".into(),
-                    turn_meta: "deepseek-v4.1-flash".into(),
+                    turn_meta: "DeepSeek V4.1 Flash · 1 分钟前".into(),
                     is_streaming: false,
                     standalone_role: "".into(),
                     standalone_title: "".into(),
@@ -1845,7 +1845,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                     }]))),
                     live_items: ModelRc::default(),
                     turn_copy_text: "仍然计入统一的用量统计，不增加主对话消息。".into(),
-                    turn_meta: "deepseek-v4.1-flash".into(),
+                    turn_meta: "DeepSeek V4.1 Flash · 刚刚".into(),
                     is_streaming: false,
                     standalone_role: "".into(),
                     standalone_title: "".into(),
@@ -1983,8 +1983,57 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         )
         .expect("workbench preview");
         if tab == "side" {
+            use slint::Model;
             ui.set_theme_mode("dark".into());
-            ui.set_workbench_busy(true);
+            ui.set_side_streaming(true);
+            let live_turns = vec![
+                ui.get_side_turns().row_data(0).unwrap(),
+                ui.get_side_turns().row_data(1).unwrap(),
+                ChatTurnItem {
+                    id: "side-2".into(),
+                    kind: "turn".into(),
+                    user_text: "检查一下 src/main.rs 里的渲染配置".into(),
+                    user_image_count: 0,
+                    user_entry_id: "".into(),
+                    segments: ModelRc::from(Rc::new(VecModel::from(vec![TurnSegmentItem {
+                        id: "work-side-a-2-0".into(),
+                        kind: "work".into(),
+                        work_summary: "处理中…".into(),
+                        work_expanded: false,
+                        work_is_live: true,
+                        work_entries: ModelRc::default(),
+                        blocks: ModelRc::default(),
+                        error_message: "".into(),
+                        revision: "".into(),
+                    }]))),
+                    live_items: ModelRc::from(Rc::new(VecModel::from(vec![
+                        LiveActivityItem {
+                            kind: "thinking".into(),
+                            text: slint::StyledText::from_plain_text(
+                                "准备读取 src/main.rs 核对渲染后端设置…",
+                            ),
+                            detail: "".into(),
+                            tone: "muted".into(),
+                        },
+                        LiveActivityItem {
+                            kind: "tool".into(),
+                            text: slint::StyledText::from_plain_text("正在执行工具 read_file"),
+                            detail: "src/main.rs".into(),
+                            tone: "running".into(),
+                        },
+                    ]))),
+                    turn_copy_text: "".into(),
+                    turn_meta: "".into(),
+                    is_streaming: true,
+                    standalone_role: "".into(),
+                    standalone_title: "".into(),
+                    standalone_meta: "".into(),
+                    standalone_text: "".into(),
+                    standalone_is_error: false,
+                    revision: "".into(),
+                },
+            ];
+            ui.set_side_turns(ModelRc::from(Rc::new(VecModel::from(live_turns))));
             render_frame_ppm(
                 &window,
                 width as usize,
@@ -1992,7 +2041,7 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
                 &out_dir.join("workbench_side_busy_dark.ppm"),
             )
             .expect("busy side question preview");
-            ui.set_workbench_busy(false);
+            ui.set_side_streaming(false);
             ui.set_theme_mode("light".into());
         }
     }

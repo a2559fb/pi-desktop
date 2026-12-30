@@ -13,8 +13,8 @@ use tokio::sync::{Mutex, Notify, oneshot};
 use tracing::{debug, warn};
 
 use crate::protocol::{
-    BRIDGE_PREFIX, BRIDGE_RESP_KEY, BRIDGE_TELEMETRY_KEY, BridgeResponseEnvelope, BridgeTelemetry,
-    ExtensionUiRequest, RpcIncoming, RpcResponse, parse_jsonl_record,
+    BRIDGE_EVENT_KEY, BRIDGE_PREFIX, BRIDGE_RESP_KEY, BRIDGE_TELEMETRY_KEY, BridgeResponseEnvelope,
+    BridgeTelemetry, ExtensionUiRequest, RpcIncoming, RpcResponse, parse_jsonl_record,
 };
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,7 @@ pub enum WorkerEvent {
     SessionEvent(Value),
     ExtensionUi(ExtensionUiRequest),
     Telemetry(BridgeTelemetry),
+    BridgeEvent(Value),
     CommandSettled {
         seq: u64,
     },
@@ -219,6 +220,15 @@ impl RpcWorker {
                                                 serde_json::from_str::<BridgeTelemetry>(text)
                                         {
                                             let _ = event_tx_clone.send(WorkerEvent::Telemetry(t));
+                                        }
+                                        continue;
+                                    }
+                                    if key == BRIDGE_EVENT_KEY {
+                                        if let Some(ref text) = req.status_text
+                                            && let Ok(ev) = serde_json::from_str::<Value>(text)
+                                        {
+                                            let _ =
+                                                event_tx_clone.send(WorkerEvent::BridgeEvent(ev));
                                         }
                                         continue;
                                     }

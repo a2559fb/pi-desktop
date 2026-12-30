@@ -1313,3 +1313,75 @@ test("analytics supports 24h hourly bucketing and custom [fromMs, toMs] bounds",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("live Pi multi-step side question invokes read_file and replays reasoning cleanly", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-side-tool-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, "project"), agent = join(dir, "agent");
+  mkdirSync(cwd); mkdirSync(agent);
+  writeFileSync(join(cwd, "secret_note.txt"), "LIVE_SIDE_MARKER_77");
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const hasToolResult = request.messages?.some(m => m.role === "tool");
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const chunk = (delta, finish_reason) => res.write(`data: ${JSON.stringify({
+      id: "fixture-side", object: "chat.completion.chunk", model: request.model,
+      choices: [{ index: 0, delta, finish_reason }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    })}\n\n`);
+    if (!hasToolResult) {
+      chunk({ role: "assistant", reasoning_content: "Let me read secret_note.txt first." }, null);
+      chunk({
+        tool_calls: [{
+          index: 0, id: "call_side_read", type: "function",
+          function: { name: "read_file", arguments: JSON.stringify({ path: "secret_note.txt" }) },
+        }],
+      }, null);
+      chunk({}, "tool_calls");
+    } else {
+      const toolMsg = request.messages.find(m => m.role === "tool");
+      const content = String(toolMsg?.content ?? "");
+      chunk({ role: "assistant", content: content.includes("LIVE_SIDE_MARKER_77") ? "Found LIVE_SIDE_MARKER_77" : "Missing marker" }, null);
+      chunk({}, "stop");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+
+  writeFileSync(join(agent, "models.json"), JSON.stringify({
+    providers: {
+      fixture: {
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        api: "openai-completions",
+        apiKey: "fixture-only",
+        models: [{ id: "reasoner", name: "Reasoner", reasoning: true, contextWindow: 64000, maxTokens: 4096 }],
+      },
+    },
+  }));
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({
+    defaultProvider: "fixture", defaultModel: "reasoner", enabledModels: ["fixture/reasoner"],
+  }));
+  writeFileSync(join(agent, "pi-harness.json"), JSON.stringify({
+    models: { mode: "off", side: true, title: false, roles: { side: "fixture/reasoner" } },
+  }));
+
+  const client = createRpcClient(agent, cwd, undefined, () => true, () => "Allow once");
+  try {
+    const res = (await client.callBridge("workbench", { action: "side", input: "read secret_note.txt" })).data;
+    assert.equal(res.side.length, 1);
+    assert.match(res.side[0].answer, /LIVE_SIDE_MARKER_77/);
+    assert.equal(res.side[0].steps.length, 1);
+    assert.equal(res.side[0].steps[0].toolCalls.length, 1);
+    assert.equal(res.side[0].steps[0].toolCalls[0].name, "read_file");
+    assert.equal(res.side[0].steps[0].toolCalls[0].isError, false);
+    assert.equal(requests.length, 2);
+  } finally {
+    await client.close();
+  }
+});
