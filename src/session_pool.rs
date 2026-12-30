@@ -9,8 +9,8 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::protocol::{
     BridgeAnalyticsData, BridgeConfigData, BridgeModelsCatalog, BridgeModelsMutateResult,
-    BridgeSessionsData, BridgeTelemetry, DiscoverableCommand, ExtensionUiRequest, ModelInfo,
-    SessionState, SessionStats, filter_user_commands,
+    BridgeQuotasData, BridgeSessionsData, BridgeTelemetry, DiscoverableCommand, ExtensionUiRequest,
+    ModelInfo, QuotaWindow, SessionState, SessionStats, filter_user_commands,
 };
 use crate::rpc_client::{RpcSpawnOptions, RpcWorker, WorkerEvent};
 
@@ -585,6 +585,18 @@ impl SessionPool {
         let ctrl = self.ensure_control().await?;
         ctrl.call_bridge("models-mutate", Some(payload), Duration::from_secs(20))
             .await
+    }
+
+    pub async fn refresh_quotas(&self, force: bool) -> Result<Vec<QuotaWindow>> {
+        let ctrl = self.ensure_control().await?;
+        let data: BridgeQuotasData = ctrl
+            .call_bridge(
+                "quota-refresh",
+                Some(json!({ "force": force })),
+                Duration::from_secs(20),
+            )
+            .await?;
+        Ok(data.quotas)
     }
 
     pub async fn shutdown_all(&self) {

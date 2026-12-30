@@ -807,7 +807,7 @@ fn populate_preview_data(ui: &MainWindow) {
     ui.set_status_right_chips(ModelRc::from(Rc::new(VecModel::from(vec![
         StatusChipItem {
             key: "tps".into(),
-            text: "64.2 tok/s".into(),
+            text: "64 tok/s".into(),
             tone: "muted".into(),
         },
         StatusChipItem {
@@ -844,14 +844,14 @@ fn populate_preview_data(ui: &MainWindow) {
         session_tokens_sub: "In 12.4K · Out 3.2K · CacheR 312K".into(),
         session_cost_label: "$0.185".into(),
         today_cost_label: "Today $0.42".into(),
-        speed_tools_sub: "64.2 tok/s · 12 tool calls".into(),
+        speed_tools_sub: "64 tok/s · 12 tool calls".into(),
     });
     ui.set_quotas(ModelRc::from(Rc::new(VecModel::from(vec![
         QuotaWindowItem {
             provider: "openai-codex".into(),
             show_provider: true,
             title: "5h".into(),
-            detail: "HTTP · resets 12-28 18:00".into(),
+            reset_label: "resets in 2h 15m".into(),
             percent_label: "67%".into(),
             remaining: 0.67,
             tone: "success".into(),
@@ -860,7 +860,7 @@ fn populate_preview_data(ui: &MainWindow) {
             provider: "openai-codex".into(),
             show_provider: false,
             title: "7d".into(),
-            detail: "HTTP · resets 01-03 00:00".into(),
+            reset_label: "resets 01-03 00:00".into(),
             percent_label: "64%".into(),
             remaining: 0.64,
             tone: "success".into(),
@@ -869,7 +869,7 @@ fn populate_preview_data(ui: &MainWindow) {
             provider: "openrouter".into(),
             show_provider: true,
             title: "Credits".into(),
-            detail: "Custom API".into(),
+            reset_label: "".into(),
             percent_label: "40%".into(),
             remaining: 0.40,
             tone: "warning".into(),
@@ -927,7 +927,7 @@ fn populate_preview_data(ui: &MainWindow) {
         StatusEntryItem {
             key: "tps".into(),
             label: "TPS".into(),
-            value: "64.2 tok/s".into(),
+            value: "64 tok/s".into(),
             tone: "muted".into(),
             mode: "bar".into(),
         },
@@ -964,7 +964,7 @@ fn populate_preview_data(ui: &MainWindow) {
         StatusEntryItem {
             key: "tps".into(),
             label: "TPS".into(),
-            value: "64.2 tok/s".into(),
+            value: "64 tok/s".into(),
             tone: "muted".into(),
             mode: "bar".into(),
         },

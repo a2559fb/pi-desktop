@@ -236,6 +236,14 @@ pub const STATUS_BAR_MODULES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+pub fn format_tps(tps: f64) -> Option<String> {
+    if !tps.is_finite() || tps <= 0.0 {
+        return None;
+    }
+    let rounded = (tps.round() as u64).max(1);
+    Some(format!("{rounded} tok/s"))
+}
+
 pub fn format_compact_tokens(n: u64) -> String {
     if n >= 1_000_000 {
         let m = n as f64 / 1_000_000.0;
@@ -448,14 +456,8 @@ pub fn render_status_bar(cfg: &StatusBarConfig, input: &StatusBarInput<'_>) -> S
         "muted"
     };
 
-    if let Some(tps) = input.tps.filter(|v| *v > 0.0) {
-        emit(
-            "tps",
-            format!("{tps:.1} tok/s"),
-            "muted",
-            cfg.show_tps,
-            false,
-        );
+    if let Some(text) = input.tps.and_then(format_tps) {
+        emit("tps", text, "muted", cfg.show_tps, false);
     }
     if let Some(ch) = input.cache_hit_percent {
         emit(

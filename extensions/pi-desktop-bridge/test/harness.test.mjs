@@ -10,7 +10,24 @@ import { installHistory } from "../src/harness/history.ts";
 import { installMemory } from "../src/harness/memory.ts";
 import { installModels } from "../src/harness/models.ts";
 import { installPermissions } from "../src/harness/permissions.ts";
-import { budgetWindows, responseWindows, codexStreamWindows, parseProviderQuotaEvent, parseQuotaPayload, validateQuotaApis, PROVIDER_QUOTA_EVENT, installQuota } from "../src/harness/quota.ts";
+import {
+  budgetWindows,
+  responseWindows,
+  codexStreamWindows,
+  parseProviderQuotaEvent,
+  parseQuotaPayload,
+  parseCodexUsagePayload,
+  parseAnthropicUsagePayload,
+  parseOpenRouterKeyPayload,
+  parseKimiUsagePayload,
+  parseZaiUsagePayload,
+  parseMinimaxUsagePayload,
+  parseCopilotUsagePayload,
+  validateQuotaApis,
+  createQuotaPoller,
+  PROVIDER_QUOTA_EVENT,
+  installQuota,
+} from "../src/harness/quota.ts";
 import { estimateMessagesTokens, projectRoleContext, resultIndex } from "../src/harness/role-context.ts";
 import { explorer, workspacePanel, workspaceSuffix } from "../src/harness/workspace.ts";
 import { TelemetryTracker } from "../src/telemetry.ts";
@@ -1152,15 +1169,394 @@ test("provider quota events published before session start are replayed once con
   events.session_shutdown({});
 });
 
-test("TPS uses provider output, not extension statuses, resets on next stream", t => {
+test("built-in provider quota parsers normalize windows and reset timestamps", () => {
+  const now = Date.UTC(2026, 11, 30, 6, 0, 0);
+
+  const codex = parseCodexUsagePayload("openai-codex", {
+    rate_limit: {
+      primary_window: { used_percent: 23, limit_window_seconds: 18000, reset_at: 1798615200 },
+      secondary_window: { used_percent: 59, limit_window_seconds: 604800, reset_after_seconds: 7200 },
+    },
+  }, now);
+  assert.deepEqual(codex.map(r => [r.provider, r.window, r.remaining, r.resetAt, r.source]), [
+    ["openai-codex", "5h", 0.77, 1798615200000, "Account"],
+    ["openai-codex", "7d", 0.41, now + 7200 * 1000, "Account"],
+  ]);
+
+  const anthropic = parseAnthropicUsagePayload("anthropic", {
+    five_hour: { utilization: 37.5, resets_at: "2026-12-30T08:00:00Z" },
+    seven_day: { utilization: 20, resets_at: "2027-01-05T00:00:00Z" },
+    seven_day_opus: null,
+    seven_day_sonnet: { utilization: 5, resets_at: "2027-01-05T00:00:00Z" },
+    extra_usage: { is_enabled: true, monthly_limit: 100, used_credits: 25 },
+  }, now);
+  assert.deepEqual(anthropic.map(r => [r.window, r.remaining, r.resetAt]), [
+    ["5h", 0.625, Date.parse("2026-12-30T08:00:00Z")],
+    ["7d", 0.8, Date.parse("2027-01-05T00:00:00Z")],
+    ["7d Sonnet", 0.95, Date.parse("2027-01-05T00:00:00Z")],
+    ["Extra", 0.75, undefined],
+  ]);
+
+  const orKey = parseOpenRouterKeyPayload("openrouter", {
+    data: { limit: 100, limit_remaining: 75, limit_reset: "daily" },
+  }, now);
+  assert.deepEqual(orKey.map(r => [r.window, r.remaining, r.resetAt]), [
+    ["24h", 0.75, Date.UTC(2026, 11, 31, 0, 0, 0)],
+  ]);
+
+  const kimi = parseKimiUsagePayload("kimi-coding", {
+    usage: { limit: "100", used: "33", remaining: "67", resetTime: "2027-01-03T00:00:00Z" },
+    limits: [
+      {
+        window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+        detail: { limit: "100", used: "10", remaining: "90", resetTime: "2026-12-30T09:00:00Z" },
+      },
+    ],
+  }, now);
+  assert.deepEqual(kimi.map(r => [r.window, r.remaining, r.resetAt]), [
+    ["5h", 0.9, Date.parse("2026-12-30T09:00:00Z")],
+    ["Quota", 0.67, Date.parse("2027-01-03T00:00:00Z")],
+  ]);
+
+  const zai = parseZaiUsagePayload("zai", {
+    data: {
+      limits: [
+        { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 16, nextResetTime: 1798620000000 },
+        { type: "CREDIT_LIMIT", unit: 6, number: 1, percentage: 40, nextResetTime: 1799000000000 },
+        { type: "TIME_LIMIT", unit: 5, number: 1, percentage: 0, nextResetTime: 1799500000000 },
+      ],
+    },
+  }, now);
+  assert.deepEqual(zai.map(r => [r.window, r.remaining, r.resetAt]), [
+    ["5h", 0.84, 1798620000000],
+    ["7d", 0.6, 1799000000000],
+  ]);
+
+  assert.deepEqual(parseMinimaxUsagePayload("minimax", {
+    base_resp: { status_code: 1004, status_msg: "cookie is missing" },
+    model_remains: [{ model_name: "general", current_interval_used_percent: "10%" }],
+  }, now), []);
+
+  const minimax = parseMinimaxUsagePayload("minimax-cn", {
+    base_resp: { status_code: 0 },
+    model_remains: [
+      { model_name: "video", current_interval_status: 3 },
+      {
+        model_name: "general",
+        current_interval_status: 1,
+        current_interval_total_count: 100,
+        // MiniMax reports remaining count in current_interval_usage_count
+        current_interval_usage_count: 72,
+        remains_time: 5400000,
+        current_weekly_status: 1,
+        current_weekly_used_percent: "35%",
+        weekly_end_time: 1799000000000,
+      },
+    ],
+  }, now);
+  assert.deepEqual(minimax.map(r => [r.window, r.remaining, r.resetAt]), [
+    ["5h", 0.72, now + 5400000],
+    ["7d", 0.65, 1799000000000],
+  ]);
+
+  const copilot = parseCopilotUsagePayload("github-copilot", {
+    quota_reset_date: "2027-01-01T00:00:00Z",
+    quota_snapshots: {
+      chat: { unlimited: true, percent_remaining: 0 },
+      premium_interactions: { entitlement: 1000, remaining: 755, percent_remaining: 75.5, unlimited: false },
+    },
+  }, now);
+  assert.deepEqual(copilot.map(r => [r.window, r.remaining, r.resetAt]), [
+    ["Premium", 0.755, Date.parse("2027-01-01T00:00:00Z")],
+  ]);
+});
+
+test("QuotaPoller auto-discovers built-in providers, honors OAuth/header rules, backs off on 429 and prunes disabled", async t => {
+  const { ctx } = harness(t);
+  const oldOffline = process.env.PI_OFFLINE;
+  delete process.env.PI_OFFLINE;
+  t.after(() => { if (oldOffline === undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE = oldOffline; });
+
+  // Active model is unrelated; discovery must come from modelRegistry.
+  ctx.model = { provider: "unrelated", id: "m", api: "openai" };
+  const fakePayload = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_123" } })).toString("base64url");
+  const codexJwt = `hdr.${fakePayload}.sig`;
+
+  ctx.modelRegistry = {
+    getAvailable: () => [
+      { provider: "openai-codex", id: "gpt-5" },
+      { provider: "anthropic", id: "claude-sonnet" },
+      { provider: "kimi-coding", id: "k2" },
+    ],
+    getProviderAuthStatus: (id) => ({ configured: ["openai-codex", "anthropic", "kimi-coding"].includes(id) }),
+    getProviderAuth: async (provider) => {
+      if (provider === "openai-codex") return { source: "OAuth", auth: { apiKey: codexJwt } };
+      if (provider === "anthropic") return { source: "API key", auth: { apiKey: "sk-ant-api-not-oauth" } };
+      if (provider === "kimi-coding") return { source: "OAuth", auth: { headers: { Authorization: "Bearer kimi-access-token" } } };
+      return undefined;
+    },
+    isUsingOAuth: () => false,
+  };
+
+  const calls = [];
+  let kimiStatus = 200;
+  let kimiCalls = 0;
+  const poller = createQuotaPoller({
+    fetch: async (url, init) => {
+      calls.push([url, init.headers]);
+      if (url.includes("chatgpt.com/backend-api/wham/usage")) {
+        return {
+          ok: true,
+          headers: { get: () => null },
+          body: null,
+          text: async () => JSON.stringify({ rate_limit: { primary_window: { used_percent: 20, limit_window_seconds: 18000, reset_after_seconds: 3600 } } }),
+        };
+      }
+      if (url.includes("api.kimi.com/coding/v1/usages")) {
+        kimiCalls += 1;
+        if (kimiStatus === 429) {
+          return { ok: false, status: 429, headers: { get: (k) => k.toLowerCase() === "retry-after" ? "120" : null }, body: null, text: async () => "" };
+        }
+        return {
+          ok: true,
+          headers: { get: () => null },
+          body: null,
+          text: async () => JSON.stringify({ limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", remaining: "60", resetTime: "2026-12-30T10:00:00Z" } }] }),
+        };
+      }
+      throw new Error(`unexpected url: ${url}`);
+    },
+  });
+
+  await poller.refresh(ctx, { config: {}, force: true });
+  // Anthropic standard API key must be skipped; Codex & Kimi must be queried.
+  assert.equal(calls.some(([u]) => u.includes("anthropic.com")), false);
+  const codexCall = calls.find(([u]) => u.includes("chatgpt.com"));
+  assert.ok(codexCall);
+  assert.equal(codexCall[1]["ChatGPT-Account-Id"], "acct_123");
+  assert.equal(codexCall[1].Authorization, `Bearer ${codexJwt}`);
+  const kimiCall = calls.find(([u]) => u.includes("api.kimi.com"));
+  assert.ok(kimiCall);
+  assert.equal(kimiCall[1].Authorization, "Bearer kimi-access-token");
+
+  const snap1 = poller.allSnapshots();
+  assert.deepEqual(snap1.map(r => [r.provider, r.window, r.remaining]).sort(), [
+    ["kimi-coding", "5h", 0.6],
+    ["openai-codex", "5h", 0.8],
+  ]);
+
+  // Disable openai-codex -> pruned from allSnapshots immediately.
+  await poller.refresh(ctx, { config: { quotaProviders: { "openai-codex": false } }, force: false });
+  assert.deepEqual(poller.allSnapshots().map(r => r.provider), ["kimi-coding"]);
+
+  // Simulate 429 on kimi-coding: preserves last snapshot and honors Retry-After even on force.
+  const baseNow = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: baseNow + 60_000 });
+  kimiStatus = 429;
+  await poller.refresh(ctx, { config: { quotaProviders: { "openai-codex": false } }, force: true });
+  assert.equal(kimiCalls, 2);
+  assert.deepEqual(poller.allSnapshots().map(r => [r.provider, r.remaining]), [["kimi-coding", 0.6]]);
+
+  t.mock.timers.tick(30_000);
+  await poller.refresh(ctx, { config: { quotaProviders: { "openai-codex": false } }, force: true });
+  assert.equal(kimiCalls, 2);
+  poller.dispose();
+});
+
+test("TPS uses provider output as integer, excludes TTFT, smooths across turns and stays available", t => {
   const {ctx,pi} = harness(t);
   const tracker = new TelemetryTracker();
   t.mock.timers.enable({apis:["Date"],now:100});
-  tracker.onMessageStart("assistant"); t.mock.timers.tick(1000);
+
+  // 1. Rounding & minimum-1 clamp, ignores extension statuses
+  tracker.onMessageStart("assistant");
+  t.mock.timers.tick(1000);
   tracker.onMessageUpdate({output:32});
   assert.equal(tracker.snapshot(pi,ctx).tps,32);
+
+  // Very low throughput clamps to 1
   tracker.onMessageStart("assistant");
-  assert.equal(tracker.snapshot(pi,ctx).tps,undefined);
+  t.mock.timers.tick(10_000);
+  tracker.onMessageUpdate({output:4});
+  tracker.onMessageEnd({role:"assistant", usage:{output:4}}, ctx);
+  const tinyCtx = { ...ctx, model: { provider: "slow", id: "tiny" } };
+  const slowTracker = new TelemetryTracker();
+  slowTracker.onMessageStart("assistant", { provider: "slow", model: "tiny" });
+  t.mock.timers.tick(10_000);
+  slowTracker.onMessageEnd({role:"assistant", provider:"slow", model:"tiny", usage:{output:4}}, tinyCtx);
+  assert.equal(slowTracker.snapshot(pi,tinyCtx).tps,1);
+
+  // 61.5 rounds to 62
+  const roundTracker = new TelemetryTracker();
+  const roundCtx = { ...ctx, model: { provider: "test", id: "rounder" } };
+  roundTracker.onMessageStart("assistant", { provider: "test", model: "rounder" });
+  roundTracker.onMessageUpdate({}, { type: "text_start" }, { provider: "test", model: "rounder" });
+  t.mock.timers.tick(500);
+  roundTracker.onMessageUpdate({}, { type: "text_delta", delta: "a" }, { provider: "test", model: "rounder" });
+  t.mock.timers.tick(1500);
+  roundTracker.onMessageEnd({role:"assistant", provider:"test", model:"rounder", usage:{output:123}}, roundCtx);
+  assert.equal(roundTracker.snapshot(pi,roundCtx).tps,62);
+
+  // 2. Continuity across next stream, error turn, empty/aborted turn, and session_tree
+  roundTracker.onMessageStart("assistant", { provider: "test", model: "rounder" });
+  assert.equal(roundTracker.snapshot(pi,roundCtx).tps,62);
+  roundTracker.onMessageEnd({role:"assistant", provider:"test", model:"rounder", stopReason:"error", usage:{output:999}}, roundCtx);
+  assert.equal(roundTracker.snapshot(pi,roundCtx).tps,62);
+  roundTracker.onMessageStart("assistant", { provider: "test", model: "rounder" });
+  roundTracker.onMessageEnd({role:"assistant", provider:"test", model:"rounder", stopReason:"aborted", usage:{output:0}}, roundCtx);
+  assert.equal(roundTracker.snapshot(pi,roundCtx).tps,62);
+  roundTracker.onSessionStart(roundCtx, { preserveTps: true });
+  assert.equal(roundTracker.snapshot(pi,roundCtx).tps,62);
+
+  // 3. TTFT exclusion: long prefill wait before first text_start/text_delta is excluded
+  const ttftTracker = new TelemetryTracker();
+  const ttftCtx = { ...ctx, model: { provider: "p", id: "ttft" } };
+  ttftTracker.onTurnStart();
+  ttftTracker.onMessageStart("assistant", { provider: "p", model: "ttft" });
+  t.mock.timers.tick(5000); // prefill / TTFT wait
+  ttftTracker.onMessageUpdate({}, { type: "text_start" }, { provider: "p", model: "ttft" });
+  t.mock.timers.tick(400);
+  ttftTracker.onMessageUpdate({}, { type: "text_delta", delta: "hi " }, { provider: "p", model: "ttft" });
+  t.mock.timers.tick(600);
+  ttftTracker.onMessageUpdate({}, { type: "text_delta", delta: "there" }, { provider: "p", model: "ttft" });
+  ttftTracker.onMessageEnd({role:"assistant", provider:"p", model:"ttft", usage:{output:80}}, ttftCtx);
+  assert.equal(ttftTracker.snapshot(pi,ttftCtx).tps,80);
+
+  // 4. Anthropic frozen initial usage.output never decays mid-stream
+  const anthTracker = new TelemetryTracker();
+  const anthCtx = { ...ctx, model: { provider: "anthropic", id: "claude" } };
+  anthTracker.onMessageStart("assistant", { provider: "anthropic", model: "claude", usage: { output: 3 } });
+  t.mock.timers.tick(2000);
+  anthTracker.onMessageUpdate({ output: 3 }, { type: "text_start" }, { provider: "anthropic", model: "claude" });
+  t.mock.timers.tick(2000);
+  anthTracker.onMessageUpdate({ output: 3 }, { type: "text_delta", delta: "x" }, { provider: "anthropic", model: "claude" });
+  assert.equal(anthTracker.snapshot(pi,anthCtx).tps,undefined);
+  t.mock.timers.tick(1000);
+  anthTracker.onMessageUpdate({ output: 3 }, { type: "text_delta", delta: "y" }, { provider: "anthropic", model: "claude" });
+  anthTracker.onMessageEnd({role:"assistant", provider:"anthropic", model:"claude", usage:{output:150}}, anthCtx);
+  assert.equal(anthTracker.snapshot(pi,anthCtx).tps,50);
+
+  // 5. Hidden/redacted reasoning uses streamStartMs; streamed thinking excludes TTFT
+  const reasonTracker = new TelemetryTracker();
+  const reasonCtx = { ...ctx, model: { provider: "openai", id: "o-reason" } };
+  reasonTracker.onMessageStart("assistant", { provider: "openai", model: "o-reason" });
+  t.mock.timers.tick(4000);
+  reasonTracker.onMessageUpdate({}, { type: "text_start" }, { provider: "openai", model: "o-reason" });
+  t.mock.timers.tick(250);
+  reasonTracker.onMessageUpdate({}, { type: "text_delta", delta: "done" }, { provider: "openai", model: "o-reason" });
+  t.mock.timers.tick(250);
+  reasonTracker.onMessageUpdate({}, { type: "text_delta", delta: "!" }, { provider: "openai", model: "o-reason" });
+  reasonTracker.onMessageEnd({role:"assistant", provider:"openai", model:"o-reason", usage:{output:200, reasoning:160}}, reasonCtx);
+  // 200 tokens over 4.5s stream duration = 44.44 -> 44 tok/s (not 400 tok/s over 0.5s visible text)
+  assert.equal(reasonTracker.snapshot(pi,reasonCtx).tps,44);
+
+  const visReasonTracker = new TelemetryTracker();
+  const visReasonCtx = { ...ctx, model: { provider: "openai", id: "o-vis" } };
+  visReasonTracker.onMessageStart("assistant", { provider: "openai", model: "o-vis" });
+  t.mock.timers.tick(3000); // TTFT
+  visReasonTracker.onMessageUpdate({}, { type: "thinking_start" }, { provider: "openai", model: "o-vis" });
+  t.mock.timers.tick(500);
+  visReasonTracker.onMessageUpdate({}, { type: "thinking_delta", delta: "hmm" }, { provider: "openai", model: "o-vis" });
+  t.mock.timers.tick(500);
+  visReasonTracker.onMessageUpdate({}, { type: "text_delta", delta: "ok" }, { provider: "openai", model: "o-vis" });
+  visReasonTracker.onMessageEnd({role:"assistant", provider:"openai", model:"o-vis", usage:{output:100, reasoning:60}}, visReasonCtx);
+  // 100 tokens over 1.0s decode window (TTFT excluded) = 100 tok/s
+  assert.equal(visReasonTracker.snapshot(pi,visReasonCtx).tps,100);
+
+  // 6. Incremental streaming usage (Gemini-like) computes smooth live sliding-window TPS
+  const liveTracker = new TelemetryTracker();
+  const liveCtx = { ...ctx, model: { provider: "google", id: "gemini" } };
+  liveTracker.onMessageStart("assistant", { provider: "google", model: "gemini" });
+  t.mock.timers.tick(3000); // TTFT
+  liveTracker.onMessageUpdate({ output: 10 }, { type: "text_delta", delta: "a" }, { provider: "google", model: "gemini" });
+  t.mock.timers.tick(500);
+  liveTracker.onMessageUpdate({ output: 40 }, { type: "text_delta", delta: "b" }, { provider: "google", model: "gemini" });
+  assert.equal(liveTracker.snapshot(pi,liveCtx).tps,60); // (40-10)/0.5s
+  t.mock.timers.tick(500);
+  liveTracker.onMessageUpdate({ output: 80 }, { type: "text_delta", delta: "c" }, { provider: "google", model: "gemini" });
+  // windowTps = (80-10)/1.0s = 70; EMA = 60*0.7 + 70*0.3 = 63
+  assert.equal(liveTracker.snapshot(pi,liveCtx).tps,63);
+
+  // 7. Single-chunk burst protection, non-streaming fallback, and promotion
+  const stabTracker = new TelemetryTracker();
+  const stabCtx = { ...ctx, model: { provider: "p", id: "stable" } };
+  // Non-streaming fallback uses turnStartMs when message_start and message_end happen in same tick
+  stabTracker.onTurnStart();
+  t.mock.timers.tick(2000);
+  stabTracker.onMessageStart("assistant", { provider: "p", model: "stable" });
+  stabTracker.onMessageEnd({role:"assistant", provider:"p", model:"stable", usage:{output:40}}, stabCtx);
+  assert.equal(stabTracker.snapshot(pi,stabCtx).tps,20); // low-confidence seed
+
+  // Promote to high-confidence clean decode (alpha = 0.8)
+  stabTracker.onMessageStart("assistant", { provider: "p", model: "stable" });
+  stabTracker.onMessageUpdate({}, { type: "text_start" }, { provider: "p", model: "stable" });
+  t.mock.timers.tick(500);
+  stabTracker.onMessageUpdate({}, { type: "text_delta", delta: "a" }, { provider: "p", model: "stable" });
+  t.mock.timers.tick(500);
+  stabTracker.onMessageEnd({role:"assistant", provider:"p", model:"stable", usage:{output:100}}, stabCtx);
+  // 20*0.2 + 100*0.8 = 84
+  assert.equal(stabTracker.snapshot(pi,stabCtx).tps,84);
+
+  // Single-chunk burst (< 500ms, 1 delta) does not pollute high-confidence EMA
+  stabTracker.onMessageStart("assistant", { provider: "p", model: "stable" });
+  t.mock.timers.tick(200);
+  stabTracker.onMessageUpdate({}, { type: "text_delta", delta: "burst" }, { provider: "p", model: "stable" });
+  stabTracker.onMessageEnd({role:"assistant", provider:"p", model:"stable", usage:{output:500}}, stabCtx);
+  assert.equal(stabTracker.snapshot(pi,stabCtx).tps,84);
+
+  // 8. Cross-turn EWMA dampens tiny outlier turn and converges on sustained change
+  stabTracker.onMessageStart("assistant", { provider: "p", model: "stable" });
+  stabTracker.onMessageUpdate({}, { type: "text_start" }, { provider: "p", model: "stable" });
+  t.mock.timers.tick(250);
+  stabTracker.onMessageUpdate({}, { type: "text_delta", delta: "a" }, { provider: "p", model: "stable" });
+  t.mock.timers.tick(250);
+  stabTracker.onMessageEnd({role:"assistant", provider:"p", model:"stable", usage:{output:5}}, stabCtx);
+  const afterTinyOutlier = stabTracker.snapshot(pi,stabCtx).tps;
+  assert.ok(afterTinyOutlier > 70 && afterTinyOutlier < 84, `expected dampened outlier, got ${afterTinyOutlier}`);
+
+  for (let i = 0; i < 6; i++) {
+    stabTracker.onMessageStart("assistant", { provider: "p", model: "stable" });
+    stabTracker.onMessageUpdate({}, { type: "text_start" }, { provider: "p", model: "stable" });
+    t.mock.timers.tick(1000);
+    stabTracker.onMessageUpdate({}, { type: "text_delta", delta: "a" }, { provider: "p", model: "stable" });
+    t.mock.timers.tick(1000);
+    stabTracker.onMessageEnd({role:"assistant", provider:"p", model:"stable", usage:{output:100}}, stabCtx);
+  }
+  const converged = stabTracker.snapshot(pi,stabCtx).tps;
+  assert.ok(converged >= 48 && converged <= 54, `expected convergence near 50, got ${converged}`);
+
+  // 9. Per-model isolation on model_select and routed Orchestrator messages
+  const isoTracker = new TelemetryTracker();
+  const modelA = { provider: "provA", id: "m1" };
+  const modelB = { provider: "provB", id: "m2" };
+  const msgA = { provider: "provA", model: "m1" };
+  const msgB = { provider: "provB", model: "m2" };
+  const ctxA = { ...ctx, model: modelA };
+  const ctxB = { ...ctx, model: modelB };
+  isoTracker.onMessageStart("assistant", msgA);
+  isoTracker.onMessageUpdate({}, { type: "text_start" }, msgA);
+  t.mock.timers.tick(500);
+  isoTracker.onMessageUpdate({}, { type: "text_delta", delta: "a" }, msgA);
+  t.mock.timers.tick(500);
+  isoTracker.onMessageEnd({ role: "assistant", ...msgA, usage: { output: 90 } }, ctxA);
+  assert.equal(isoTracker.snapshot(pi, ctxA).tps, 90);
+
+  isoTracker.onModelSelect(ctxB);
+  assert.equal(isoTracker.snapshot(pi, ctxB).tps, undefined);
+  isoTracker.onModelSelect(ctxA);
+  assert.equal(isoTracker.snapshot(pi, ctxA).tps, 90);
+
+  // Orchestrator virtual model routes to physical model keys
+  const orchCtx = { ...ctx, model: { provider: "pi-harness", id: "orchestrator", api: "pi-virtual" } };
+  isoTracker.onMessageStart("assistant", msgB);
+  isoTracker.onMessageUpdate({}, { type: "text_start" }, msgB);
+  t.mock.timers.tick(500);
+  isoTracker.onMessageUpdate({}, { type: "text_delta", delta: "b" }, msgB);
+  t.mock.timers.tick(500);
+  isoTracker.onMessageEnd({ role: "assistant", ...msgB, usage: { output: 45 } }, orchCtx);
+  assert.equal(isoTracker.snapshot(pi, orchCtx).tps, 45);
+  isoTracker.onMessageStart("assistant", msgA);
+  assert.equal(isoTracker.snapshot(pi, orchCtx).tps, 90);
 });
 
 test("orchestrator default is restored on empty session_start even when enabledModels is non-empty", async t => {

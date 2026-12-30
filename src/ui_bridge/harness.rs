@@ -712,6 +712,10 @@ pub(super) async fn save(
     tokio::spawn(async move {
         static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _guard = WRITES.lock().await;
+        let touches_quota = !project
+            && (patch.get("quota").is_some()
+                || patch.get("quotaProviders").is_some()
+                || patch.get("quotaApis").is_some());
         let saved = pool
             .save_config(
                 if project { "projectHarness" } else { "harness" },
@@ -722,9 +726,17 @@ pub(super) async fn save(
             .await;
         let mut st = state.lock().await;
         let latest = !project || Some(st.project_settings_effective_cwd()) == cwd;
+        let mut quota_enabled = false;
         if let Ok(cfg) = saved {
             if !project {
                 st.config = cfg;
+                quota_enabled = st.config.harness["config"]
+                    .get("quota")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !quota_enabled {
+                    st.polled_quotas.clear();
+                }
             } else if latest {
                 st.project_config = cfg;
             }
@@ -751,6 +763,9 @@ pub(super) async fn save(
         } else if !project {
             sync_settings(&ui, &state).await;
             sync_footer(&ui, &state).await;
+            if touches_quota && quota_enabled {
+                super::refresh_polled_quotas(&ui, &pool, &state, true);
+            }
         }
     });
 }

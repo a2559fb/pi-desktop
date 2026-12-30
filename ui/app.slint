@@ -643,6 +643,14 @@ export component MainWindow inherits Window {
         }
     }
 
+    context-quota-timer := Timer {
+        interval: 15s;
+        running: root.context-popover-open && root.active-page == 0;
+        triggered => {
+            root.refresh-quotas();
+        }
+    }
+
     Rectangle {
         width: parent.width;
         height: parent.height;

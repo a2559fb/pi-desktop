@@ -47,8 +47,8 @@ use pi_desktop::state::{
     format_thinking_preview, format_turn_time, summarize_tool_calls_localized,
 };
 use pi_desktop::status_bar::{
-    STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, format_compact_tokens, parse_ansi_text,
-    render_status_bar,
+    STATUS_BAR_MODULES, StatusBarConfig, StatusBarInput, format_compact_tokens, format_tps,
+    parse_ansi_text, render_status_bar,
 };
 
 static POINTER_DOWN: AtomicBool = AtomicBool::new(false);
@@ -56,6 +56,23 @@ static POINTER_DOWN: AtomicBool = AtomicBool::new(false);
 fn shutdown_signal() -> &'static (StdMutex<bool>, Condvar) {
     static SIGNAL: OnceLock<(StdMutex<bool>, Condvar)> = OnceLock::new();
     SIGNAL.get_or_init(|| (StdMutex::new(false), Condvar::new()))
+}
+
+fn telemetry_model_key(t: &pi_desktop::protocol::BridgeTelemetry) -> Option<String> {
+    if let Some(route) = t.route.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(route.to_string());
+    }
+    let provider = t
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "pi-harness")?;
+    let model = t
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(format!("{provider}/{model}"))
 }
 
 /// Blocks until the controller has finished shutting down child processes (or timeout).
@@ -888,6 +905,7 @@ async fn run_event_loop(
                     pool_b.set_max_idle_workers(max_idle).await;
                     sync_all(&ui_b, &state_b).await;
                     sync_settings(&ui_b, &state_b).await;
+                    refresh_polled_quotas(&ui_b, &pool_b, &state_b, false);
                 }
                 Err(e) => {
                     warn!("Initial config-get failed: {e}");
@@ -962,6 +980,9 @@ async fn run_event_loop(
     let mut file_watch_interval = tokio::time::interval(Duration::from_millis(800));
     file_watch_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let _ = file_watch_interval.tick().await;
+    let mut quota_refresh_interval = tokio::time::interval(Duration::from_secs(60));
+    quota_refresh_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let _ = quota_refresh_interval.tick().await;
     let external_list_busy = Arc::new(AtomicBool::new(false));
 
     loop {
@@ -985,6 +1006,7 @@ async fn run_event_loop(
                         } else if etype == "agent_settled" {
                             pool.mark_busy(&session_key, false).await;
                             dirty_sidebar = true;
+                            refresh_polled_quotas(&ui, &pool, &state, false);
                             // Refresh stats, re-key ephemeral session if persisted, and reload list
                             let pool_c = pool.clone();
                             let state_c = state.clone();
@@ -1089,7 +1111,17 @@ async fn run_event_loop(
                                     dirty_chat = true;
                                 }
                                 let quotas_changed = sv.telemetry.quotas != telemetry.quotas;
+                                let prev_tps = sv.telemetry.tps;
+                                let prev_model = telemetry_model_key(&sv.telemetry);
+                                let next_model = telemetry_model_key(&telemetry);
                                 sv.telemetry = telemetry;
+                                if sv.telemetry.tps.is_none()
+                                    && prev_tps.is_some()
+                                    && prev_model.is_some()
+                                    && prev_model == next_model
+                                {
+                                    sv.telemetry.tps = prev_tps;
+                                }
                                 if is_active || quotas_changed {
                                     dirty_footer = true;
                                 }
@@ -1268,6 +1300,9 @@ async fn run_event_loop(
                         busy.store(false, Ordering::Release);
                     });
                 }
+            }
+            _ = quota_refresh_interval.tick() => {
+                refresh_polled_quotas(&ui, &pool, &state, false);
             }
             _ = file_watch_interval.tick() => {
                 harness::reload_idle(&ui, &pool, &state).await;
@@ -3172,20 +3207,24 @@ async fn handle_ui_command(
             }
         }
         UiCommand::RefreshQuotas => {
-            let (key, busy) = {
+            sync_footer(ui, state).await;
+            refresh_polled_quotas(ui, pool, state, true);
+            let (key, busy, is_adaptive) = {
                 let st = state.lock().await;
+                let adaptive = st.config.harness["config"]["models"]["mode"]
+                    .as_str()
+                    .is_some_and(|m| m == "adaptive");
                 (
                     st.active_session_key.clone(),
                     st.active_session().is_some_and(|sv| sv.is_streaming),
+                    adaptive,
                 )
             };
-            if busy {
-                return;
-            }
-            let Some(key) = key else {
-                return;
-            };
-            if let Some(w) = pool.get_worker(&key).await {
+            if is_adaptive
+                && !busy
+                && let Some(key) = key
+                && let Some(w) = pool.get_worker(&key).await
+            {
                 tokio::spawn(async move {
                     let _ = w
                         .call_bridge::<Value>(
@@ -4809,6 +4848,9 @@ async fn handle_ui_command(
             });
         }
         UiCommand::SettingsToggleTool(tool_name, enabled) => {
+            if matches!(tool_name.as_str(), "switch_mode" | "harness_handoff") {
+                return;
+            }
             if matches!(tool_name.as_str(), "ask" | "todo") {
                 harness::save(
                     ui,
@@ -6649,6 +6691,24 @@ mod window_tests {
         use super::{AppState, SessionViewState};
         let mut st = AppState::default();
         st.config.harness = serde_json::json!({"config":{"quota":true}});
+        st.polled_quotas = vec![
+            QuotaWindow {
+                provider: "openai-codex".into(),
+                window: "5h".into(),
+                remaining: 0.6,
+                source: "Account".into(),
+                timestamp: 15,
+                ..Default::default()
+            },
+            QuotaWindow {
+                provider: "anthropic".into(),
+                window: "7d".into(),
+                remaining: 0.85,
+                source: "Account".into(),
+                timestamp: 25,
+                ..Default::default()
+            },
+        ];
         let mut first = SessionViewState::new("a".into(), String::new(), None);
         first.telemetry.quotas = vec![QuotaWindow {
             provider: "openai-codex".into(),
@@ -6682,7 +6742,23 @@ mod window_tests {
             rows.iter()
                 .map(|q| (q.provider.as_str(), q.window.as_str(), q.remaining))
                 .collect::<Vec<_>>(),
-            vec![("openai-codex", "5h", 0.7), ("openrouter", "Credits", 0.4)]
+            vec![
+                ("anthropic", "7d", 0.85),
+                ("openai-codex", "5h", 0.7),
+                ("openrouter", "Credits", 0.4)
+            ]
+        );
+
+        st.config.harness = serde_json::json!({
+            "config": { "quota": true, "quotaProviders": { "anthropic": false } }
+        });
+        let filtered = collect_quotas(&st);
+        assert_eq!(
+            filtered
+                .iter()
+                .map(|q| q.provider.as_str())
+                .collect::<Vec<_>>(),
+            vec!["openai-codex", "openrouter"]
         );
     }
 
@@ -11500,6 +11576,130 @@ async fn sync_widgets(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     });
 }
 
+static QUOTA_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn refresh_polled_quotas(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    force: bool,
+) {
+    if QUOTA_REFRESH_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let ui = ui.clone();
+    let pool = pool.clone();
+    let state = state.clone();
+    tokio::spawn(async move {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                QUOTA_REFRESH_BUSY.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard;
+
+        let enabled = {
+            let mut st = state.lock().await;
+            let on = st.config.harness["config"]
+                .get("quota")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !on && !st.polled_quotas.is_empty() {
+                st.polled_quotas.clear();
+                drop(st);
+                sync_footer(&ui, &state).await;
+                return;
+            }
+            on
+        };
+        if !enabled {
+            return;
+        }
+        let Ok(quotas) = pool.refresh_quotas(force).await else {
+            return;
+        };
+        let (changed, providers_changed) = {
+            let mut st = state.lock().await;
+            let still_on = st.config.harness["config"]
+                .get("quota")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !still_on {
+                let had = !st.polled_quotas.is_empty();
+                st.polled_quotas.clear();
+                (had, had)
+            } else {
+                let old_providers: HashSet<String> = st
+                    .polled_quotas
+                    .iter()
+                    .map(|q| q.provider.clone())
+                    .collect();
+                let new_providers: HashSet<String> =
+                    quotas.iter().map(|q| q.provider.clone()).collect();
+                let changed = st.polled_quotas != quotas;
+                st.polled_quotas = quotas;
+                (changed, old_providers != new_providers)
+            }
+        };
+        if changed {
+            sync_footer(&ui, &state).await;
+        }
+        if providers_changed {
+            sync_settings(&ui, &state).await;
+        }
+    });
+}
+
+fn format_quota_reset_label(reset_at_ms: i64, now_ms: i64, chinese: bool) -> String {
+    if reset_at_ms <= 0 {
+        return String::new();
+    }
+    let Some(dt) = chrono::DateTime::from_timestamp_millis(reset_at_ms) else {
+        return String::new();
+    };
+    let diff_ms = reset_at_ms - now_ms;
+    if diff_ms < -300_000 {
+        let formatted = dt.with_timezone(&chrono::Local).format("%m-%d %H:%M");
+        return if chinese {
+            format!("重置于 {formatted}")
+        } else {
+            format!("resets {formatted}")
+        };
+    }
+    if diff_ms < 60_000 {
+        return if chinese {
+            "即将重置".to_string()
+        } else {
+            "resets soon".to_string()
+        };
+    }
+    let total_mins = ((diff_ms + 30_000) / 60_000).max(1);
+    if total_mins < 60 {
+        return if chinese {
+            format!("{total_mins} 分钟后重置")
+        } else {
+            format!("resets in {total_mins}m")
+        };
+    }
+    if total_mins < 24 * 60 {
+        let hours = total_mins / 60;
+        let rem_mins = total_mins % 60;
+        return match (chinese, rem_mins == 0) {
+            (true, true) => format!("{hours} 小时后重置"),
+            (true, false) => format!("{hours} 小时 {rem_mins} 分后重置"),
+            (false, true) => format!("resets in {hours}h"),
+            (false, false) => format!("resets in {hours}h {rem_mins}m"),
+        };
+    }
+    let formatted = dt.with_timezone(&chrono::Local).format("%m-%d %H:%M");
+    if chinese {
+        format!("重置于 {formatted}")
+    } else {
+        format!("resets {formatted}")
+    }
+}
+
 fn collect_quotas(st: &AppState) -> Vec<pi_desktop::protocol::QuotaWindow> {
     let cfg = &st.config.harness["config"];
     let enabled = cfg.get("quota").and_then(Value::as_bool).unwrap_or(false);
@@ -11518,28 +11718,34 @@ fn collect_quotas(st: &AppState) -> Vec<pi_desktop::protocol::QuotaWindow> {
         .unwrap_or_default();
     let priority = |source: &str| match source {
         "Broadcast" => 0,
-        "HTTP" => 3,
+        "HTTP" | "Stream" => 3,
         "Key" | "Account" | "API" => 2,
         _ => 1,
     };
     let mut selected: BTreeMap<(String, String), pi_desktop::protocol::QuotaWindow> =
         BTreeMap::new();
+    let mut insert = |q: &pi_desktop::protocol::QuotaWindow| {
+        if disabled.contains(q.provider.as_str())
+            || q.provider.trim().is_empty()
+            || matches!(q.provider.as_str(), "pi-harness" | "pi-virtual")
+        {
+            return;
+        }
+        let key = (q.provider.clone(), q.window.clone());
+        let replace = selected.get(&key).is_none_or(|old| {
+            q.timestamp > old.timestamp
+                || (q.timestamp == old.timestamp && priority(&q.source) > priority(&old.source))
+        });
+        if replace {
+            selected.insert(key, q.clone());
+        }
+    };
+    for q in &st.polled_quotas {
+        insert(q);
+    }
     for sv in st.sessions.values() {
         for q in sv.telemetry.quotas.iter().chain(sv.broadcast_quotas.iter()) {
-            if disabled.contains(q.provider.as_str())
-                || q.provider.trim().is_empty()
-                || matches!(q.provider.as_str(), "pi-harness" | "pi-virtual")
-            {
-                continue;
-            }
-            let key = (q.provider.clone(), q.window.clone());
-            let replace = selected.get(&key).is_none_or(|old| {
-                q.timestamp > old.timestamp
-                    || (q.timestamp == old.timestamp && priority(&q.source) > priority(&old.source))
-            });
-            if replace {
-                selected.insert(key, q.clone());
-            }
+            insert(q);
         }
     }
     let mut result: Vec<pi_desktop::protocol::QuotaWindow> = selected.into_values().collect();
@@ -11988,9 +12194,9 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         } else {
             format!("{total_tool_calls} tool calls")
         };
-        let speed_tools_sub = match (tps.filter(|v| *v > 0.0), total_tool_calls > 0) {
-            (Some(v), true) => format!("{v:.1} tok/s · {call_label}"),
-            (Some(v), false) => format!("{v:.1} tok/s"),
+        let speed_tools_sub = match (tps.and_then(format_tps), total_tool_calls > 0) {
+            (Some(speed), true) => format!("{speed} · {call_label}"),
+            (Some(speed), false) => speed,
             (None, true) => call_label,
             (None, false) => tr("No tool calls yet", "尚未调用工具").to_string(),
         };
@@ -12113,41 +12319,28 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 }
                 let mut quota_items = Vec::with_capacity(quotas.len());
                 let mut previous_provider = String::new();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let chinese = crate::chinese_ui();
                 for q in quotas {
-                    let source = match q.source.as_str() {
-                        "Account" => tr("Account", "账户").to_string(),
-                        "Broadcast" => tr("Broadcast", "状态广播").to_string(),
-                        "Stream" => tr("Stream", "流式响应").to_string(),
-                        "HTTP" => tr("HTTP", "HTTP 响应头").to_string(),
-                        "Key" => tr("API Key", "密钥额度").to_string(),
-                        "API" => tr("Custom API", "自定义 API").to_string(),
-                        "Provider" => tr("Provider", "服务商").to_string(),
-                        other => other.to_string(),
-                    };
                     let window_title = match q.window.as_str() {
                         "Credits" => tr("Credits", "余额").to_string(),
                         "Quota" => tr("Quota", "额度").to_string(),
                         "primary" => tr("Primary", "主窗口").to_string(),
                         "secondary" => tr("Secondary", "次窗口").to_string(),
+                        "Premium" => tr("Premium", "高级额度").to_string(),
+                        "Chat" => tr("Chat", "对话").to_string(),
+                        "Completions" => tr("Completions", "补全").to_string(),
+                        "Extra" => tr("Extra", "额外额度").to_string(),
                         other => other.to_string(),
                     };
-                    let mut detail = source;
-                    if q.reset_at > 0
-                        && let Some(v) = chrono::DateTime::from_timestamp_millis(q.reset_at)
-                    {
-                        detail.push_str(&format!(
-                            " · {} {}",
-                            tr("resets", "重置于"),
-                            v.with_timezone(&chrono::Local).format("%m-%d %H:%M")
-                        ));
-                    }
+                    let reset_label = format_quota_reset_label(q.reset_at, now_ms, chinese);
                     let show_provider = q.provider != previous_provider;
                     previous_provider = q.provider.clone();
                     quota_items.push(QuotaWindowItem {
                         provider: SharedString::from(q.provider),
                         show_provider,
                         title: SharedString::from(window_title),
-                        detail: SharedString::from(detail),
+                        reset_label: SharedString::from(reset_label),
                         percent_label: SharedString::from(format!("{:.0}%", 100.0 * q.remaining)),
                         remaining: q.remaining,
                         tone: SharedString::from(if q.remaining < 0.1 {
@@ -12475,6 +12668,14 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     {
         known_providers.insert(provider.to_string());
     }
+    known_providers.extend(st.polled_quotas.iter().map(|q| q.provider.clone()));
+    known_providers.extend(
+        st.models_catalog
+            .providers
+            .iter()
+            .filter(|p| p.models.iter().any(|m| m.is_available))
+            .map(|p| p.id.clone()),
+    );
     for sv in st.sessions.values() {
         known_providers.extend(
             sv.telemetry
@@ -12585,8 +12786,10 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         .collect();
     if let Some(sv) = st.active_session() {
         for t in &sv.telemetry.all_tools {
+            // switch_mode/harness_handoff are internal Orchestrator tools whose
+            // activation is bound to the virtual Orchestrator model, not defaultTools.
             if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _, _)| *k == t.name)
-                && !matches!(t.name.as_str(), "ask" | "todo")
+                && !matches!(t.name.as_str(), "ask" | "todo" | "switch_mode" | "harness_handoff")
             {
                 tool_toggles.push(SettingToggleItem {
                     key: SharedString::from(t.name.clone()),
@@ -13762,6 +13965,70 @@ mod ui_change_tests {
     }
 
     #[test]
+    fn quota_reset_label_uses_relative_time_for_near_resets() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T10:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(format_quota_reset_label(0, now, true), "");
+        assert_eq!(
+            format_quota_reset_label(now - 60_000, now, true),
+            "即将重置"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + 20_000, now, false),
+            "resets soon"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + 12 * 60_000, now, true),
+            "12 分钟后重置"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + 12 * 60_000, now, false),
+            "resets in 12m"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + 2 * 3_600_000, now, true),
+            "2 小时后重置"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + 2 * 3_600_000, now, false),
+            "resets in 2h"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + (2 * 60 + 15) * 60_000, now, true),
+            "2 小时 15 分后重置"
+        );
+        assert_eq!(
+            format_quota_reset_label(now + (2 * 60 + 15) * 60_000, now, false),
+            "resets in 2h 15m"
+        );
+        let far = now + 48 * 3_600_000;
+        let local_far = chrono::DateTime::from_timestamp_millis(far)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string();
+        assert_eq!(
+            format_quota_reset_label(far, now, true),
+            format!("重置于 {local_far}")
+        );
+        assert_eq!(
+            format_quota_reset_label(far, now, false),
+            format!("resets {local_far}")
+        );
+        let stale = now - 10 * 60_000;
+        let local_stale = chrono::DateTime::from_timestamp_millis(stale)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string();
+        assert_eq!(
+            format_quota_reset_label(stale, now, true),
+            format!("重置于 {local_stale}")
+        );
+    }
+
+    #[test]
     fn quota_window_sorting_orders_by_duration_and_primary_first() {
         use pi_desktop::protocol::QuotaWindow;
         let mk = |provider: &str, window: &str, reset_at: i64| QuotaWindow {
@@ -13947,5 +14214,61 @@ mod ui_change_tests {
         let with_time = parse_analytics_datetime("2026-01-10 14:30", false).unwrap();
         assert!(with_time > start && with_time < end);
         assert!(parse_analytics_datetime("not-a-date", false).is_err());
+    }
+
+    #[test]
+    fn telemetry_model_key_and_tps_preservation_handle_reload_and_model_switch() {
+        use pi_desktop::protocol::BridgeTelemetry;
+        let same_a = BridgeTelemetry {
+            provider: Some("anthropic".into()),
+            model: Some("claude-sonnet".into()),
+            tps: Some(58.0),
+            ..Default::default()
+        };
+        let same_b = BridgeTelemetry {
+            provider: Some("anthropic".into()),
+            model: Some("claude-sonnet".into()),
+            tps: None,
+            ..Default::default()
+        };
+        let virtual_routed = BridgeTelemetry {
+            provider: Some("pi-harness".into()),
+            model: Some("orchestrator".into()),
+            route: Some("anthropic/claude-sonnet".into()),
+            tps: None,
+            ..Default::default()
+        };
+        let other = BridgeTelemetry {
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            tps: None,
+            ..Default::default()
+        };
+        let virtual_unrouted = BridgeTelemetry {
+            provider: Some("pi-harness".into()),
+            model: Some("orchestrator".into()),
+            tps: None,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            telemetry_model_key(&same_a).as_deref(),
+            Some("anthropic/claude-sonnet")
+        );
+        assert_eq!(
+            telemetry_model_key(&virtual_routed).as_deref(),
+            Some("anthropic/claude-sonnet")
+        );
+        assert_eq!(telemetry_model_key(&virtual_unrouted), None);
+
+        let should_keep = |prev: &BridgeTelemetry, next: &BridgeTelemetry| {
+            let pm = telemetry_model_key(prev);
+            let nm = telemetry_model_key(next);
+            next.tps.is_none() && prev.tps.is_some() && pm.is_some() && pm == nm
+        };
+        assert!(should_keep(&same_a, &same_b));
+        assert!(should_keep(&same_a, &virtual_routed));
+        assert!(!should_keep(&same_a, &other));
+        assert!(!should_keep(&same_a, &virtual_unrouted));
     }
 }

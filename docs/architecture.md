@@ -38,6 +38,7 @@
 | `desktop:set-trust` | 更新指定目录的项目信任决策 |
 | `desktop:models-catalog` | 汇总注册表模型、自定义配置、启用状态与脱敏凭据状态 |
 | `desktop:models-mutate` | 执行 Provider/Model 增删改、元数据覆盖与启用切换 |
+| `desktop:quota-refresh` | 通过当前运行时 `modelRegistry` 主动查询内置与自定义服务商额度并聚合返回 |
 
 RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）分割 JSONL 帧，保留文本中的 `U+2028`/`U+2029` 字符，防止破坏合法 JSON。
 

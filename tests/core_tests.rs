@@ -357,7 +357,24 @@ fn ansi_parser_and_status_bar_render_from_bridge_telemetry() {
         .iter()
         .find(|c| c.key == "tps")
         .expect("tps chip missing");
-    assert_eq!(tps_chip.text, "61.5 tok/s");
+    assert_eq!(tps_chip.text, "62 tok/s");
+
+    assert_eq!(pi_desktop::status_bar::format_tps(0.0), None);
+    assert_eq!(pi_desktop::status_bar::format_tps(-1.0), None);
+    assert_eq!(pi_desktop::status_bar::format_tps(f64::NAN), None);
+    assert_eq!(pi_desktop::status_bar::format_tps(f64::INFINITY), None);
+    assert_eq!(
+        pi_desktop::status_bar::format_tps(0.4).as_deref(),
+        Some("1 tok/s")
+    );
+    assert_eq!(
+        pi_desktop::status_bar::format_tps(61.4).as_deref(),
+        Some("61 tok/s")
+    );
+    assert_eq!(
+        pi_desktop::status_bar::format_tps(61.5).as_deref(),
+        Some("62 tok/s")
+    );
 
     let legacy = StatusBarConfig::from_json_value(&json!({"showExtensionStatuses":true}));
     assert!(

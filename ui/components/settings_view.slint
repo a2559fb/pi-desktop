@@ -1,4 +1,4 @@
-import { Theme, Interaction } from "../theme.slint";
+import { Theme, Interaction, TooltipHub } from "../theme.slint";
 import {
     CatalogModelItem,
     CatalogProviderItem,
@@ -351,11 +351,27 @@ export component SettingsView inherits Rectangle {
                             height: Theme.control-lg;
                             alignment: space-between;
                             spacing: Theme.space-lg;
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: Theme.space-2xs;
-                                Text { text: item.label; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: Theme.weight-medium; color: Theme.text-primary; }
-                                if item.description != "" : Text { text: item.description; font-size: Theme.text-xs; color: Theme.text-muted; overflow: elide; }
+                            tool-info := Rectangle {
+                                property <string> tip-text: item.description != "" ? item.description : item.label;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                background: transparent;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: Theme.space-2xs;
+                                    Text { text: item.label; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: Theme.weight-medium; color: Theme.text-primary; overflow: elide; }
+                                    if item.description != "" : Text { text: item.description; font-size: Theme.text-xs; color: Theme.text-muted; overflow: elide; }
+                                }
+                                ta := TouchArea {
+                                    mouse-cursor: default;
+                                    changed has-hover => {
+                                        if (self.has-hover) {
+                                            TooltipHub.enter(tool-info.tip-text, tool-info.absolute-position.x, tool-info.absolute-position.y, tool-info.width, tool-info.height);
+                                        } else {
+                                            TooltipHub.leave(tool-info.tip-text);
+                                        }
+                                    }
+                                }
                             }
                             VerticalLayout {
                                 alignment: center;

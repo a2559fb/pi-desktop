@@ -13,7 +13,11 @@ import { SharedProjectMemory } from "./shared-memory.ts";
 import { installSpillStore, SpillStore } from "./spill.ts";
 import workspace, { explorer, gitPanel, type Panel, type Translator } from "./workspace.ts";
 
-export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
+export function installHarness(
+  pi: ExtensionAPI,
+  tracker?: TelemetryTracker,
+  options: { backgroundPoll?: boolean } = {},
+) {
   let config: HarnessOptions;
   try { config = readHarness(); } catch {
     const t = envTranslator();
@@ -48,6 +52,7 @@ export function installHarness(pi: ExtensionAPI, tracker?: TelemetryTracker) {
     tracker.emit(pi, ctx, true);
   }, {
     config,
+    backgroundPoll: options.backgroundPoll,
     resolveProvider: ctx => {
       const routed = tracker.orchestration?.(ctx)?.model;
       return routed?.split("/")[0];

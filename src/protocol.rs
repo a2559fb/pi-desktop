@@ -340,6 +340,12 @@ pub struct QuotaWindow {
     pub origin: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BridgeQuotasData {
+    #[serde(default)]
+    pub quotas: Vec<QuotaWindow>,
+}
+
 fn quota_reset_ms(value: &Value) -> i64 {
     let numeric = match value {
         Value::Number(n) => n.as_f64(),

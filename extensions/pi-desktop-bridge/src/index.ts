@@ -6,6 +6,8 @@ import { parseBridgeArgs, sendError, sendResponse } from "./protocol.ts";
 import { deleteSessionFile, listAllSessions, navigateSessionTree } from "./sessions.ts";
 import { TelemetryTracker } from "./telemetry.ts";
 import { installHarness } from "./harness/index.ts";
+import { readHarness } from "./harness/config.ts";
+import { createQuotaPoller, type QuotaPoller } from "./harness/quota.ts";
 
 export default function piDesktopBridge(pi: ExtensionAPI): void {
   // Stay completely dormant unless explicitly launched by pi-desktop
@@ -15,10 +17,28 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
 
   const telemetry = new TelemetryTracker();
   let delayedModelSyncTimer: ReturnType<typeof setTimeout> | undefined;
+  let quotaPoller: QuotaPoller | undefined;
+  const ensureQuotaPoller = (): QuotaPoller => {
+    if (!quotaPoller) {
+      quotaPoller = createQuotaPoller({
+        resolveProvider: (ctx) => {
+          const routed = telemetry.orchestration?.(ctx)?.model;
+          return routed?.split("/")[0];
+        },
+      });
+    }
+    return quotaPoller;
+  };
 
   // Pi's native project trust flow honors saved decisions and uses RPC select.
   if (process.env.PI_DESKTOP_CONTROL !== "1") {
-    const run = installHarness(pi, telemetry);
+    let backgroundPoll = false;
+    try {
+      backgroundPoll = readHarness().models.mode === "adaptive";
+    } catch {
+      backgroundPoll = false;
+    }
+    const run = installHarness(pi, telemetry, { backgroundPoll });
     pi.registerCommand("desktop:workbench", {
       description: "Internal workbench actions",
       handler: async (args, ctx) => {
@@ -35,7 +55,7 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
   }
 
   pi.on("session_tree", (_, ctx) => {
-    telemetry.onSessionStart(ctx);
+    telemetry.onSessionStart(ctx, { preserveTps: true });
     telemetry.emit(pi, ctx, true);
   });
 
@@ -56,10 +76,12 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
     // Fork, clone and reload invalidate the old context, including its getters.
     clearTimeout(delayedModelSyncTimer);
     delayedModelSyncTimer = undefined;
+    quotaPoller?.dispose();
+    quotaPoller = undefined;
   });
 
   pi.on("model_select", async (_event, ctx) => {
-    telemetry.onModelSelect();
+    telemetry.onModelSelect(ctx);
     telemetry.emit(pi, ctx, true);
   });
 
@@ -73,16 +95,21 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
   });
 
   pi.on("message_start", async (event, ctx) => {
-    const role = (event.message as { role?: string } | undefined)?.role;
-    telemetry.onMessageStart(role);
+    const msg = event.message as unknown as Record<string, unknown> | undefined;
+    const role = typeof msg?.role === "string" ? msg.role : undefined;
+    telemetry.onMessageStart(role, msg);
     if (role === "assistant") {
       telemetry.emit(pi, ctx, false);
     }
   });
 
   pi.on("message_update", async (event, ctx) => {
-    const usage = event.message.role === "assistant" ? event.message.usage : undefined;
-    telemetry.onMessageUpdate(usage as unknown as Record<string, unknown> | undefined);
+    if (event.message.role !== "assistant") return;
+    telemetry.onMessageUpdate(
+      event.message.usage as unknown as Record<string, unknown> | undefined,
+      event.assistantMessageEvent as unknown as Record<string, unknown> | undefined,
+      event.message as unknown as Record<string, unknown> | undefined,
+    );
     telemetry.emit(pi, ctx, false);
   });
 
@@ -98,6 +125,36 @@ export default function piDesktopBridge(pi: ExtensionAPI): void {
 
   pi.on("agent_settled", async (_event, ctx) => {
     telemetry.emit(pi, ctx, true);
+  });
+
+  pi.registerCommand("desktop:quota-refresh", {
+    description: "Internal pi-desktop bridge quota refresh",
+    handler: async (args, ctx) => {
+      const { reqId, payload } = parseBridgeArgs(args);
+      if (ctx.mode !== "rpc") return;
+      const reply = { hasUI: ctx.hasUI, ui: ctx.ui };
+      try {
+        let cfg;
+        try {
+          cfg = readHarness();
+        } catch {
+          quotaPoller?.clear();
+          sendResponse(reply, reqId, { quotas: [] });
+          return;
+        }
+        if (!cfg.quota) {
+          quotaPoller?.clear();
+          sendResponse(reply, reqId, { quotas: [] });
+          return;
+        }
+        const poller = ensureQuotaPoller();
+        const force = (payload as { force?: unknown } | undefined)?.force === true;
+        await poller.refresh(ctx, { config: cfg, force });
+        sendResponse(reply, reqId, { quotas: poller.allSnapshots() });
+      } catch (err) {
+        sendError(reply, reqId, err);
+      }
+    },
   });
 
   pi.registerCommand("desktop:ping", {

@@ -669,11 +669,13 @@ export component TooltipOverlay inherits Rectangle {
         property <length> desired-x: TooltipHub.anchor-x + (TooltipHub.anchor-w - self.width) / 2;
         property <length> below-y: TooltipHub.anchor-y + TooltipHub.anchor-h + 6px;
         property <length> above-y: TooltipHub.anchor-y - self.height - 6px;
+        property <bool> multiline: TooltipHub.text.character-count > 72;
+        property <length> max-text-width: 420px;
 
         x: Math.max(8px, Math.min(root.width - self.width - 8px, desired-x));
         y: (below-y + self.height <= root.height - 8px) ? below-y : Math.max(8px, above-y);
-        width: tip-lbl.preferred-width + Theme.space-xl;
-        height: 26px;
+        width: multiline ? max-text-width + Theme.space-xl : tip-lbl.preferred-width + Theme.space-xl;
+        height: multiline ? tip-lbl.preferred-height + Theme.space-md : 26px;
         border-radius: Theme.radius-sm;
         background: Theme.bg-tooltip;
         border-width: Theme.border-width;
@@ -684,9 +686,11 @@ export component TooltipOverlay inherits Rectangle {
 
         tip-lbl := Text {
             x: Theme.space-md;
-            y: 0px;
-            height: parent.height;
+            y: multiline ? Theme.space-xs : 0px;
+            width: multiline ? max-text-width : tip-lbl.preferred-width;
+            height: multiline ? parent.height - 2 * Theme.space-xs : parent.height;
             text: TooltipHub.text;
+            wrap: multiline ? word-wrap : no-wrap;
             font-size: Theme.text-xs;
             font-weight: Theme.weight-medium;
             color: Theme.text-tooltip;
