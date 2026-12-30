@@ -734,7 +734,44 @@ pub(super) async fn show_command_output(
     state.lock().await.command_output = Some(CommandOutput {
         title: title.into(),
         text: text.into(),
+        source_seq: None,
     });
+    sync_command_output(ui, state).await;
+}
+
+async fn append_or_show_command_output(
+    ui: &Weak<MainWindow>,
+    state: &Arc<Mutex<AppState>>,
+    session_key: &str,
+    seq: u64,
+    title: impl Into<String>,
+    text: impl Into<String>,
+) {
+    let text = text.into();
+    let title = title.into();
+    let source_seq = Some((session_key.to_string(), seq));
+    {
+        let mut st = state.lock().await;
+        if let Some(existing) = st
+            .command_output
+            .as_mut()
+            .filter(|out| out.source_seq == source_seq)
+        {
+            if !existing.text.is_empty() {
+                existing.text.push('\n');
+            }
+            existing.text.push_str(&text);
+            if existing.title.is_empty() {
+                existing.title = title;
+            }
+        } else {
+            st.command_output = Some(CommandOutput {
+                title,
+                text,
+                source_seq,
+            });
+        }
+    }
     sync_command_output(ui, state).await;
 }
 
@@ -1059,6 +1096,17 @@ async fn run_event_loop(
                         dirty_footer = true;
                         dirty_sidebar = true;
                     }
+                    PoolEvent::CommandSettled { session_key, seq } => {
+                        let mut st = state.lock().await;
+                        if let Some(sv) = st.sessions.get_mut(&session_key)
+                            && sv.slash_command_seq == seq
+                        {
+                            sv.extension_command = false;
+                            sv.slash_command_active = false;
+                            sv.slash_command_grace_until =
+                                Some(Instant::now() + Duration::from_millis(1500));
+                        }
+                    }
                     PoolEvent::WorkerExited { session_key, .. } => {
                         // A stale exit must not terminate a replacement session. Never log raw stderr.
                         if pool.get_worker(&session_key).await.is_some() { continue; }
@@ -1346,14 +1394,29 @@ async fn handle_extension_ui(
             if msg.trim().is_empty() {
                 return;
             }
-            let from_command = state
-                .lock()
-                .await
-                .sessions
-                .get(&session_key)
-                .is_some_and(|sv| sv.extension_command);
-            if from_command {
-                show_command_output(ui, state, tr("Extension command", "扩展命令"), msg).await;
+            let from_command = {
+                let st = state.lock().await;
+                let active_chat = st.active_session_key.as_deref() == Some(&session_key)
+                    && st.active_page == ActivePage::Conversations;
+                if active_chat && let Some(sv) = st.sessions.get(&session_key) {
+                    let in_grace = sv
+                        .slash_command_grace_until
+                        .is_some_and(|until| Instant::now() <= until);
+                    if sv.extension_command || sv.slash_command_active || in_grace {
+                        let title = sv
+                            .slash_command_name
+                            .clone()
+                            .unwrap_or_else(|| tr("Extension command", "扩展命令").to_string());
+                        Some((sv.slash_command_seq, title))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((seq, title)) = from_command {
+                append_or_show_command_output(ui, state, &session_key, seq, title, msg).await;
                 return;
             }
             let title = if kind == "error" {
@@ -2750,7 +2813,16 @@ async fn handle_ui_command(
                 .await;
                 return;
             };
-            let (text, attachments, is_streaming, had_sent, extension, session_cwd) = {
+            let (
+                text,
+                attachments,
+                is_streaming,
+                had_sent,
+                extension,
+                slash_cmd_seq,
+                slash_cmd_name,
+                session_cwd,
+            ) = {
                 let mut st = state.lock().await;
                 let Some(sv) = st.active_session_mut() else {
                     return;
@@ -2767,7 +2839,21 @@ async fn handle_ui_command(
                 }
                 sv.draft_text.clear();
                 let extension = commands::is_extension(sv, &t);
-                sv.extension_command = extension;
+                let slash_cmd_name = commands::command_name(&t);
+                let slash_cmd_seq = if let Some(ref cmd_name) = slash_cmd_name {
+                    sv.slash_command_seq = sv.slash_command_seq.wrapping_add(1);
+                    sv.slash_command_active = true;
+                    sv.slash_command_name = Some(cmd_name.clone());
+                    sv.slash_command_grace_until = None;
+                    sv.extension_command = extension;
+                    Some(sv.slash_command_seq)
+                } else {
+                    sv.slash_command_active = false;
+                    sv.slash_command_name = None;
+                    sv.slash_command_grace_until = None;
+                    sv.extension_command = false;
+                    None
+                };
                 sv.has_sent_message |= !extension;
                 if !extension && sv.visible_turn_limit > 0 {
                     sv.visible_turn_limit = sv.visible_turn_limit.saturating_add(1);
@@ -2778,6 +2864,8 @@ async fn handle_ui_command(
                     sv.is_streaming,
                     had_sent,
                     extension,
+                    slash_cmd_seq,
+                    slash_cmd_name,
                     sv.cwd.clone(),
                 );
                 st.command_output = None;
@@ -2875,7 +2963,11 @@ async fn handle_ui_command(
                 if !result.as_ref().is_ok_and(|r| r.success) {
                     let mut st = state_c.lock().await;
                     if let Some(sv) = st.sessions.get_mut(&key) {
-                        sv.extension_command = false;
+                        if !worker.is_alive() {
+                            sv.extension_command = false;
+                            sv.slash_command_active = false;
+                            sv.slash_command_grace_until = None;
+                        }
                         if sv.draft_text.is_empty() {
                             sv.draft_text.clone_from(&text);
                         }
@@ -2891,24 +2983,27 @@ async fn handle_ui_command(
                     }
                     sync_sidebar(&ui_c, &state_c).await;
                 }
-                if extension {
-                    if let Some(sv) = state_c.lock().await.sessions.get_mut(&key) {
+                if let Some(seq) = slash_cmd_seq {
+                    if worker.is_alive() {
+                        worker.notify_command_settled(seq);
+                    } else if let Some(sv) = state_c.lock().await.sessions.get_mut(&key)
+                        && sv.slash_command_seq == seq
+                    {
                         sv.extension_command = false;
+                        sv.slash_command_active = false;
+                        sv.slash_command_grace_until = None;
                     }
                 }
+                let cmd_title = slash_cmd_name
+                    .as_deref()
+                    .unwrap_or(tr("Extension command", "扩展命令"));
                 match result {
                     Ok(resp) if !resp.success => {
                         let message = resp
                             .error
                             .unwrap_or_else(|| tr("Prompt rejected", "请求被拒绝").to_string());
-                        if extension {
-                            show_command_output(
-                                &ui_c,
-                                &state_c,
-                                tr("Extension command", "扩展命令"),
-                                message,
-                            )
-                            .await;
+                        if extension || slash_cmd_seq.is_some() {
+                            show_command_output(&ui_c, &state_c, cmd_title, message).await;
                         } else {
                             show_command_output(&ui_c, &state_c, tr("Error", "错误"), message)
                                 .await;
@@ -2916,14 +3011,8 @@ async fn handle_ui_command(
                     }
                     Err(e) => {
                         let message = format!("{}: {e}", tr("Send failed", "发送失败"));
-                        if extension {
-                            show_command_output(
-                                &ui_c,
-                                &state_c,
-                                tr("Extension command", "扩展命令"),
-                                message,
-                            )
-                            .await;
+                        if extension || slash_cmd_seq.is_some() {
+                            show_command_output(&ui_c, &state_c, cmd_title, message).await;
                         } else {
                             show_command_output(&ui_c, &state_c, tr("Error", "错误"), message)
                                 .await;
@@ -3390,9 +3479,23 @@ async fn handle_ui_command(
             }
         }
         UiCommand::AttachImage => {
+            static ATTACHMENT_PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+            if ATTACHMENT_PICKER_OPEN
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            struct PickerGuard;
+            impl Drop for PickerGuard {
+                fn drop(&mut self) {
+                    ATTACHMENT_PICKER_OPEN.store(false, Ordering::SeqCst);
+                }
+            }
             let ui_c = ui.clone();
             let state_c = state.clone();
             tokio::spawn(async move {
+                let _guard = PickerGuard;
                 let paths = pick_attachment_files_dialog_localized(
                     tr("Attach Files or Images", "添加文件或图片"),
                     tr("All files", "所有文件"),

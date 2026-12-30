@@ -277,7 +277,9 @@ impl Request {
                 "git:diff" | "git:index" | "git:commit-view" => git_diff && !panel.rows.is_empty(),
                 _ => {
                     !git_diff
-                        && (git_ready || panel.rows.iter().any(|row| row.action == "git:select"))
+                        && (git_ready
+                            || panel.rows.iter().any(|row| row.action == "git:select")
+                            || (panel.rows.is_empty() && !panel.text.is_empty()))
                 }
             };
             let (git_repo, git_branch, git_staged, git_changes, timeline) = match panel.git {

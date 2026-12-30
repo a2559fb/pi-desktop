@@ -260,6 +260,11 @@ pub async fn pick_session_file_dialog() -> Option<PathBuf> {
         .await
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn should_fallback_after_zenity(code: Option<i32>) -> bool {
+    matches!(code, Some(c) if c != 0 && c != 1 && c != 5)
+}
+
 pub async fn pick_session_file_dialog_localized(
     title: &str,
     session_filter: &str,
@@ -274,10 +279,14 @@ pub async fn pick_session_file_dialog_localized(
             .args(["--file-selection", &title_arg, &session_arg, &all_arg])
             .output()
             .await
-            && out.status.success()
         {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            return (!path.is_empty()).then(|| PathBuf::from(path));
+            if out.status.success() {
+                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return (!path.is_empty()).then(|| PathBuf::from(path));
+            }
+            if !should_fallback_after_zenity(out.status.code()) {
+                return None;
+            }
         }
         let kfilter = format!("*.jsonl|{session_filter}");
         if let Ok(out) = Command::new("kdialog")
@@ -348,14 +357,18 @@ pub async fn pick_image_files_dialog_localized(title: &str, images_filter: &str)
             ])
             .output()
             .await
-            && out.status.success()
         {
-            return String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .map(PathBuf::from)
-                .collect();
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+            }
+            if !should_fallback_after_zenity(out.status.code()) {
+                return Vec::new();
+            }
         }
         let kfilter = format!("*.png *.jpg *.jpeg *.webp *.gif|{images_filter}");
         if let Ok(out) = Command::new("kdialog")
@@ -502,14 +515,18 @@ pub async fn pick_attachment_files_dialog_localized(
             ])
             .output()
             .await
-            && out.status.success()
         {
-            return String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .map(PathBuf::from)
-                .collect();
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+            }
+            if !should_fallback_after_zenity(out.status.code()) {
+                return Vec::new();
+            }
         }
         let kfilter = format!("*.*|{all_filter}\n*.png *.jpg *.jpeg *.webp *.gif|{images_filter}");
         if let Ok(out) = Command::new("kdialog")
@@ -664,4 +681,19 @@ pub fn load_image_attachment(path: &Path) -> anyhow::Result<(String, ImageAttach
         .to_string();
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok((name, ImageAttachment::new(mime.to_string(), b64)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_fallback_after_zenity;
+
+    #[test]
+    fn zenity_cancel_and_timeout_do_not_fallback_to_kdialog() {
+        assert!(!should_fallback_after_zenity(Some(0)));
+        assert!(!should_fallback_after_zenity(Some(1)));
+        assert!(!should_fallback_after_zenity(Some(5)));
+        assert!(!should_fallback_after_zenity(None));
+        assert!(should_fallback_after_zenity(Some(255)));
+        assert!(should_fallback_after_zenity(Some(127)));
+    }
 }

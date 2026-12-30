@@ -149,32 +149,45 @@ export component RingProgress inherits Rectangle {
     horizontal-stretch: 0;
     background: transparent;
 
-    // Background circular track
-    Rectangle {
+    // Background circular track using identical Path geometry so stroke aligns with arc
+    Path {
         x: 0;
         y: 0;
         width: parent.width;
         height: parent.height;
-        border-radius: root.size / 2;
-        border-width: root.stroke-width;
-        border-color: root.track-color;
-        background: transparent;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.track-color;
+        stroke-width: root.stroke-width;
+        fill: transparent;
+
+        MoveTo {
+            x: 12;
+            y: 0.5;
+        }
+        ArcTo {
+            radius-x: 11.5;
+            radius-y: 11.5;
+            x: 12;
+            y: 23.5;
+            sweep: true;
+            large-arc: false;
+        }
+        ArcTo {
+            radius-x: 11.5;
+            radius-y: 11.5;
+            x: 12;
+            y: 0.5;
+            sweep: true;
+            large-arc: false;
+        }
+        Close {}
     }
 
     // Full ring when >= 99.5%
-    if root.clamped >= 0.995 : Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        border-radius: root.size / 2;
-        border-width: root.stroke-width;
-        border-color: root.ring-color;
-        background: transparent;
-    }
-
-    // Partial vector arc aligned on top of track centerline
-    if root.clamped > 0.005 && root.clamped < 0.995 : Path {
+    if root.clamped >= 0.995 : Path {
         x: 0;
         y: 0;
         width: parent.width;
@@ -189,13 +202,51 @@ export component RingProgress inherits Rectangle {
 
         MoveTo {
             x: 12;
-            y: 1.5;
+            y: 0.5;
         }
         ArcTo {
-            radius-x: 10.5;
-            radius-y: 10.5;
-            x: 12 + 10.5 * Math.sin(root.clamped * 360deg);
-            y: 12 - 10.5 * Math.cos(root.clamped * 360deg);
+            radius-x: 11.5;
+            radius-y: 11.5;
+            x: 12;
+            y: 23.5;
+            sweep: true;
+            large-arc: false;
+        }
+        ArcTo {
+            radius-x: 11.5;
+            radius-y: 11.5;
+            x: 12;
+            y: 0.5;
+            sweep: true;
+            large-arc: false;
+        }
+        Close {}
+    }
+
+    // Partial vector arc aligned on top of track centerline
+    if root.clamped > 0.005 && root.clamped < 0.995 : Path {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.ring-color;
+        stroke-width: root.stroke-width;
+        stroke-line-cap: round;
+        fill: transparent;
+
+        MoveTo {
+            x: 12;
+            y: 0.5;
+        }
+        ArcTo {
+            radius-x: 11.5;
+            radius-y: 11.5;
+            x: 12 + 11.5 * Math.sin(root.clamped * 360deg);
+            y: 12 - 11.5 * Math.cos(root.clamped * 360deg);
             sweep: true;
             large-arc: root.clamped > 0.5;
         }

@@ -293,10 +293,12 @@ export component ComposerConfirmDock inherits DockCard {
 export component TodoProgress inherits Rectangle {
     in property <[TodoDisplayItem]> items;
     private property <bool> collapsed: false;
+    vertical-stretch: 0;
     background: transparent;
     height: inner.preferred-height;
     inner := VerticalLayout {
         Rectangle {
+            vertical-stretch: 0;
             border-radius: Theme.radius-md; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
             height: body.preferred-height;
             body := VerticalLayout {

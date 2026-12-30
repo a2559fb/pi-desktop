@@ -228,6 +228,10 @@ pub struct SessionViewState {
     pub switching_session: bool,
     pub harness_reload: bool,
     pub extension_command: bool,
+    pub slash_command_active: bool,
+    pub slash_command_seq: u64,
+    pub slash_command_name: Option<String>,
+    pub slash_command_grace_until: Option<Instant>,
     pub retry_note: Option<String>,
     pub draft_text: String,
     pub attachments: Vec<PendingAttachment>,
@@ -580,6 +584,10 @@ impl SessionViewState {
     pub fn disconnected(&mut self) {
         self.apply_event(&serde_json::json!({"type": "agent_settled"}));
         self.is_compacting = false;
+        self.extension_command = false;
+        self.slash_command_active = false;
+        self.slash_command_name = None;
+        self.slash_command_grace_until = None;
         self.steering_queue.clear();
         self.follow_up_queue.clear();
         self.pending_dialogs.clear();
@@ -604,6 +612,10 @@ impl SessionViewState {
             "agent_start" => {
                 self.is_streaming = true;
                 self.retry_note = None;
+                if !self.extension_command {
+                    self.slash_command_active = false;
+                    self.slash_command_grace_until = None;
+                }
                 true
             }
             "agent_end" => {
@@ -1625,6 +1637,7 @@ pub struct EffortMapEntry {
 pub struct CommandOutput {
     pub title: String,
     pub text: String,
+    pub source_seq: Option<(String, u64)>,
 }
 
 #[derive(Debug, Clone, Default)]

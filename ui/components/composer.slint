@@ -173,7 +173,6 @@ export component Composer inherits Rectangle {
 
                 HorizontalLayout {
                     height: 22px;
-                    alignment: space-between;
                     spacing: 8px;
                     Text {
                         text: root.command-output-title != "" ? root.command-output-title : @tr("Command output");
@@ -181,27 +180,33 @@ export component Composer inherits Rectangle {
                         font-weight: 600;
                         color: Theme.text-primary;
                         vertical-alignment: center;
+                        min-width: 0px;
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        ActionButton {
-                            label: @tr("Copy");
-                            btn-height: 22px;
-                            pad-h: 7px;
-                            font-size: 11px;
-                            clicked => { root.copy-command-output(root.command-output-text); }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        horizontal-stretch: 0;
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                label: @tr("Copy");
+                                btn-height: 22px;
+                                pad-h: 7px;
+                                font-size: 11px;
+                                clicked => { root.copy-command-output(root.command-output-text); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        IconButton {
-                            size: 22px;
-                            icon-size: 11px;
-                            icon: @image-url("../../assets/icons/x.svg");
-                            tooltip: @tr("Dismiss command output");
-                            clicked => { root.dismiss-command-output(); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                size: 22px;
+                                icon-size: 11px;
+                                icon: @image-url("../../assets/icons/x.svg");
+                                tooltip: @tr("Dismiss command output");
+                                clicked => { root.dismiss-command-output(); }
+                            }
                         }
                     }
                 }

@@ -24,6 +24,12 @@ pub(super) fn is_extension(sv: &SessionViewState, text: &str) -> bool {
     })
 }
 
+pub(super) fn command_name(text: &str) -> Option<String> {
+    parts(text)
+        .filter(|(name, _)| !name.is_empty() && !name.contains('/'))
+        .map(|(name, _)| format!("/{name}"))
+}
+
 // Pi splits command names on a literal space, not tabs or line breaks.
 pub(super) fn normalize(text: String) -> String {
     if let Some((name, args)) = parts(&text)

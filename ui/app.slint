@@ -858,9 +858,10 @@ export component MainWindow inherits Window {
 
                         // Unified Above-Composer Dock (replaces full-screen chat modals and floating ask popovers)
                         if root.ext-dialog.visible || root.command-dialog-open || root.input-modal-open || root.confirm-open || root.todo-items.length > 0 : HorizontalLayout {
-                            height: dock-col.preferred-height;
+                            vertical-stretch: 0;
+                            height: dock-col.preferred-height + Theme.space-xs + Theme.space-sm;
                             padding-top: Theme.space-xs;
-                            padding-bottom: Theme.space-xs;
+                            padding-bottom: Theme.space-sm;
                             alignment: center;
                             dock-col := VerticalLayout {
                                 width: Math.min(840px, Math.max(0px, root.pane-w - 64px));

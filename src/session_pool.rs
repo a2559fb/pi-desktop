@@ -28,6 +28,10 @@ pub enum PoolEvent {
         session_key: String,
         telemetry: BridgeTelemetry,
     },
+    CommandSettled {
+        session_key: String,
+        seq: u64,
+    },
     WorkerExited {
         session_key: String,
         stderr_tail: String,
@@ -230,6 +234,12 @@ impl SessionPool {
                         let _ = pool_tx.send(PoolEvent::Telemetry {
                             session_key: current_key,
                             telemetry,
+                        });
+                    }
+                    WorkerEvent::CommandSettled { seq } => {
+                        let _ = pool_tx.send(PoolEvent::CommandSettled {
+                            session_key: current_key,
+                            seq,
                         });
                     }
                     WorkerEvent::Exited { stderr_tail, .. } => {

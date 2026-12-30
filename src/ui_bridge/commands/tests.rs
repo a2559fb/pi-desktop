@@ -252,6 +252,107 @@ async fn terminal_dialogs_open_popups_and_list_sessions() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn slash_command_notify_uses_card_and_preserves_multi_line_output() {
+    let mut st = AppState::default();
+    let mut sv = SessionViewState::new("sess-1".into(), "/tmp".into(), None);
+    sv.slash_command_seq = 3;
+    sv.slash_command_active = true;
+    sv.slash_command_name = Some("/demo".into());
+    sv.extension_command = true;
+    st.sessions.insert("sess-1".into(), sv);
+    st.active_session_key = Some("sess-1".into());
+    st.active_page = ActivePage::Conversations;
+    let state = Arc::new(Mutex::new(st));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let pool = Arc::new(SessionPool::new(
+        "missing-pi".into(),
+        None,
+        "/tmp".into(),
+        1,
+        vec![],
+        tx,
+    ));
+
+    let notify = |msg: &str| ExtensionUiRequest {
+        id: Uuid::new_v4().to_string(),
+        method: "notify".into(),
+        title: None,
+        message: Some(msg.into()),
+        options: None,
+        placeholder: None,
+        prefill: None,
+        notify_type: Some("info".into()),
+        status_key: None,
+        status_text: None,
+        widget_key: None,
+        widget_lines: None,
+        widget_placement: None,
+        text: None,
+        timeout: None,
+    };
+
+    // First notify arrives while command is active.
+    handle_extension_ui(
+        &Weak::default(),
+        &pool,
+        &state,
+        "sess-1".into(),
+        notify("first line"),
+    )
+    .await;
+    // Simulate CommandSettled arriving before a trailing notify within the grace window.
+    {
+        let mut st = state.lock().await;
+        let sv = st.sessions.get_mut("sess-1").unwrap();
+        sv.extension_command = false;
+        sv.slash_command_active = false;
+        sv.slash_command_grace_until = Some(Instant::now() + Duration::from_millis(1500));
+    }
+    handle_extension_ui(
+        &Weak::default(),
+        &pool,
+        &state,
+        "sess-1".into(),
+        notify("second line"),
+    )
+    .await;
+    {
+        let st = state.lock().await;
+        let out = st.command_output.as_ref().expect("command output card");
+        assert_eq!(out.title, "/demo");
+        assert_eq!(out.text, "first line\nsecond line");
+        assert_eq!(out.source_seq, Some(("sess-1".into(), 3)));
+    }
+
+    // Once grace expires, a fresh notify should NOT overwrite the command output card.
+    {
+        let mut st = state.lock().await;
+        st.command_output = None;
+        let sv = st.sessions.get_mut("sess-1").unwrap();
+        sv.slash_command_grace_until = Some(Instant::now() - Duration::from_millis(10));
+    }
+    // Use an empty message to avoid spawning a desktop notification during tests; verify routing state directly.
+    handle_extension_ui(&Weak::default(), &pool, &state, "sess-1".into(), notify("")).await;
+    assert!(state.lock().await.command_output.is_none());
+
+    // Normal agent turn start clears a non-extension slash command flag.
+    {
+        let mut st = state.lock().await;
+        let sv = st.sessions.get_mut("sess-1").unwrap();
+        sv.slash_command_active = true;
+        sv.extension_command = false;
+        sv.slash_command_grace_until = Some(Instant::now() + Duration::from_millis(1500));
+        sv.apply_event(&json!({"type": "agent_start"}));
+        assert!(!sv.slash_command_active);
+        assert!(sv.slash_command_grace_until.is_none());
+    }
+
+    // command_name ignores absolute file paths.
+    assert_eq!(command_name("/demo arg").as_deref(), Some("/demo"));
+    assert_eq!(command_name("/tmp/file.rs"), None);
+}
+
 #[test]
 fn deep_session_keeps_branch_order_and_leaf() {
     let mut entries: Vec<_> = (1..=250).map(|i| json!({"id":i.to_string(),"parentId":(i-1).to_string(),"type":"message","message":{"role":"user","content":"question"}})).collect();

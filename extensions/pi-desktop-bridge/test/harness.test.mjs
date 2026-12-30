@@ -1254,6 +1254,31 @@ test("git panel handles non-git single and multi-folder workspaces gently", asyn
   assert.equal(back.rows.length, 2);
 });
 
+test("single-folder aggregate workspace opens Git directly without routing layer", async t => {
+  const { gitPanel, workspaceSuffix } = await import("../src/harness/workspace.ts");
+  const { ctx, pi, cwd, agent } = harness(t);
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd });
+  writeFileSync(join(cwd, "README.md"), "hello");
+  const ws = join(agent, "pi-desktop-workspaces", `single${workspaceSuffix(cwd)}`);
+  mkdirSync(ws, { recursive: true });
+  symlinkSync(cwd, join(ws, "only"), process.platform === "win32" ? "junction" : "dir");
+  writeFileSync(join(agent, "pi-desktop.json"), JSON.stringify({
+    projects: { [cwd]: {} },
+  }));
+  const singleWsCtx = { ...ctx, cwd: ws };
+  const run = gitPanel(pi, { files: false, git: true, terminal: false });
+  const initial = await run(singleWsCtx, "git", "", (en) => en);
+  assert.ok(initial.git);
+  assert.equal(initial.root, "");
+  assert.ok(!initial.rows.some(r => r.action === "git:select"));
+  const back = await run(singleWsCtx, "git:back", "", (en) => en);
+  assert.ok(back.git);
+  assert.equal(back.root, "");
+});
+
 test("side question executes read-only workspace tools and blocks sensitive paths", async t => {
   const { ctx, pi, cwd, dir } = harness(t);
   writeFileSync(join(cwd, "README.txt"), "project marker 42");

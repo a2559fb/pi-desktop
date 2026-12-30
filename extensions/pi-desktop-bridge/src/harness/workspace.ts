@@ -99,20 +99,24 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
   return async (ctx: ExtensionCommandContext, action: string, input: string, t: Translator): Promise<Panel> => {
     if (!config.git || !ctx.isProjectTrusted()) throw new Error(t("Enable Git and trust the project", "请先启用 Git 并信任此项目"));
     const roots = await workspaceRoots(ctx.cwd);
-    const multi = !roots.has("");
+    const multi = roots.size > 1;
     const folderRows = (): Row[] => [...roots.entries()].map(([label, folderPath]) => ({
       label,
       action: "git:select",
       value: label,
       detail: existsSync(join(folderPath, ".git")) ? "Git" : t("Not a Git repo", "非 Git 仓库"),
     }));
-    if (action === "git:back") { root = ""; return multi ? {text:t("Choose a repository folder", "选择仓库文件夹"),root:"",rows:folderRows()} : list(t); }
+    if (action === "git:back") {
+      root = "";
+      if (multi) return {text:t("Choose a repository folder", "选择仓库文件夹"),root:"",rows:folderRows()};
+    }
     if (action === "git:select") {
       if (!roots.has(input)) throw new Error(t("Unknown workspace folder", "未知的项目文件夹"));
       root = input;
     }
     if (multi && !root) return {text:t("Choose a repository folder", "选择仓库文件夹"), root:"", rows:folderRows()};
     if (!roots.has(root)) root = roots.keys().next().value!;
+    const panelRoot = multi ? root : "";
     const cwd = roots.get(root)!;
     const row = (label:string, op:string, value="", detail=""):Row => ({label,action:`git:${op}`,value,detail});
     const git = async (...args: string[]) => {
@@ -127,7 +131,7 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
     } catch {
       return {
         text: t("This folder is not a Git repository", "当前目录不是 Git 仓库"),
-        root,
+        root: panelRoot,
         rows: [],
         actions: [],
       };
@@ -135,7 +139,7 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
     if (prefix) {
       return {
         text: t("Open the Git repository root folder to manage changes", "请打开 Git 仓库根目录以管理更改"),
-        root,
+        root: panelRoot,
         rows: [],
         actions: [],
       };
@@ -152,16 +156,16 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
         const allLines = patch.split("\n");
         const rows = allLines.slice(0,1000).map(label=>({label,action:"line",value:""}));
         if (allLines.length > 1000) rows.push({label:t("… [truncated at 1000 lines]","… [仅显示前 1000 行]"),action:"text",value:""});
-        return {text:rel,root,actions,rows};
+        return {text:rel,root:panelRoot,actions,rows};
       }
       try {
         const content = await preview(file);
         const allLines = content.split("\n");
         const rows = allLines.slice(0,1000).map(label=>({label,action:"text",value:""}));
         if (allLines.length > 1000) rows.push({label:t("… [truncated at 1000 lines]","… [仅显示前 1000 行]"),action:"text",value:""});
-        return {text:rel,root,actions,rows};
+        return {text:rel,root:panelRoot,actions,rows};
       } catch {
-        return {text:rel,root,actions,rows:[{label:t("Binary or non-text file preview is not available","无法预览二进制或非文本文件"),action:"text",value:""}]};
+        return {text:rel,root:panelRoot,actions,rows:[{label:t("Binary or non-text file preview is not available","无法预览二进制或非文本文件"),action:"text",value:""}]};
       }
     }
     if (area === "git" && (op === "commit-view" || op === "show")) {
@@ -172,9 +176,9 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
       const allLines = show.split("\n");
       const rows = allLines.slice(0,1000).map(label=>({label,action:"line",value:""}));
       if (allLines.length > 1000) rows.push({label:t("… [truncated at 1000 lines]","… [仅显示前 1000 行]"),action:"text",value:""});
-      return {text:`${hash.slice(0,8)} · ${subject}`,root,actions:[row(t("Back","返回"),"back-diff")],rows};
+      return {text:`${hash.slice(0,8)} · ${subject}`,root:panelRoot,actions:[row(t("Back","返回"),"back-diff")],rows};
     }
-    if (area === "git" && op === "back-diff") return {...await list(t),root};
+    if (area === "git" && op === "back-diff") return {...await list(t),root:panelRoot};
     const target = relative(input);
     if (area === "git" && ["stage","unstage","discard","stage-all","unstage-all","discard-all"].includes(op)) {
       if (op === "stage" || op === "unstage" || op === "discard") await checkedPath(cwd,target,true);
@@ -257,7 +261,7 @@ export function gitPanel(pi: ExtensionAPI, config: HarnessOptions["workspace"]) 
         }
       } catch { /* An initialized repository may not have a first commit yet. */ }
       const repo = basename(cwd);
-      return {text:`${repo} · ${branch}`,root,rows,git:{repo,branch,staged,changes,commits},actions:[
+      return {text:`${repo} · ${branch}`,root:panelRoot,rows,git:{repo,branch,staged,changes,commits},actions:[
         row(t("Stage all","全部暂存"),"stage-all"),row(t("Unstage all","全部取消暂存"),"unstage-all"),row(t("Discard all","全部放弃"),"discard-all"),row(staged?t("Commit staged","提交暂存"):t("Nothing staged","暂无已暂存更改"),"commit"),
       ]};
     }

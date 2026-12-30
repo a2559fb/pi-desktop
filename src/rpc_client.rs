@@ -22,6 +22,9 @@ pub enum WorkerEvent {
     SessionEvent(Value),
     ExtensionUi(ExtensionUiRequest),
     Telemetry(BridgeTelemetry),
+    CommandSettled {
+        seq: u64,
+    },
     Exited {
         code: Option<i32>,
         stderr_tail: String,
@@ -43,6 +46,7 @@ pub struct RpcWorker {
     disconnected: Arc<Notify>,
     pending_rpc: Arc<Mutex<HashMap<String, oneshot::Sender<RpcResponse>>>>,
     pending_bridge: Arc<Mutex<HashMap<String, oneshot::Sender<BridgeResponseEnvelope>>>>,
+    event_tx: tokio::sync::mpsc::UnboundedSender<WorkerEvent>,
     seq: AtomicU64,
     alive: Arc<AtomicBool>,
 }
@@ -282,9 +286,14 @@ impl RpcWorker {
             disconnected,
             pending_rpc,
             pending_bridge,
+            event_tx,
             seq: AtomicU64::new(1),
             alive,
         })
+    }
+
+    pub fn notify_command_settled(&self, seq: u64) {
+        let _ = self.event_tx.send(WorkerEvent::CommandSettled { seq });
     }
 
     pub fn is_alive(&self) -> bool {
