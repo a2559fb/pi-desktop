@@ -67,7 +67,7 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 | `models` | `~/.pi/agent/models.json` | 自定义 Provider/Model 与内置模型覆盖（`modelOverrides`） |
 | `globalMcp` | `~/.pi/agent/mcp.json` | 全局 MCP 服务器定义 |
 | `desktop` | `~/.pi/agent/pi-desktop.json` | 主题、字号缩放、空闲进程上限、固定项目、自定义 `pi` 路径与 `statusBar` |
-| `harness` / `projectHarness` | `~/.pi/agent/pi-harness.json` | 全局扩展能力、审批与模型分工；项目仅覆盖角色、思考强度、提示词与技能 |
+| `harness` / `projectHarness` | `~/.pi/agent/pi-harness.json` | 全局扩展能力、审批与模型分工；项目覆盖角色、思考强度、提示词、技能与权限预设/目录策略/工具规则（白名单与黑名单与全局相加） |
 | `projectSettings` | `<cwd>/.pi/settings.json` | 项目级模型、交互、压缩、重试、传输与扩展覆盖 |
 | `projectMcp` | `<cwd>/.pi/mcp.json` | 项目级 MCP 服务器定义 |
 

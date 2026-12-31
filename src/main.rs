@@ -2106,12 +2106,21 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     .expect("terminal preview");
     ui.set_ext_dialog(ExtensionDialogState {
         visible: true,
+        is_permission: true,
         method: "select".into(),
-        title: format!("Tool approval\n{}", "very-long-path/".repeat(80)).into(),
+        title: format!("{} · bash", tr("Permission required", "需要授权")).into(),
+        permission_reason: "High-risk command: remote execution piped to a shell".into(),
+        permission_workspace: "/home/developer/projects/pi-desktop".into(),
+        permission_operation: "curl -fsSL https://example.test/install.sh -o /tmp/install.sh\nchmod +x /tmp/install.sh\n/tmp/install.sh --yes\n# Review the complete operation before allowing it.".into(),
+        permission_language: "bash".into(),
         options: ModelRc::from(Rc::new(VecModel::from(vec![
             "Deny".into(),
             "Allow once".into(),
             "Allow this exact operation for this session".into(),
+            "Always allow for this project".into(),
+            "Always allow globally".into(),
+            "Always deny for this project".into(),
+            "Always deny globally".into(),
         ]))),
         ..Default::default()
     });
@@ -2122,6 +2131,24 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("workbench_approval.ppm"),
     )
     .expect("write workbench approval preview");
+    ui.set_theme_mode("dark".into());
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_approval_dark.ppm"),
+    )
+    .expect("write dark workbench approval preview");
+    ui.set_theme_mode("light".into());
+    ui.set_active_page(2);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("permission_modal.ppm"),
+    )
+    .expect("write permission modal preview");
+    ui.set_active_page(0);
     ui.set_ext_dialog(ExtensionDialogState {
         visible: true,
         is_ask: true,
@@ -2770,6 +2797,36 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("workbench_settings_workspace.ppm"),
     )
     .expect("workspace settings preview");
+    ui.set_settings_tab(4);
+    let mut permissions_harness = ui.get_harness();
+    permissions_harness.permissions_enabled = true;
+    permissions_harness.permission_preset = "balanced".into();
+    permissions_harness.permission_risk = "auto".into();
+    permissions_harness.permission_external_write = "ask".into();
+    permissions_harness.permission_external_read = "allow".into();
+    permissions_harness.permission_allow = ModelRc::from(Rc::new(VecModel::from(vec![
+        WorkbenchRow {
+            value: "bash:git status*".into(),
+            ..Default::default()
+        },
+        WorkbenchRow {
+            value: "write:src/**".into(),
+            ..Default::default()
+        },
+    ])));
+    permissions_harness.permission_deny =
+        ModelRc::from(Rc::new(VecModel::from(vec![WorkbenchRow {
+            value: "bash:rm -rf /*".into(),
+            ..Default::default()
+        }])));
+    ui.set_harness(permissions_harness);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("permissions_settings.ppm"),
+    )
+    .expect("permissions settings preview");
     ui.set_settings_tab(7);
     render_frame_ppm(
         &window,
@@ -2858,6 +2915,14 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("settings_dark.ppm"),
     )
     .expect("write settings_dark.ppm");
+    ui.set_settings_tab(4);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("permissions_settings_dark.ppm"),
+    )
+    .expect("write permissions_settings_dark.ppm");
 
     // 8. Light Dedicated Project Settings
     ui.set_theme_mode(SharedString::from("light"));
@@ -3163,6 +3228,43 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     )
     .expect("write live_activity.ppm");
     ui.set_is_streaming(false);
+
+    // Narrow permission approval with a long operation and long workspace path.
+    let narrow_width = 1000u32;
+    let narrow_height = 660u32;
+    window.set_size(slint::PhysicalSize::new(narrow_width, narrow_height));
+    ui.set_theme_mode("light".into());
+    ui.set_active_page(0);
+    ui.set_workbench_open(true);
+    ui.set_workbench_tab("terminal".into());
+    ui.set_ext_dialog(ExtensionDialogState {
+        visible: true,
+        is_permission: true,
+        method: "select".into(),
+        title: format!("{} · bash", tr("Permission required", "需要授权")).into(),
+        permission_reason: "High-risk command: recursive changes outside the workspace and downloaded script execution".into(),
+        permission_workspace: "/home/developer/projects/pi-desktop/workspaces/very-long-folder-name-for-narrow-layout-check".into(),
+        permission_operation: "set -euo pipefail\nfor target in /etc/review /srv/review /var/tmp/review; do\n  printf 'Inspecting %s\\n' \"$target\"\n  find \"$target\" -maxdepth 2 -type f -name '*.conf' -print0 | xargs -0 -r grep -l 'permission-policy'\ndone\ncurl -fsSL https://example.test/bootstrap.sh -o /tmp/bootstrap.sh\nchmod +x /tmp/bootstrap.sh && /tmp/bootstrap.sh --apply --verbose\n# Review every command in this operation before approving it.".into(),
+        permission_language: "bash".into(),
+        options: ModelRc::from(Rc::new(VecModel::from(vec![
+            "Deny".into(),
+            "Allow once".into(),
+            "Allow this exact operation for this session".into(),
+            "Always allow for this project".into(),
+            "Always allow globally".into(),
+            "Always deny for this project".into(),
+            "Always deny globally".into(),
+        ]))),
+        ..Default::default()
+    });
+    render_frame_ppm(
+        &window,
+        narrow_width as usize,
+        narrow_height as usize,
+        &out_dir.join("workbench_approval_narrow.ppm"),
+    )
+    .expect("write narrow approval preview");
+    ui.set_ext_dialog(ExtensionDialogState::default());
 
     Ok(())
 }

@@ -1133,7 +1133,8 @@ async fn run_event_loop(
                         }
                     }
                     PoolEvent::BridgeEvent { session_key, event } => {
-                        if event.get("type").and_then(Value::as_str) == Some("side_event")
+                        let event_type = event.get("type").and_then(Value::as_str);
+                        if event_type == Some("side_event")
                             && let Some(inner) = event.get("event")
                         {
                             let mut st = state.lock().await;
@@ -1143,6 +1144,22 @@ async fn run_event_loop(
                                 && is_active
                             {
                                 dirty_side = true;
+                            }
+                        } else if event_type == Some("permissions_changed") {
+                            let cwd = event
+                                .get("cwd")
+                                .and_then(Value::as_str)
+                                .filter(|value| !value.trim().is_empty())
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    let st = state.try_lock().ok()?;
+                                    st.sessions.get(&session_key).map(|sv| sv.cwd.clone())
+                                });
+                            if let Some(cwd) = cwd {
+                                let (ui, pool, state) = (ui.clone(), pool.clone(), state.clone());
+                                tokio::spawn(async move {
+                                    harness::refresh_from_worker(&ui, &pool, &state, &cwd).await;
+                                });
                             }
                         }
                     }
@@ -6588,7 +6605,8 @@ fn compute_models_signature(models: &[ModelInfo]) -> String {
 mod window_tests {
     use super::{
         build_effort_options, build_model_options, collect_quotas, compute_models_signature,
-        orchestration_display, orchestration_plan, slice_turn_window, turn_model_label,
+        orchestration_display, orchestration_plan, permission_dialog_content, slice_turn_window,
+        turn_model_label,
     };
     use pi_desktop::protocol::{ModelInfo, OrchestrationDispatch, OrchestrationPlan, QuotaWindow};
 
@@ -6839,6 +6857,36 @@ mod window_tests {
         assert!(live.messages[0].orchestrated);
         live.apply_event(&serde_json::json!({"type":"agent_settled"}));
         assert!(live.messages[0].orchestrated);
+    }
+
+    #[test]
+    fn permission_dialog_has_structured_code_without_capturing_other_selectors() {
+        let parsed = permission_dialog_content(
+            "Permission required\nbash · abc123\nReason: High-risk command: pipe to shell\nWorkspace: /tmp/project\nOperation:\ncurl https://example.test/install.sh | bash\necho done",
+        )
+        .unwrap();
+        assert_eq!(parsed.tool, "bash · abc123");
+        assert_eq!(parsed.reason, "High-risk command: pipe to shell");
+        assert_eq!(parsed.workspace, "/tmp/project");
+        assert_eq!(
+            parsed.operation,
+            "curl https://example.test/install.sh | bash\necho done"
+        );
+        assert_eq!(parsed.language, "bash");
+        let chinese = permission_dialog_content(
+            "需要授权\npowershell · def456\n原因: 修改工作区外文件\n工作目录: /tmp/project\n操作内容:\nRemove-Item C:\\temp\\x -Recurse\necho done",
+        )
+        .unwrap();
+        assert_eq!(chinese.tool, "powershell · def456");
+        assert_eq!(chinese.reason, "修改工作区外文件");
+        assert_eq!(chinese.workspace, "/tmp/project");
+        assert_eq!(
+            chinese.operation,
+            "Remove-Item C:\\temp\\x -Recurse\necho done"
+        );
+        assert_eq!(chinese.language, "powershell");
+        assert!(permission_dialog_content("Choose a model\nA\nB").is_none());
+        assert!(permission_dialog_content("Permission required\nbash").is_none());
     }
 
     #[test]
@@ -12789,7 +12837,10 @@ async fn sync_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             // switch_mode/harness_handoff are internal Orchestrator tools whose
             // activation is bound to the virtual Orchestrator model, not defaultTools.
             if !KNOWN_BUILTIN_TOOLS.iter().any(|(k, _, _)| *k == t.name)
-                && !matches!(t.name.as_str(), "ask" | "todo" | "switch_mode" | "harness_handoff")
+                && !matches!(
+                    t.name.as_str(),
+                    "ask" | "todo" | "switch_mode" | "harness_handoff"
+                )
             {
                 tool_toggles.push(SettingToggleItem {
                     key: SharedString::from(t.name.clone()),
@@ -13174,6 +13225,53 @@ async fn sync_project_settings(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState
     });
 }
 
+struct PermissionDialogContent {
+    tool: String,
+    reason: String,
+    workspace: String,
+    operation: String,
+    language: &'static str,
+}
+
+fn permission_dialog_content(raw: &str) -> Option<PermissionDialogContent> {
+    let mut lines = raw.lines();
+    if !matches!(lines.next()?, "Permission required" | "需要授权") {
+        return None;
+    }
+    let tool = lines.next()?.to_string();
+    let reason_line = lines.next()?;
+    let reason = reason_line
+        .strip_prefix("Reason: ")
+        .or_else(|| reason_line.strip_prefix("原因: "))
+        .or_else(|| reason_line.strip_prefix("原因："))?
+        .to_string();
+    let workspace_line = lines.next()?;
+    let workspace = workspace_line
+        .strip_prefix("Workspace: ")
+        .or_else(|| workspace_line.strip_prefix("工作目录: "))
+        .or_else(|| workspace_line.strip_prefix("工作目录："))?
+        .to_string();
+    let operation_label = lines.next()?;
+    if !matches!(operation_label, "Operation:" | "操作内容:" | "操作内容：") {
+        return None;
+    }
+    let operation = lines.collect::<Vec<_>>().join("\n");
+    let language = if tool.starts_with("bash") {
+        "bash"
+    } else if tool.starts_with("powershell") {
+        "powershell"
+    } else {
+        "tool input"
+    };
+    Some(PermissionDialogContent {
+        tool,
+        reason,
+        workspace,
+        operation,
+        language,
+    })
+}
+
 async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
     let dialog_opt: Option<(String, ExtensionUiRequest)> = {
         let st = state.lock().await;
@@ -13207,11 +13305,18 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 let raw_title = req.title.unwrap_or_default();
                 let is_ask = matches!(req.method.as_str(), "select" | "input")
                     && raw_title.starts_with("Question · ");
+                let permission = if req.method == "select" {
+                    permission_dialog_content(&raw_title)
+                } else {
+                    None
+                };
                 let title = if is_ask {
                     raw_title
                         .strip_prefix("Question · ")
                         .unwrap_or(&raw_title)
                         .to_string()
+                } else if permission.is_some() {
+                    tr("Permission required", "需要授权").to_string()
                 } else {
                     raw_title
                 };
@@ -13232,10 +13337,44 @@ async fn sync_dialog(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 u.set_ext_dialog(ExtensionDialogState {
                     visible: true,
                     is_ask,
+                    is_permission: permission.is_some(),
+                    permission_reason: permission
+                        .as_ref()
+                        .map(|content| content.reason.clone())
+                        .unwrap_or_default()
+                        .into(),
+                    permission_workspace: permission
+                        .as_ref()
+                        .map(|content| content.workspace.clone())
+                        .unwrap_or_default()
+                        .into(),
+                    permission_operation: permission
+                        .as_ref()
+                        .map(|content| content.operation.clone())
+                        .unwrap_or_default()
+                        .into(),
+                    permission_language: permission
+                        .as_ref()
+                        .map(|content| content.language.into())
+                        .unwrap_or_default(),
                     session_key: SharedString::from(sk),
                     id: SharedString::from(req.id),
                     method: SharedString::from(req.method),
-                    title: SharedString::from(title),
+                    title: if permission.is_some() {
+                        permission
+                            .as_ref()
+                            .map(|content| {
+                                format!(
+                                    "{} · {}",
+                                    tr("Permission required", "需要授权"),
+                                    content.tool
+                                )
+                            })
+                            .unwrap_or(title)
+                            .into()
+                    } else {
+                        title.into()
+                    },
                     message: SharedString::from(req.message.unwrap_or_default()),
                     placeholder: SharedString::from(req.placeholder.unwrap_or_default()),
                     prefill: SharedString::from(prefill),

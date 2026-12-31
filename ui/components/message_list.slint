@@ -7,7 +7,7 @@ import {
     TurnSegmentItem,
     WorkEntryItem,
 } from "../types.slint";
-import { ActionButton, IconButton, StatusDot, TagBadge, ScrollView } from "common.slint";
+import { ActionButton, CodeBlock, IconButton, StatusDot, TagBadge, ScrollView } from "common.slint";
 
 component MessageMenuItem inherits Rectangle {
     in property <string> label: "";
@@ -46,71 +46,15 @@ component CodeCard inherits Rectangle {
     in property <bool> compact: false;
     callback copy-code(string);
 
-    background: Theme.bg-code;
-    border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
+    height: body.preferred-height;
     vertical-stretch: 0;
     min-width: 0px;
     clip: true;
-
-    VerticalLayout {
-        Rectangle {
-            height: 34px;
-            vertical-stretch: 0;
-            background: Theme.bg-code-header;
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 8px;
-                alignment: space-between;
-                Text {
-                    text: root.lang != "" ? root.lang : "code";
-                    font-size: 12.5px;
-                    font-family: Theme.font-mono;
-                    color: Theme.text-muted;
-                    vertical-alignment: center;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    ActionButton {
-                        label: @tr("Copy");
-                        has-icon: true;
-                        icon: @image-url("../../assets/icons/copy.svg");
-                        subtle: true;
-                        btn-height: 26px;
-                        pad-h: 8px;
-                        icon-size: 13px;
-                        font-size: 12px;
-                        clicked => { root.copy-code(root.code); }
-                    }
-                }
-            }
-        }
-
-        HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 14px;
-            padding-bottom: 14px;
-            Rectangle {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                height: code-txt.preferred-height;
-                background: transparent;
-                clip: true;
-
-                code-txt := Text {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    text: root.code;
-                    font-family: Theme.font-mono;
-                    font-size: root.compact ? 12.5px : 13.5px * Theme.font-scale;
-                    color: Theme.text-primary;
-                    wrap: word-wrap;
-                }
-            }
-        }
+    body := CodeBlock {
+        label: root.lang != "" ? root.lang : "code";
+        code: root.code;
+        compact: root.compact;
+        copy(text) => { root.copy-code(text); }
     }
 }
 
@@ -210,70 +154,19 @@ component ToolCallRow inherits Rectangle {
             padding-top: 6px;
             padding-bottom: 10px;
 
-            if tc.args-json != "" : Rectangle {
-                background: Theme.bg-code;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: Theme.border-subtle;
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 4px;
-                    HorizontalLayout {
-                        height: 20px;
-                        alignment: space-between;
-                        Text { text: @tr("Arguments"); font-size: 12.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
-                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy arguments"); clicked => { root.copy-text(tc.args-json); } }
-                    }
-                    Rectangle {
-                        min-width: 0px;
-                        height: args-txt.preferred-height;
-                        background: transparent;
-                        clip: true;
-                        args-txt := Text {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            text: tc.args-json;
-                            font-family: Theme.font-mono;
-                            font-size: 12.5px;
-                            color: Theme.text-secondary;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+            if tc.args-json != "" : CodeBlock {
+                label: tc.name == "bash" || tc.name == "powershell" ? tc.name : @tr("Arguments") + " · json";
+                code: tc.args-json;
+                compact: true;
+                copy(text) => { root.copy-text(text); }
             }
 
-            if tc.output != "" : Rectangle {
-                background: Theme.bg-code;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: tc.is-error ? Theme.error : Theme.border-subtle;
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 4px;
-                    HorizontalLayout {
-                        height: 20px;
-                        alignment: space-between;
-                        Text { text: tc.is-error ? @tr("Error output") : @tr("Output"); font-size: 12.5px; font-weight: 600; color: tc.is-error ? Theme.error : Theme.text-muted; vertical-alignment: center; }
-                        IconButton { size: 20px; icon-size: 11px; icon: @image-url("../../assets/icons/copy.svg"); tooltip: @tr("Copy output"); clicked => { root.copy-text(tc.output); } }
-                    }
-                    Rectangle {
-                        min-width: 0px;
-                        height: out-txt.preferred-height;
-                        background: transparent;
-                        clip: true;
-                        out-txt := Text {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            text: tc.output;
-                            font-family: Theme.font-mono;
-                            font-size: 12.5px;
-                            color: tc.is-error ? Theme.error : Theme.text-primary;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+            if tc.output != "" : CodeBlock {
+                label: tc.is-error ? @tr("Error output") : @tr("Output");
+                code: tc.output;
+                compact: true;
+                error: tc.is-error;
+                copy(text) => { root.copy-text(text); }
             }
         }
     }

@@ -434,7 +434,7 @@ export component SettingsView inherits Rectangle {
                     }
                 }
 
-                // TAB 4: Permissions (dedicated page; granular rules deferred)
+                // TAB 4: Permissions
                 if root.tab == 4 : HarnessPermissionsCard {
                     data: root.harness; save(k,v) => { root.harness-save(k,v); }
                 }

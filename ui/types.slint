@@ -287,6 +287,11 @@ export struct EffortMapRow {
 export struct ExtensionDialogState {
     visible: bool,
     is-ask: bool,
+    is-permission: bool,
+    permission-reason: string,
+    permission-workspace: string,
+    permission-operation: string,
+    permission-language: string,
     session-key: string,
     id: string,
     method: string,

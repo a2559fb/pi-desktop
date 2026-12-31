@@ -35,7 +35,15 @@ export const defaults: HarnessOptions = {
   quotaApis: [],
   memory: { enabled: false, autoRecall: false },
   models: { mode: "off", efforts: {}, roles: { plan: "", executor: "", review: "", explorer: "", side: "", title: "" }, side: false, title: false, maxCalls: 4, adaptive: structuredClone(adaptiveDefaults) },
-  permissions: { enabled: false, default: "ask", rules: { read: "allow", ls: "allow", ask: "allow", todo: "allow" } },
+  permissions: {
+    enabled: true,
+    preset: "balanced",
+    risk: "auto",
+    directory: { externalWrite: "auto", externalRead: "auto" },
+    rules: {},
+    allow: [],
+    deny: [],
+  },
   customize: { enabled: false, prompt: "", skillPaths: [], promptPaths: [], disabledSkills: [], compaction: "native" },
 };
 
@@ -75,6 +83,13 @@ export function parseHarness(raw: unknown): HarnessOptions {
   if (typeof legacyRole === "string" && legacyRole && !config.models.roles.executor) config.models.roles.executor = legacyRole;
   if (config.models.roles) delete (config.models.roles as unknown as Record<string, unknown>).code;
   const { models, customize, permissions } = config;
+  const legacyPermissions = object(raw.permissions) ? raw.permissions : undefined;
+  if (legacyPermissions && Object.hasOwn(legacyPermissions, "default")) {
+    if (!["allow", "ask", "deny"].includes(legacyPermissions.default as string)) invalid("permissions.default");
+    if (!Object.hasOwn(legacyPermissions, "preset")) {
+      permissions.preset = legacyPermissions.default === "allow" ? "open" : "conservative";
+    }
+  }
   if (!["off", "roles", "adaptive"].includes(models.mode)) invalid("models.mode");
   if (!Number.isInteger(models.maxCalls) || models.maxCalls < 1 || models.maxCalls > 50) invalid("models.maxCalls");
   models.adaptive = parseAdaptiveOptions(models.adaptive);
@@ -85,7 +100,15 @@ export function parseHarness(raw: unknown): HarnessOptions {
   delete (models.efforts as Record<string, unknown>).code;
   if (Object.values(models.efforts).some(v => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(v))) invalid("models.efforts");
   if (!["native", "manual", "confirm"].includes(customize.compaction)) invalid("customize.compaction");
-  if (![permissions.default, ...Object.values(permissions.rules)].every(v => ["allow", "ask", "deny"].includes(v))) invalid("permissions.rules");
+  if (!["conservative", "balanced", "open"].includes(permissions.preset)) invalid("permissions.preset");
+  if (!["auto", "ask", "deny"].includes(permissions.risk)) invalid("permissions.risk");
+  if (!object(permissions.directory)
+    || !["auto", "allow", "ask", "deny"].includes(permissions.directory.externalWrite)
+    || !["auto", "allow", "ask", "deny"].includes(permissions.directory.externalRead)) invalid("permissions.directory");
+  if (!Object.values(permissions.rules).every(v => ["allow", "ask", "deny"].includes(v))) invalid("permissions.rules");
+  if (![...permissions.allow, ...permissions.deny].every(v => typeof v === "string" && v.length > 0 && v.length <= 4000 && !/[\u0000-\u001f]/.test(v))) {
+    invalid("permissions.allow");
+  }
   return config;
 }
 
@@ -120,6 +143,38 @@ function overrides(value: unknown): Dict {
   if (roles) delete roles.code;
   if (object(value.customize)) result.customize = Object.fromEntries(Object.entries(value.customize).filter(([key]) =>
     ["prompt", "skillPaths", "promptPaths", "disabledSkills"].includes(key)));
+  if (object(value.permissions)) {
+    const source = value.permissions;
+    const permissions: Dict = {};
+    for (const key of ["preset", "risk", "allow", "deny"]) {
+      if (Object.hasOwn(source, key)) permissions[key] = source[key];
+    }
+    if (object(source.list)) {
+      const list: Dict = {};
+      for (const kind of ["allow", "deny"]) {
+        const action = source.list[kind];
+        if (object(action) && ["add", "remove"].includes(action.action as string) && typeof action.entry === "string") {
+          list[kind] = { action: action.action, entry: action.entry };
+        }
+      }
+      if (Object.keys(list).length) permissions.list = list;
+    }
+    if (object(source.directory)) {
+      const directory: Dict = {};
+      for (const key of ["externalWrite", "externalRead"]) {
+        if (Object.hasOwn(source.directory, key)) directory[key] = source.directory[key];
+      }
+      if (Object.keys(directory).length) permissions.directory = directory;
+    }
+    if (object(source.rules)) {
+      const rules: Dict = {};
+      for (const [tool, decision] of Object.entries(source.rules)) {
+        if (decision === null || ["allow", "ask", "deny"].includes(decision as string)) rules[tool] = decision;
+      }
+      if (Object.keys(rules).length) permissions.rules = rules;
+    }
+    if (Object.keys(permissions).length) result.permissions = permissions;
+  }
   return result;
 }
 
@@ -132,6 +187,10 @@ export function harnessLayers(cwd?: string, raw = rawConfig()) {
   const local = rawLocal;
   const config = parseHarness(global);
   const effective = parseHarness(mergePreservingUnknown(global, local));
+  // Global and project allow/deny lists are additive. Explicit deny always wins
+  // during evaluation; project lists never erase a global safety rule.
+  effective.permissions.allow = [...new Set([...config.permissions.allow, ...effective.permissions.allow])];
+  effective.permissions.deny = [...new Set([...config.permissions.deny, ...effective.permissions.deny])];
   const localAdaptive = (local.models as { adaptive?: { allowedResources?: unknown } } | undefined)?.adaptive;
   if (Array.isArray(localAdaptive?.allowedResources) && config.models.adaptive && effective.models.adaptive) {
     effective.models.adaptive.allowedResources = intersectAllowedResources(
@@ -151,6 +210,14 @@ function mergeSettings(prior: Dict, patch: Dict) {
 }
 
 export function patchProject(cwd: string, patch: Dict) {
+  if (object(patch.permissions) && object(patch.permissions.list)) {
+    for (const [kind, value] of Object.entries(patch.permissions.list)) {
+      if (["allow", "deny"].includes(kind) && object(value) && ["add", "remove"].includes(value.action as string) && typeof value.entry === "string") {
+        updatePermissionEntry(cwd, "project", kind as "allow" | "deny", value.entry, value.action === "remove");
+      }
+    }
+    return;
+  }
   const raw = rawConfig();
   const projects = object(raw.projects) ? raw.projects : {};
   const key = resolve(cwd);
@@ -162,8 +229,56 @@ export function patchProject(cwd: string, patch: Dict) {
 }
 
 export function patchHarness(patch: Dict): HarnessOptions {
+  const action = object(patch.permissions) && object(patch.permissions.list)
+    ? Object.entries(patch.permissions.list).find(([kind, value]) => ["allow", "deny"].includes(kind) && object(value))
+    : undefined;
+  if (action) {
+    const [kind, value] = action;
+    const item = value as Dict;
+    if (["add", "remove"].includes(item.action as string) && typeof item.entry === "string") {
+      updatePermissionEntry(process.cwd(), "global", kind as "allow" | "deny", item.entry, item.action === "remove");
+      return parseHarness(rawConfig());
+    }
+  }
   const merged = mergeSettings(rawConfig(), patch);
   const next = parseHarness(merged);
   writeJsonAtomic(path(), merged);
   return next;
+}
+
+export function updatePermissionEntry(
+  cwd: string,
+  scope: "project" | "global",
+  kind: "allow" | "deny",
+  entry: string,
+  remove = false,
+): void {
+  const value = remove ? entry : entry.trim();
+  if (remove && !value) return;
+  if (!value || value.length > 4000 || /[\u0000-\u001f]/.test(value)) {
+    throw new Error("Invalid permission list entry");
+  }
+  const raw = rawConfig();
+  if (scope === "global") {
+    const current = parseHarness(raw).permissions[kind];
+    const next = remove ? current.filter(item => item !== value) : current.includes(value) ? current : [...current, value];
+    patchHarness({ permissions: { [kind]: next } });
+    return;
+  }
+  const layers = harnessLayers(cwd, raw);
+  const localPermissions = object(layers.local.permissions) ? layers.local.permissions : {};
+  const current = Array.isArray(localPermissions[kind])
+    ? localPermissions[kind].filter((item): item is string => typeof item === "string")
+    : [];
+  const next = remove ? current.filter(item => item !== value) : current.includes(value) ? current : [...current, value];
+  patchProject(cwd, { permissions: { [kind]: next } });
+}
+
+export function addPermissionEntry(
+  cwd: string,
+  scope: "project" | "global",
+  kind: "allow" | "deny",
+  entry: string,
+): void {
+  updatePermissionEntry(cwd, scope, kind, entry);
 }

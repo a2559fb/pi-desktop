@@ -1053,6 +1053,13 @@ test("live Pi uses the configured helper for title and side questions without ad
     assert.equal((await client.callRpc({type: "prompt", message: "hello"})).success, true);
     for (let i = 0; i < 100 && !(await state()).sessionName; i++) await delay(30);
     assert.equal((await state()).sessionName, "Generated title");
+    // Wait for the main tool turn to finish before asking a side question so
+    // the visible conversation includes the assistant reply deterministically.
+    for (let i = 0; i < 200; i++) {
+      const messages = (await client.callRpc({ type: "get_messages" })).data.messages;
+      if (JSON.stringify(messages).includes("First answer") && !(await state()).isStreaming) break;
+      await delay(20);
+    }
     const quota = (await client.callBridge("ping")).data.telemetry.quotas;
     assert.deepEqual(quota.map(q => [q.provider, q.window, q.remaining, q.source, q.resetAt]), [["fixture", "5h", .75, "HTTP", 1700000000000]]);
     const panel = async (action, input = "") => (await client.callBridge("workbench", {action, input})).data;
@@ -1063,8 +1070,8 @@ test("live Pi uses the configured helper for title and side questions without ad
     const mainToolReq = requests.find(r => r.model === "main" && r.messages?.some(m => m.role === "tool"));
     const sideReq = requests.find(r => JSON.stringify(r.messages).includes("visibleConversation"));
     assert.ok(mainToolReq && sideReq);
-    assert.equal(prompts.length, 3);
-    for (const pattern of [/Continue\?/, /write.*\ncreated.txt/, /subagent/]) assert.ok(prompts.some(p => pattern.test(p)));
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /Continue\?/);
     assert.match(JSON.stringify(mainToolReq.messages), /Review advice/);
     assert.match(JSON.stringify(sideReq.messages), /First answer/);
     assert.doesNotMatch(JSON.stringify(sideReq.messages), /file contents|Review advice/);
@@ -1381,6 +1388,72 @@ test("live Pi multi-step side question invokes read_file and replays reasoning c
     assert.equal(res.side[0].steps[0].toolCalls[0].name, "read_file");
     assert.equal(res.side[0].steps[0].toolCalls[0].isError, false);
     assert.equal(requests.length, 2);
+  } finally {
+    await client.close();
+  }
+});
+
+test("live Pi permission prompt persists project allowlist and applies without replaying", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-permission-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, "project"), agent = join(dir, "agent");
+  mkdirSync(cwd); mkdirSync(agent);
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const request = JSON.parse(body);
+    requests.push(request);
+    const isToolTurn = requests.length % 2 === 1;
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const chunk = (delta, finish_reason) => res.write(`data: ${JSON.stringify({
+      id: "fixture", object: "chat.completion.chunk", model: request.model,
+      choices: [{ index: 0, delta, finish_reason }],
+    })}\n\n`);
+    if (isToolTurn) {
+      chunk({ role: "assistant", tool_calls: [{
+        index: 0, id: `call_write_${requests.length}`, type: "function",
+        function: {
+          name: "write",
+          arguments: JSON.stringify({ path: "../outside-real.txt", content: `persisted ${requests.length}` }),
+        },
+      }] }, null);
+      chunk({}, "tool_calls");
+    } else {
+      chunk({ role: "assistant", content: "done" }, null);
+      chunk({}, "stop");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { fixture: {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "fixture-only",
+    models: [{ id: "main", name: "main", contextWindow: 64000, maxTokens: 4096 }],
+  } } }));
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "main", enabledModels: ["fixture/main"] }));
+  const prompts = [];
+  const client = createRpcClient(agent, cwd, undefined, () => true, record => {
+    prompts.push(record.options ?? []);
+    return record.options?.[3] ?? record.options?.[0];
+  });
+  try {
+    const state = async () => (await client.callRpc({ type: "get_state" })).data;
+    const prompt = async message => {
+      const before = requests.length;
+      assert.equal((await client.callRpc({ type: "prompt", message })).success, true);
+      for (let i = 0; i < 200 && ((await state()).isStreaming || requests.length < before + 2); i += 1) await delay(20);
+    };
+    await prompt("first write");
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0].length, 7);
+    assert.equal(readFileSync(join(dir, "outside-real.txt"), "utf8"), "persisted 1");
+    const raw = JSON.parse(readFileSync(join(agent, "pi-harness.json"), "utf8"));
+    assert.ok(raw.projects[resolve(cwd)].permissions.allow.includes("write:../outside-real.txt"));
+    await prompt("second write");
+    assert.equal(prompts.length, 1);
+    assert.equal(readFileSync(join(dir, "outside-real.txt"), "utf8"), "persisted 3");
   } finally {
     await client.close();
   }

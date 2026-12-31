@@ -1,10 +1,197 @@
 import { Theme, Interaction } from "../theme.slint";
 import { CommandDialogItem, EffortMapRow, ExtensionDialogState, TodoDisplayItem, TreeNodeItem } from "../types.slint";
-import { ActionButton, DockCard, FlatInput, FlatSelect, FlatTextArea, IconButton, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
+import { ActionButton, CodeBlock, DockCard, FlatInput, FlatSelect, FlatTextArea, IconButton, StatusDot, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
+
+component PermissionDetails inherits VerticalLayout {
+    in property <string> reason;
+    in property <string> workspace;
+    in property <string> operation;
+    in property <string> language;
+    in property <bool> cap-operation: true;
+    callback copy-operation(string);
+    spacing: Theme.space-lg;
+    alignment: start;
+    min-width: 0px;
+
+    Rectangle {
+        min-width: 0px;
+        height: reason-copy.preferred-height + 2 * Theme.space-md;
+        border-radius: Theme.radius-md;
+        background: Theme.warning-soft;
+        reason-body := HorizontalLayout {
+            x: Theme.space-lg;
+            y: Theme.space-md;
+            width: parent.width - 2 * Theme.space-lg;
+            spacing: Theme.space-md;
+            alignment: start;
+            Rectangle {
+                width: 3px;
+                height: Math.max(18px, reason-copy.preferred-height);
+                border-radius: Theme.radius-pill;
+                background: Theme.warning;
+            }
+            reason-copy := VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 2px;
+                alignment: start;
+                Text {
+                    text: @tr("Why this needs approval");
+                    font-size: Theme.text-2xs;
+                    font-weight: Theme.weight-semibold;
+                    color: Theme.warning;
+                }
+                Text {
+                    min-width: 0px;
+                    text: root.reason != "" ? root.reason : @tr("Approval required");
+                    font-size: Theme.text-sm;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-2xs;
+        alignment: start;
+        Text {
+            text: @tr("Workspace");
+            font-size: Theme.text-2xs;
+            font-weight: Theme.weight-semibold;
+            color: Theme.text-muted;
+        }
+        Text {
+            min-width: 0px;
+            text: root.workspace;
+            font-size: Theme.text-xs;
+            font-family: Theme.font-mono;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+        Text {
+            text: @tr("Operation");
+            font-size: Theme.text-2xs;
+            font-weight: Theme.weight-semibold;
+            color: Theme.text-muted;
+        }
+        if root.cap-operation : operation-scroll := ScrollView {
+            height: Math.min(220px, operation-block.preferred-height);
+            min-view-height: 0px;
+            content-width: self.visible-width;
+            content-height: operation-block.preferred-height;
+            operation-block := CodeBlock {
+                width: operation-scroll.visible-width;
+                label: root.language != "" ? root.language : "tool input";
+                code: root.operation;
+                copy(text) => { root.copy-operation(text); }
+            }
+        }
+        if !root.cap-operation : CodeBlock {
+            horizontal-stretch: 1;
+            label: root.language != "" ? root.language : "tool input";
+            code: root.operation;
+            copy(text) => { root.copy-operation(text); }
+        }
+    }
+}
+
+component PermissionChoice inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback selected;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    height: Theme.control-lg;
+    border-radius: Theme.radius-md;
+    border-width: root.primary ? 0px : Theme.border-width;
+    border-color: root.danger ? Theme.error : Theme.border-subtle;
+    background: root.primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent-solid) : (root.danger ? (ta.has-hover ? Theme.error-soft : Theme.bg-surface) : (ta.has-hover ? Theme.bg-surface-hover : Theme.bg-input));
+    accessible-role: button;
+    accessible-label: root.label;
+    HorizontalLayout {
+        padding-left: Theme.space-md;
+        padding-right: Theme.space-md;
+        alignment: center;
+        Text {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.label;
+            font-size: Theme.text-sm;
+            font-weight: root.primary ? Theme.weight-semibold : Theme.weight-medium;
+            color: root.primary ? Theme.accent-fg : (root.danger ? Theme.error : Theme.text-primary);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        mouse-cursor: pointer;
+        clicked => { root.selected(); }
+    }
+}
+
+component PermissionChoices inherits VerticalLayout {
+    in property <[string]> options;
+    callback choose(string);
+    spacing: Theme.space-md;
+    alignment: start;
+
+    Text { text: @tr("This request"); font-size: Theme.text-xs; font-weight: Theme.weight-semibold; color: Theme.text-muted; }
+    VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+        if root.width >= 430px : HorizontalLayout {
+            spacing: Theme.space-sm;
+            PermissionChoice { label: @tr("Deny"); danger: true; selected => { if root.options.length > 0 { root.choose(root.options[0]); } } }
+            PermissionChoice { label: @tr("Allow once"); primary: true; selected => { if root.options.length > 1 { root.choose(root.options[1]); } } }
+        }
+        if root.width < 430px : VerticalLayout {
+            spacing: Theme.space-sm;
+            PermissionChoice { label: @tr("Allow once"); primary: true; selected => { if root.options.length > 1 { root.choose(root.options[1]); } } }
+            PermissionChoice { label: @tr("Deny"); danger: true; selected => { if root.options.length > 0 { root.choose(root.options[0]); } } }
+        }
+        if root.options.length > 2 : PermissionChoice { label: @tr("Allow this exact operation for this session"); selected => { root.choose(root.options[2]); } }
+    }
+
+    if root.options.length > 3 : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+        Rectangle { height: 1px; horizontal-stretch: 1; background: Theme.border-divider; }
+        Text { text: @tr("Remember this exact operation"); font-size: Theme.text-xs; font-weight: Theme.weight-semibold; color: Theme.text-muted; }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            if root.options.length > 3 : PermissionChoice { label: @tr("Allow for this project"); selected => { root.choose(root.options[3]); } }
+            if root.options.length > 4 : PermissionChoice { label: @tr("Allow globally"); selected => { root.choose(root.options[4]); } }
+        }
+        if root.options.length > 5 : HorizontalLayout {
+            spacing: Theme.space-sm;
+            if root.options.length > 5 : PermissionChoice { label: @tr("Deny for this project"); danger: true; selected => { root.choose(root.options[5]); } }
+            if root.options.length > 6 : PermissionChoice { label: @tr("Deny globally"); danger: true; selected => { root.choose(root.options[6]); } }
+        }
+        Text {
+            text: @tr("Saved rules can be edited individually in global or project permission settings.");
+            font-size: Theme.text-2xs;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+}
 
 export component ComposerExtensionDock inherits DockCard {
     in-out property <ExtensionDialogState> dialog;
     in-out property <string> input-text: "";
+    in property <length> max-content-height: 10000px;
+    callback copy-operation(string);
     callback respond-value(string);
     callback respond-confirm(bool);
     callback respond-cancel;
@@ -25,7 +212,32 @@ export component ComposerExtensionDock inherits DockCard {
         min-width: 0px;
     }
 
-    if root.dialog.message != "" : details := ScrollView {
+    if root.dialog.is-permission : permission-scroll := ScrollView {
+        height: Math.min(root.max-content-height, permission-content.preferred-height);
+        min-view-height: 0px;
+        content-width: self.visible-width;
+        content-height: permission-content.preferred-height;
+        permission-content := VerticalLayout {
+            width: permission-scroll.visible-width;
+            spacing: Theme.space-md;
+            alignment: start;
+            padding-right: Theme.space-sm;
+            PermissionDetails {
+                reason: root.dialog.permission-reason;
+                workspace: root.dialog.permission-workspace;
+                operation: root.dialog.permission-operation;
+                language: root.dialog.permission-language;
+                cap-operation: false;
+                copy-operation(text) => { root.copy-operation(text); }
+            }
+            PermissionChoices {
+                options: root.dialog.options;
+                choose(value) => { root.respond-value(value); }
+            }
+        }
+    }
+
+    if !root.dialog.is-permission && root.dialog.message != "" : details := ScrollView {
         height: Math.min(root.dialog.method == "select" ? 120px : 180px, prompt.preferred-height);
         content-width: self.visible-width;
         content-height: prompt.preferred-height;
@@ -43,7 +255,7 @@ export component ComposerExtensionDock inherits DockCard {
         }
     }
 
-    if (root.dialog.is-ask && root.dialog.options.length > 0) || root.dialog.method == "select" : opts := ScrollView {
+    if !root.dialog.is-permission && ((root.dialog.is-ask && root.dialog.options.length > 0) || root.dialog.method == "select") : opts := ScrollView {
         height: Math.min(200px, root.dialog.options.length * 38px);
         content-width: self.visible-width;
         content-height: opts-body.preferred-height;
@@ -86,21 +298,21 @@ export component ComposerExtensionDock inherits DockCard {
         submitted(v) => { if (v != "") { root.respond-value(v); } }
     }
 
-    if !root.dialog.is-ask && root.dialog.method == "input" : FlatInput {
+    if !root.dialog.is-permission && !root.dialog.is-ask && root.dialog.method == "input" : FlatInput {
         input-height: Theme.control-md;
         placeholder: root.dialog.placeholder;
         text <=> root.input-text;
         accepted(val) => { root.respond-value(val); }
     }
 
-    if !root.dialog.is-ask && root.dialog.method == "editor" : FlatTextArea {
+    if !root.dialog.is-permission && !root.dialog.is-ask && root.dialog.method == "editor" : FlatTextArea {
         height: 180px;
         monospace: true;
         font-size: Theme.text-sm;
         text <=> root.input-text;
     }
 
-    HorizontalLayout {
+    if !root.dialog.is-permission : HorizontalLayout {
         alignment: end;
         spacing: Theme.space-sm;
         ActionButton { label: @tr("Cancel"); clicked => { root.respond-cancel(); } }
@@ -356,6 +568,7 @@ export component ExtensionDialogModal inherits Rectangle {
     in-out property <ExtensionDialogState> dialog;
     in-out property <string> input-text: "";
 
+    callback copy-operation(string);
     callback respond-value(string);
     callback respond-confirm(bool);
     callback respond-cancel;
@@ -370,8 +583,8 @@ export component ExtensionDialogModal inherits Rectangle {
     Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: Math.min(parent.width - 48px, 520px);
-        height: Math.min(parent.height - 96px, dlg-body.preferred-height);
+        width: Math.min(parent.width - 48px, dialog.is-permission ? 680px : 520px);
+        height: Math.min(parent.height - 64px, dlg-body.preferred-height);
         border-radius: Theme.radius-lg;
         background: Theme.bg-surface-elevated;
         border-width: 1px;
@@ -379,13 +592,14 @@ export component ExtensionDialogModal inherits Rectangle {
         drop-shadow-blur: Theme.shadow-lg-blur;
         drop-shadow-color: Theme.shadow-color-lg;
 
+        clip: true;
         dlg-body := VerticalLayout {
-            padding: 22px;
-            spacing: 16px;
+            padding: Theme.space-3xl;
+            spacing: Theme.space-xl;
             alignment: start;
 
             details := ScrollView {
-                height: Math.min(dialog.method == "select" ? 150px : 230px, prompt.preferred-height);
+                height: Math.min(dialog.is-permission ? 44px : (dialog.method == "select" ? 150px : 230px), prompt.preferred-height);
                 content-width: self.visible-width;
                 content-height: prompt.preferred-height;
                 prompt := VerticalLayout {
@@ -401,7 +615,7 @@ export component ExtensionDialogModal inherits Rectangle {
                         color: Theme.text-primary;
                         wrap: word-wrap;
                     }
-                    if dialog.message != "" : Text {
+                    if !dialog.is-permission && dialog.message != "" : Text {
                         min-width: 0px;
                         text: dialog.message;
                         font-size: Theme.text-sm;
@@ -411,7 +625,19 @@ export component ExtensionDialogModal inherits Rectangle {
                 }
             }
 
-            if dialog.method == "select" : choices := ScrollView {
+            if dialog.is-permission : PermissionDetails {
+                reason: dialog.permission-reason;
+                workspace: dialog.permission-workspace;
+                operation: dialog.permission-operation;
+                language: dialog.permission-language;
+                copy-operation(text) => { root.copy-operation(text); }
+            }
+            if dialog.is-permission : PermissionChoices {
+                options: dialog.options;
+                choose(value) => { root.respond-value(value); }
+            }
+
+            if dialog.method == "select" && !dialog.is-permission : choices := ScrollView {
                 height: Math.min(240px, dialog.options.length * 44px);
                 content-width: self.visible-width;
                 content-height: options-body.preferred-height;
@@ -451,7 +677,7 @@ export component ExtensionDialogModal inherits Rectangle {
                 text <=> root.input-text;
             }
 
-            HorizontalLayout {
+            if !dialog.is-permission : HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
 

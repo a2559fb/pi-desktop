@@ -544,6 +544,73 @@ export component ToggleSwitch inherits Rectangle {
     }
 }
 
+export component CodeBlock inherits Rectangle {
+    in property <string> label: "code";
+    in property <string> code: "";
+    in property <bool> compact: false;
+    in property <bool> error: false;
+    callback copy(string);
+
+    height: block-body.preferred-height;
+    background: Theme.bg-code;
+    border-radius: Theme.radius-md;
+    border-width: Theme.border-width;
+    border-color: root.error ? Theme.error : Theme.border-subtle;
+    vertical-stretch: 0;
+    min-width: 0px;
+    clip: true;
+
+    block-body := VerticalLayout {
+        alignment: start;
+        Rectangle {
+            height: root.compact ? 30px : 34px;
+            background: Theme.bg-code-header;
+            HorizontalLayout {
+                padding-left: Theme.space-lg;
+                padding-right: Theme.space-sm;
+                alignment: space-between;
+                Text {
+                    text: root.label;
+                    font-size: Theme.text-xs;
+                    font-family: Theme.font-mono;
+                    font-weight: Theme.weight-medium;
+                    color: root.error ? Theme.error : Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        label: @tr("Copy");
+                        has-icon: true;
+                        icon: @image-url("../../assets/icons/copy.svg");
+                        subtle: true;
+                        btn-height: Theme.control-xs;
+                        pad-h: Theme.space-md;
+                        icon-size: Theme.icon-xs;
+                        font-size: Theme.text-xs;
+                        clicked => { root.copy(root.code); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: code-txt.preferred-height + (root.compact ? 16px : 24px);
+            min-width: 0px;
+            clip: true;
+            code-txt := Text {
+                x: root.compact ? 10px : Theme.space-xl;
+                y: root.compact ? Theme.space-md : Theme.space-lg;
+                width: parent.width - 2 * self.x;
+                text: root.code;
+                font-family: Theme.font-mono;
+                font-size: root.compact ? Theme.text-xs : Theme.text-sm;
+                color: root.error ? Theme.error : Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 export component SectionCard inherits Rectangle {
     in property <string> title: "";
     in property <string> subtitle: "";
@@ -744,8 +811,13 @@ export component FlatSelect inherits Rectangle {
             : value == "native" ? @tr("Pi default")
             : value == "manual" ? @tr("Manual only")
             : value == "confirm" ? @tr("Confirm first")
+            : value == "conservative" ? @tr("Conservative")
+            : value == "balanced" ? @tr("Balanced")
+            : value == "open" ? @tr("Open")
             : value == "allow" ? @tr("Allow")
             : value == "deny" ? @tr("Deny")
+            : value == "tool" ? @tr("Tool")
+            : value == "path" ? @tr("Path")
             : value == "ask" ? @tr("ask")
             : value == "always" ? @tr("always")
             : value == "never" ? @tr("never")

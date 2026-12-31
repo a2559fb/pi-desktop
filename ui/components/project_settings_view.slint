@@ -2,7 +2,7 @@ import { Theme, Interaction } from "../theme.slint";
 import { ProjectFolderItem, StringEntryItem } from "../types.slint";
 import { ActionButton, FlatInput, FlatSelect, FlatTextArea, SectionCard, TagBadge, ToggleSwitch, ScrollView } from "common.slint";
 
-import { HarnessCards, HarnessSettings } from "harness_settings.slint";
+import { HarnessCards, HarnessPermissionsCard, HarnessSettings } from "harness_settings.slint";
 
 export component ProjectSettingsView inherits Rectangle {
     in property <HarnessSettings> harness;
@@ -263,6 +263,12 @@ export component ProjectSettingsView inherits Rectangle {
                         VerticalLayout { alignment: center; ActionButton { label: @tr("Untrusted"); active: root.trust-decision == "untrusted"; clicked => { root.trust-decision = "untrusted"; root.save-trust("untrusted"); } } }
                     }
                 }
+            }
+
+            HarnessPermissionsCard {
+                project: true;
+                data: root.harness;
+                save(k, v) => { root.harness-save(k, v); }
             }
 
             if root.harness.custom || root.harness.roles.length > 0 || root.harness.mode == "adaptive" : HarnessCards {

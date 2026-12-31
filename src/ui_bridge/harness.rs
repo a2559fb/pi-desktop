@@ -133,8 +133,63 @@ pub(super) fn settings_with_providers(
         });
     }
     let mut rules = vec![];
-    if enabled("permissions.enabled") && !project {
-        let policy = &global["permissions"];
+    let local_permissions = &layer["permissions"];
+    let permission_value = |key: &str, fallback: &str| -> String {
+        if project {
+            local_permissions
+                .get(key)
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| "inherit".into())
+        } else {
+            global["permissions"]
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(fallback)
+                .to_string()
+        }
+    };
+    let directory_value = |key: &str| -> String {
+        if project {
+            local_permissions
+                .get("directory")
+                .and_then(|directory| directory.get(key))
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| "inherit".into())
+        } else {
+            global["permissions"]["directory"]
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string()
+        }
+    };
+    let permission_lines = |key: &str| -> ModelRc<WorkbenchRow> {
+        let source = if project {
+            local_permissions.get(key)
+        } else {
+            global["permissions"].get(key)
+        };
+        let items = source
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|entry| WorkbenchRow {
+                value: entry.into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        model(items)
+    };
+    if project || enabled("permissions.enabled") {
+        let policy = if project {
+            local_permissions
+        } else {
+            &global["permissions"]
+        };
+        let effective_policy = &global["permissions"];
         let mut names = std::collections::BTreeSet::from([
             "read",
             "write",
@@ -171,15 +226,12 @@ pub(super) fn settings_with_providers(
                 "history_read",
             ]);
         }
+        if let Some(obj) = effective_policy["rules"].as_object() {
+            names.extend(obj.keys().map(String::as_str));
+        }
         if let Some(obj) = policy["rules"].as_object() {
             names.extend(obj.keys().map(String::as_str));
         }
-        rules.push(WorkbenchRow {
-            label: tr("Default", "默认").into(),
-            action: "permissions.default".into(),
-            value: policy["default"].as_str().unwrap_or("ask").into(),
-            ..Default::default()
-        });
         for key in names {
             rules.push(WorkbenchRow {
                 label: key.into(),
@@ -281,6 +333,12 @@ pub(super) fn settings_with_providers(
         switches: model(switches),
         tabs: model(tabs),
         rules: model(rules),
+        permission_preset: permission_value("preset", "balanced").into(),
+        permission_risk: permission_value("risk", "auto").into(),
+        permission_external_write: directory_value("externalWrite").into(),
+        permission_external_read: directory_value("externalRead").into(),
+        permission_allow: permission_lines("allow"),
+        permission_deny: permission_lines("deny"),
         roles: model(roles),
         quota: enabled("quota"),
         history: enabled("history"),
@@ -471,6 +529,89 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
         };
         return Ok(json!({"models": {"adaptive": {(field): val}}}));
     }
+    for (field, allowed) in [
+        ("preset", &["conservative", "balanced", "open"][..]),
+        ("risk", &["auto", "ask", "deny"][..]),
+    ] {
+        if key == format!("permissions.{field}") {
+            let value = if project && text == "inherit" {
+                Value::Null
+            } else if allowed.contains(&text) {
+                json!(text)
+            } else {
+                return Err(if crate::chinese_ui() {
+                    format!("无效的权限设置：{field}")
+                } else {
+                    format!("Invalid permissions.{field}")
+                });
+            };
+            return Ok(json!({"permissions": {(field): value}}));
+        }
+    }
+    if let Some(field) = key.strip_prefix("permissions.directory.") {
+        if !matches!(field, "externalWrite" | "externalRead") {
+            return Err(
+                tr("Unknown directory permission setting", "未知的目录权限设置").to_string(),
+            );
+        }
+        let value = if project && text == "inherit" {
+            Value::Null
+        } else if ["auto", "allow", "ask", "deny"].contains(&text) {
+            json!(text)
+        } else {
+            return Err(
+                tr("Invalid directory permission action", "无效的目录权限动作").to_string(),
+            );
+        };
+        return Ok(json!({"permissions": {"directory": {(field): value}}}));
+    }
+    if let Some((operation, kind)) = key
+        .strip_prefix("permissions.list.")
+        .and_then(|key| key.split_once('.'))
+    {
+        if !matches!(operation, "add" | "remove") || !matches!(kind, "allow" | "deny") {
+            return Err(tr("Unknown permission list action", "未知的权限名单操作").to_string());
+        }
+        return Ok(json!({"permissions": {"list": {kind: {"action": operation, "entry": text}}}}));
+    }
+    if key == "permissions.allow" || key == "permissions.deny" {
+        let kind = key.trim_start_matches("permissions.");
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        if lines.len() > 500
+            || lines
+                .iter()
+                .any(|line| line.len() > 4000 || line.chars().any(char::is_control))
+        {
+            return Err(tr(
+                "Permission list entries are too long or contain control characters",
+                "权限名单条目过长或包含控制字符",
+            )
+            .to_string());
+        }
+        let value = if project && lines.is_empty() {
+            Value::Null
+        } else {
+            json!(lines)
+        };
+        return Ok(json!({"permissions": {(kind): value}}));
+    }
+    if let Some(tool) = key.strip_prefix("permissions.rules.") {
+        if tool.trim().is_empty() {
+            return Err(tr("Invalid tool name", "无效的工具名称").to_string());
+        }
+        let value = if text == "inherit" {
+            Value::Null
+        } else if ["allow", "ask", "deny"].contains(&text) {
+            json!(text)
+        } else {
+            return Err(tr("Invalid tool permission rule", "无效的工具权限规则").to_string());
+        };
+        return Ok(json!({"permissions": {"rules": {(tool): value}}}));
+    }
     if key == "quotaApis" && !project {
         let value: Value = serde_json::from_str(text).map_err(|_| {
             tr(
@@ -533,14 +674,7 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
             }
         }
         "customize.prompt" if project && text.trim().is_empty() => Value::Null,
-        "customize.prompt" | "models.mode" | "customize.compaction" | "permissions.default" => {
-            json!(text)
-        }
-        _ if key.starts_with("permissions.rules.") => {
-            return Ok(
-                json!({"permissions":{"rules":{(key.trim_start_matches("permissions.rules.")): if text=="inherit" {Value::Null} else {json!(text)}}}}),
-            );
-        }
+        "customize.prompt" | "models.mode" | "customize.compaction" => json!(text),
         _ => json!(text == "true"),
     };
     Ok(if let Some((parent, child)) = key.split_once('.') {
@@ -770,6 +904,44 @@ pub(super) async fn save(
     });
 }
 
+pub(super) async fn refresh_from_worker(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    cwd: &str,
+) {
+    let Ok(cfg) = pool.fetch_config(Some(cwd)).await else {
+        return;
+    };
+    let sync_project = {
+        let mut st = state.lock().await;
+        st.config = cfg.clone();
+        let project_cwd = st.project_settings_effective_cwd();
+        let same_project = !st.project_settings_cwd.trim().is_empty()
+            && (project_cwd == cwd || st.project_settings_cwd == cwd);
+        if same_project {
+            st.project_config = cfg;
+        }
+        let root = st.projects.root(cwd);
+        let reload_keys: Vec<String> = st
+            .sessions
+            .iter()
+            .filter(|(_, sv)| sv.cwd == cwd || st.projects.root(&sv.cwd) == root)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in reload_keys {
+            if let Some(sv) = st.sessions.get_mut(&key) {
+                sv.harness_reload = true;
+            }
+        }
+        same_project
+    };
+    super::sync_settings(ui, state).await;
+    if sync_project {
+        super::sync_project_settings(ui, state).await;
+    }
+}
+
 pub(super) async fn reload_idle(
     ui: &Weak<MainWindow>,
     pool: &Arc<SessionPool>,
@@ -872,6 +1044,62 @@ mod tests {
             cleared,
             json!({"models": {"adaptive": {"allowedResources": null}}})
         );
+    }
+
+    #[test]
+    fn permission_patch_validates_global_and_project_scope() {
+        assert_eq!(
+            patch(false, "permissions.preset", "conservative").unwrap(),
+            json!({"permissions": {"preset": "conservative"}})
+        );
+        assert!(patch(false, "permissions.preset", "inherit").is_err());
+        assert!(patch(false, "permissions.preset", "unsafe").is_err());
+        assert_eq!(
+            patch(true, "permissions.preset", "inherit").unwrap(),
+            json!({"permissions": {"preset": null}})
+        );
+        assert_eq!(
+            patch(false, "permissions.risk", "deny").unwrap(),
+            json!({"permissions": {"risk": "deny"}})
+        );
+        assert!(patch(false, "permissions.risk", "allow").is_err());
+        assert_eq!(
+            patch(true, "permissions.directory.externalWrite", "inherit").unwrap(),
+            json!({"permissions": {"directory": {"externalWrite": null}}})
+        );
+        assert_eq!(
+            patch(false, "permissions.directory.externalRead", "ask").unwrap(),
+            json!({"permissions": {"directory": {"externalRead": "ask"}}})
+        );
+        assert!(patch(false, "permissions.directory.externalRead", "inherit").is_err());
+        assert!(patch(false, "permissions.directory.other", "ask").is_err());
+        assert_eq!(
+            patch(false, "permissions.list.add.allow", "bash:git status*").unwrap(),
+            json!({"permissions": {"list": {"allow": {"action": "add", "entry": "bash:git status*"}}}})
+        );
+        assert_eq!(
+            patch(true, "permissions.list.remove.deny", "path:../shared/**").unwrap(),
+            json!({"permissions": {"list": {"deny": {"action": "remove", "entry": "path:../shared/**"}}}})
+        );
+        assert!(patch(false, "permissions.list.delete.allow", "x").is_err());
+        assert_eq!(
+            patch(false, "permissions.allow", "bash:git *\nwrite:src/**\n").unwrap(),
+            json!({"permissions": {"allow": ["bash:git *", "write:src/**"]}})
+        );
+        assert_eq!(
+            patch(true, "permissions.deny", "  \n").unwrap(),
+            json!({"permissions": {"deny": null}})
+        );
+        assert!(patch(false, "permissions.allow", &"x".repeat(4001)).is_err());
+        assert_eq!(
+            patch(false, "permissions.rules.bash", "ask").unwrap(),
+            json!({"permissions": {"rules": {"bash": "ask"}}})
+        );
+        assert_eq!(
+            patch(true, "permissions.rules.write", "inherit").unwrap(),
+            json!({"permissions": {"rules": {"write": null}}})
+        );
+        assert!(patch(false, "permissions.rules.bash", "sometimes").is_err());
     }
 
     #[test]

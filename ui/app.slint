@@ -894,9 +894,11 @@ export component MainWindow inherits Window {
                                 if root.ext-dialog.visible : ComposerExtensionDock {
                                     dialog <=> root.ext-dialog;
                                     input-text <=> root.ext-dialog-input;
+                                    max-content-height: Math.max(180px, root.composer-top-bar-y - 110px);
                                     respond-value(v) => { root.ext-dialog-value(root.ext-dialog.session-key, root.ext-dialog.id, v); }
                                     respond-confirm(c) => { root.ext-dialog-confirm(root.ext-dialog.session-key, root.ext-dialog.id, c); }
                                     respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
+                                    copy-operation(text) => { root.copy-text(text); }
                                 }
 
                                 if root.command-dialog-open : ComposerCommandDock {
@@ -1442,6 +1444,7 @@ export component MainWindow inherits Window {
         respond-value(v) => { root.ext-dialog-value(root.ext-dialog.session-key, root.ext-dialog.id, v); }
         respond-confirm(c) => { root.ext-dialog-confirm(root.ext-dialog.session-key, root.ext-dialog.id, c); }
         respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
+        copy-operation(text) => { root.copy-text(text); }
     }
 
     TextInputModal {
