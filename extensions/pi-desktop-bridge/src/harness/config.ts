@@ -38,9 +38,6 @@ export const defaults: HarnessOptions = {
   permissions: {
     enabled: true,
     preset: "balanced",
-    risk: "auto",
-    directory: { externalWrite: "auto", externalRead: "auto" },
-    rules: {},
     allow: [],
     deny: [],
   },
@@ -83,13 +80,6 @@ export function parseHarness(raw: unknown): HarnessOptions {
   if (typeof legacyRole === "string" && legacyRole && !config.models.roles.executor) config.models.roles.executor = legacyRole;
   if (config.models.roles) delete (config.models.roles as unknown as Record<string, unknown>).code;
   const { models, customize, permissions } = config;
-  const legacyPermissions = object(raw.permissions) ? raw.permissions : undefined;
-  if (legacyPermissions && Object.hasOwn(legacyPermissions, "default")) {
-    if (!["allow", "ask", "deny"].includes(legacyPermissions.default as string)) invalid("permissions.default");
-    if (!Object.hasOwn(legacyPermissions, "preset")) {
-      permissions.preset = legacyPermissions.default === "allow" ? "open" : "conservative";
-    }
-  }
   if (!["off", "roles", "adaptive"].includes(models.mode)) invalid("models.mode");
   if (!Number.isInteger(models.maxCalls) || models.maxCalls < 1 || models.maxCalls > 50) invalid("models.maxCalls");
   models.adaptive = parseAdaptiveOptions(models.adaptive);
@@ -100,12 +90,7 @@ export function parseHarness(raw: unknown): HarnessOptions {
   delete (models.efforts as Record<string, unknown>).code;
   if (Object.values(models.efforts).some(v => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(v))) invalid("models.efforts");
   if (!["native", "manual", "confirm"].includes(customize.compaction)) invalid("customize.compaction");
-  if (!["conservative", "balanced", "open"].includes(permissions.preset)) invalid("permissions.preset");
-  if (!["auto", "ask", "deny"].includes(permissions.risk)) invalid("permissions.risk");
-  if (!object(permissions.directory)
-    || !["auto", "allow", "ask", "deny"].includes(permissions.directory.externalWrite)
-    || !["auto", "allow", "ask", "deny"].includes(permissions.directory.externalRead)) invalid("permissions.directory");
-  if (!Object.values(permissions.rules).every(v => ["allow", "ask", "deny"].includes(v))) invalid("permissions.rules");
+  if (!["strict", "balanced", "permissive"].includes(permissions.preset)) invalid("permissions.preset");
   if (![...permissions.allow, ...permissions.deny].every(v => typeof v === "string" && v.length > 0 && v.length <= 4000 && !/[\u0000-\u001f]/.test(v))) {
     invalid("permissions.allow");
   }
@@ -146,7 +131,7 @@ function overrides(value: unknown): Dict {
   if (object(value.permissions)) {
     const source = value.permissions;
     const permissions: Dict = {};
-    for (const key of ["preset", "risk", "allow", "deny"]) {
+    for (const key of ["preset", "allow", "deny"]) {
       if (Object.hasOwn(source, key)) permissions[key] = source[key];
     }
     if (object(source.list)) {
@@ -158,20 +143,6 @@ function overrides(value: unknown): Dict {
         }
       }
       if (Object.keys(list).length) permissions.list = list;
-    }
-    if (object(source.directory)) {
-      const directory: Dict = {};
-      for (const key of ["externalWrite", "externalRead"]) {
-        if (Object.hasOwn(source.directory, key)) directory[key] = source.directory[key];
-      }
-      if (Object.keys(directory).length) permissions.directory = directory;
-    }
-    if (object(source.rules)) {
-      const rules: Dict = {};
-      for (const [tool, decision] of Object.entries(source.rules)) {
-        if (decision === null || ["allow", "ask", "deny"].includes(decision as string)) rules[tool] = decision;
-      }
-      if (Object.keys(rules).length) permissions.rules = rules;
     }
     if (Object.keys(permissions).length) result.permissions = permissions;
   }
@@ -205,7 +176,7 @@ export function readHarness(): HarnessOptions { return harnessLayers(process.cwd
 
 function mergeSettings(prior: Dict, patch: Dict) {
   // Even on first save, null means remove an override, not a literal value.
-  const base = mergePreservingUnknown({ models: { roles: {}, efforts: {}, adaptive: {} }, customize: {}, permissions: {rules:{}} }, prior);
+  const base = mergePreservingUnknown({ models: { roles: {}, efforts: {}, adaptive: {} }, customize: {}, permissions: {} }, prior);
   return mergePreservingUnknown(base, patch);
 }
 

@@ -132,7 +132,6 @@ pub(super) fn settings_with_providers(
             meta: "".into(),
         });
     }
-    let mut rules = vec![];
     let local_permissions = &layer["permissions"];
     let permission_value = |key: &str, fallback: &str| -> String {
         if project {
@@ -146,22 +145,6 @@ pub(super) fn settings_with_providers(
                 .get(key)
                 .and_then(Value::as_str)
                 .unwrap_or(fallback)
-                .to_string()
-        }
-    };
-    let directory_value = |key: &str| -> String {
-        if project {
-            local_permissions
-                .get("directory")
-                .and_then(|directory| directory.get(key))
-                .and_then(Value::as_str)
-                .map(String::from)
-                .unwrap_or_else(|| "inherit".into())
-        } else {
-            global["permissions"]["directory"]
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("auto")
                 .to_string()
         }
     };
@@ -183,64 +166,6 @@ pub(super) fn settings_with_providers(
             .collect::<Vec<_>>();
         model(items)
     };
-    if project || enabled("permissions.enabled") {
-        let policy = if project {
-            local_permissions
-        } else {
-            &global["permissions"]
-        };
-        let effective_policy = &global["permissions"];
-        let mut names = std::collections::BTreeSet::from([
-            "read",
-            "write",
-            "edit",
-            "bash",
-            "ls",
-            "find",
-            "grep",
-            "ask",
-            "todo",
-            "subagent",
-            "harness_consult",
-            "harness_resources",
-            "branch_search",
-        ]);
-        if mode == "adaptive" {
-            names.extend([
-                "list_models",
-                "get_resources",
-                "consult_model",
-                "spawn_agent",
-                "wait_agents",
-                "inspect_agent",
-                "cancel_agent",
-                "send_message",
-                "set_next_effort",
-                "handoff",
-                "memory_search",
-                "memory_read",
-                "memory_write",
-                "memory_revise",
-                "memory_aggregate",
-                "history_search",
-                "history_read",
-            ]);
-        }
-        if let Some(obj) = effective_policy["rules"].as_object() {
-            names.extend(obj.keys().map(String::as_str));
-        }
-        if let Some(obj) = policy["rules"].as_object() {
-            names.extend(obj.keys().map(String::as_str));
-        }
-        for key in names {
-            rules.push(WorkbenchRow {
-                label: key.into(),
-                action: format!("permissions.rules.{key}").into(),
-                value: policy["rules"][key].as_str().unwrap_or("inherit").into(),
-                ..Default::default()
-            });
-        }
-    }
     let lines = |key: &str| {
         layer["customize"][key]
             .as_array()
@@ -332,11 +257,7 @@ pub(super) fn settings_with_providers(
         invalid: cfg.harness_error,
         switches: model(switches),
         tabs: model(tabs),
-        rules: model(rules),
         permission_preset: permission_value("preset", "balanced").into(),
-        permission_risk: permission_value("risk", "auto").into(),
-        permission_external_write: directory_value("externalWrite").into(),
-        permission_external_read: directory_value("externalRead").into(),
         permission_allow: permission_lines("allow"),
         permission_deny: permission_lines("deny"),
         roles: model(roles),
@@ -529,41 +450,19 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
         };
         return Ok(json!({"models": {"adaptive": {(field): val}}}));
     }
-    for (field, allowed) in [
-        ("preset", &["conservative", "balanced", "open"][..]),
-        ("risk", &["auto", "ask", "deny"][..]),
-    ] {
-        if key == format!("permissions.{field}") {
-            let value = if project && text == "inherit" {
-                Value::Null
-            } else if allowed.contains(&text) {
-                json!(text)
-            } else {
-                return Err(if crate::chinese_ui() {
-                    format!("无效的权限设置：{field}")
-                } else {
-                    format!("Invalid permissions.{field}")
-                });
-            };
-            return Ok(json!({"permissions": {(field): value}}));
-        }
-    }
-    if let Some(field) = key.strip_prefix("permissions.directory.") {
-        if !matches!(field, "externalWrite" | "externalRead") {
-            return Err(
-                tr("Unknown directory permission setting", "未知的目录权限设置").to_string(),
-            );
-        }
+    if key == "permissions.preset" {
         let value = if project && text == "inherit" {
             Value::Null
-        } else if ["auto", "allow", "ask", "deny"].contains(&text) {
+        } else if ["strict", "balanced", "permissive"].contains(&text) {
             json!(text)
         } else {
-            return Err(
-                tr("Invalid directory permission action", "无效的目录权限动作").to_string(),
-            );
+            return Err(if crate::chinese_ui() {
+                "无效的权限预设".to_string()
+            } else {
+                "Invalid permissions.preset".to_string()
+            });
         };
-        return Ok(json!({"permissions": {"directory": {(field): value}}}));
+        return Ok(json!({"permissions": {"preset": value}}));
     }
     if let Some((operation, kind)) = key
         .strip_prefix("permissions.list.")
@@ -599,18 +498,8 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
         };
         return Ok(json!({"permissions": {(kind): value}}));
     }
-    if let Some(tool) = key.strip_prefix("permissions.rules.") {
-        if tool.trim().is_empty() {
-            return Err(tr("Invalid tool name", "无效的工具名称").to_string());
-        }
-        let value = if text == "inherit" {
-            Value::Null
-        } else if ["allow", "ask", "deny"].contains(&text) {
-            json!(text)
-        } else {
-            return Err(tr("Invalid tool permission rule", "无效的工具权限规则").to_string());
-        };
-        return Ok(json!({"permissions": {"rules": {(tool): value}}}));
+    if key.starts_with("permissions.") {
+        return Err(tr("Unknown permission setting", "未知的权限设置").to_string());
     }
     if key == "quotaApis" && !project {
         let value: Value = serde_json::from_str(text).map_err(|_| {
@@ -842,6 +731,28 @@ pub(super) async fn save(
             st.active_cwd()
         }
     };
+    save_for_cwd(ui, pool, state, project, cwd, patch).await;
+}
+
+pub(super) async fn save_from_conversation(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    project: bool,
+    cwd: Option<String>,
+    patch: Value,
+) {
+    save_for_cwd(ui, pool, state, project, cwd, patch).await;
+}
+
+async fn save_for_cwd(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    project: bool,
+    cwd: Option<String>,
+    patch: Value,
+) {
     let (ui, pool, state) = (ui.clone(), pool.clone(), state.clone());
     tokio::spawn(async move {
         static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -901,6 +812,93 @@ pub(super) async fn save(
                 super::refresh_polled_quotas(&ui, &pool, &state, true);
             }
         }
+        sync_active_permissions(&ui, &pool, &state).await;
+    });
+}
+
+pub(super) fn permission_state_from_config(
+    harness: &Value,
+    project: bool,
+) -> (bool, String, String) {
+    let global = &harness["config"]["permissions"];
+    let source = if project {
+        let effective = &harness["effective"]["permissions"];
+        if effective.is_object() {
+            effective
+        } else {
+            global
+        }
+    } else {
+        global
+    };
+    let enabled = source
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| global.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let preset = source
+        .get("preset")
+        .and_then(Value::as_str)
+        .or_else(|| global.get("preset").and_then(Value::as_str))
+        .filter(|p| matches!(*p, "strict" | "balanced" | "permissive"))
+        .unwrap_or("balanced")
+        .to_string();
+    (
+        enabled,
+        preset,
+        if project { "project" } else { "global" }.to_string(),
+    )
+}
+
+pub(super) async fn sync_active_permissions(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+) {
+    let (project_cwd, active_key) = {
+        let st = state.lock().await;
+        let cwd = st
+            .active_session()
+            .map(|sv| sv.cwd.trim().to_string())
+            .unwrap_or_default();
+        let project_cwd = (!cwd.is_empty() && !st.is_conversations_cwd(&cwd))
+            .then(|| st.effective_project_cwd(&cwd));
+        (project_cwd, st.active_session_key.clone())
+    };
+    let (enabled, preset, scope) = if let Some(cwd) = project_cwd {
+        match pool.fetch_config(Some(&cwd)).await {
+            Ok(cfg) => permission_state_from_config(&cfg.harness, true),
+            Err(_) => {
+                let st = state.lock().await;
+                let (enabled, preset, _) = permission_state_from_config(&st.config.harness, false);
+                (enabled, preset, "project".to_string())
+            }
+        }
+    } else {
+        let st = state.lock().await;
+        permission_state_from_config(&st.config.harness, false)
+    };
+    let active = {
+        let mut st = state.lock().await;
+        if st.active_session_key != active_key {
+            return;
+        }
+        st.active_permissions = ActivePermissionState {
+            enabled,
+            preset: preset.clone(),
+            scope: scope.clone(),
+        };
+        st.active_permissions.clone()
+    };
+    let _ = slint::invoke_from_event_loop({
+        let ui = ui.clone();
+        move || {
+            if let Some(u) = ui.upgrade() {
+                u.set_active_permissions_enabled(active.enabled);
+                u.set_active_permission_preset(SharedString::from(active.preset));
+                u.set_active_permission_scope(SharedString::from(active.scope));
+            }
+        }
     });
 }
 
@@ -940,6 +938,7 @@ pub(super) async fn refresh_from_worker(
     if sync_project {
         super::sync_project_settings(ui, state).await;
     }
+    sync_active_permissions(ui, pool, state).await;
 }
 
 pub(super) async fn reload_idle(
@@ -1049,8 +1048,12 @@ mod tests {
     #[test]
     fn permission_patch_validates_global_and_project_scope() {
         assert_eq!(
-            patch(false, "permissions.preset", "conservative").unwrap(),
-            json!({"permissions": {"preset": "conservative"}})
+            patch(false, "permissions.preset", "strict").unwrap(),
+            json!({"permissions": {"preset": "strict"}})
+        );
+        assert_eq!(
+            patch(false, "permissions.preset", "permissive").unwrap(),
+            json!({"permissions": {"preset": "permissive"}})
         );
         assert!(patch(false, "permissions.preset", "inherit").is_err());
         assert!(patch(false, "permissions.preset", "unsafe").is_err());
@@ -1058,21 +1061,9 @@ mod tests {
             patch(true, "permissions.preset", "inherit").unwrap(),
             json!({"permissions": {"preset": null}})
         );
-        assert_eq!(
-            patch(false, "permissions.risk", "deny").unwrap(),
-            json!({"permissions": {"risk": "deny"}})
-        );
-        assert!(patch(false, "permissions.risk", "allow").is_err());
-        assert_eq!(
-            patch(true, "permissions.directory.externalWrite", "inherit").unwrap(),
-            json!({"permissions": {"directory": {"externalWrite": null}}})
-        );
-        assert_eq!(
-            patch(false, "permissions.directory.externalRead", "ask").unwrap(),
-            json!({"permissions": {"directory": {"externalRead": "ask"}}})
-        );
-        assert!(patch(false, "permissions.directory.externalRead", "inherit").is_err());
-        assert!(patch(false, "permissions.directory.other", "ask").is_err());
+        assert!(patch(false, "permissions.risk", "deny").is_err());
+        assert!(patch(false, "permissions.directory.externalRead", "ask").is_err());
+        assert!(patch(false, "permissions.rules.bash", "ask").is_err());
         assert_eq!(
             patch(false, "permissions.list.add.allow", "bash:git status*").unwrap(),
             json!({"permissions": {"list": {"allow": {"action": "add", "entry": "bash:git status*"}}}})
@@ -1091,38 +1082,43 @@ mod tests {
             json!({"permissions": {"deny": null}})
         );
         assert!(patch(false, "permissions.allow", &"x".repeat(4001)).is_err());
-        assert_eq!(
-            patch(false, "permissions.rules.bash", "ask").unwrap(),
-            json!({"permissions": {"rules": {"bash": "ask"}}})
-        );
-        assert_eq!(
-            patch(true, "permissions.rules.write", "inherit").unwrap(),
-            json!({"permissions": {"rules": {"write": null}}})
-        );
-        assert!(patch(false, "permissions.rules.bash", "sometimes").is_err());
     }
 
     #[test]
-    fn adaptive_tab_and_tools_appear_only_in_adaptive_mode() {
+    fn adaptive_tab_and_permission_preset_follow_config() {
         let cfg = BridgeConfigData {
             harness: json!({
                 "config": {
                     "models": { "mode": "adaptive" },
-                    "permissions": { "enabled": true, "default": "ask", "rules": {} },
+                    "permissions": { "enabled": true, "preset": "strict" },
                 },
                 "local": {},
+                "effective": {
+                    "models": { "mode": "adaptive" },
+                    "permissions": { "enabled": true, "preset": "strict" },
+                },
             }),
             ..Default::default()
         };
         let s = settings_with_providers(&cfg, false, &[]);
         assert!(s.tabs.iter().any(|t| t.action == "adaptive"));
-        assert!(s.rules.iter().any(|r| r.label == "spawn_agent"));
-        assert!(s.rules.iter().any(|r| r.label == "history_search"));
-        for removed in ["list_peers", "wait_messages", "review_diff", "run_frame"] {
-            assert!(
-                !s.rules.iter().any(|r| r.label == removed),
-                "removed tool {removed} still in rules"
-            );
-        }
+        assert!(s.permissions_enabled);
+        assert_eq!(s.permission_preset, "strict");
+        let (enabled, preset, scope) = permission_state_from_config(&cfg.harness, true);
+        assert!(enabled);
+        assert_eq!(preset, "strict");
+        assert_eq!(scope, "project");
+        let cfg = BridgeConfigData {
+            harness: json!({
+                "config": { "permissions": { "enabled": false, "preset": "permissive" } },
+                "local": { "permissions": { "preset": "balanced" } },
+                "effective": { "permissions": { "enabled": false, "preset": "balanced" } },
+            }),
+            ..Default::default()
+        };
+        let (enabled, preset, scope) = permission_state_from_config(&cfg.harness, true);
+        assert!(!enabled);
+        assert_eq!(preset, "balanced");
+        assert_eq!(scope, "project");
     }
 }

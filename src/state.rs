@@ -1979,6 +1979,23 @@ pub struct CommandDialogState {
     pub items: Vec<CommandDialogItemData>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ActivePermissionState {
+    pub enabled: bool,
+    pub preset: String,
+    pub scope: String, // "global" | "project"
+}
+
+impl Default for ActivePermissionState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "balanced".to_string(),
+            scope: "global".to_string(),
+        }
+    }
+}
+
 pub struct AppState {
     pub active_page: ActivePage,
     pub sidebar_search: String,
@@ -2026,6 +2043,7 @@ pub struct AppState {
     pub config: BridgeConfigData,
     pub project_settings_cwd: String,
     pub project_config: BridgeConfigData,
+    pub active_permissions: ActivePermissionState,
     pub status_bar_config: StatusBarConfig,
     pub settings_tab: i32,
     pub command_output: Option<CommandOutput>,
@@ -2082,6 +2100,7 @@ impl Default for AppState {
             config: BridgeConfigData::default(),
             project_settings_cwd: String::new(),
             project_config: BridgeConfigData::default(),
+            active_permissions: ActivePermissionState::default(),
             status_bar_config: StatusBarConfig::default(),
             settings_tab: 0,
             command_output: None,

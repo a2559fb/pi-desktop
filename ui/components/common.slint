@@ -770,7 +770,7 @@ export component FlatSelect inherits Rectangle {
     // Only translate the display text, never the configuration value.
     pure function display(value: string) -> string {
         return value == "inherit"
-            ? (root.kind == "provider" ? @tr("Inherit provider") : root.kind == "rule" ? @tr("Inherit default") : @tr("inherit"))
+            ? (root.kind == "provider" ? @tr("Inherit provider") : root.kind == "rule" ? @tr("Inherit default") : root.kind == "permission" ? @tr("Inherit preset") : @tr("inherit"))
             : value == "off" ? @tr("off")
             : value == "minimal" ? (root.kind == "description" ? @tr("Concise") : @tr("minimal"))
             : value == "low" ? @tr("low")
@@ -811,8 +811,9 @@ export component FlatSelect inherits Rectangle {
             : value == "native" ? @tr("Pi default")
             : value == "manual" ? @tr("Manual only")
             : value == "confirm" ? @tr("Confirm first")
-            : value == "conservative" ? @tr("Conservative")
+            : value == "strict" ? @tr("Strict")
             : value == "balanced" ? @tr("Balanced")
+            : value == "permissive" ? @tr("Permissive")
             : value == "open" ? @tr("Open")
             : value == "allow" ? @tr("Allow")
             : value == "deny" ? @tr("Deny")
@@ -831,6 +832,7 @@ export component FlatSelect inherits Rectangle {
     in-out property <string> current-value: "";
     in property <length> select-height: Theme.control-md;
     in property <length> font-size: Theme.text-sm;
+    in property <string> tooltip: "";
     callback selected(string);
 
     height: select-height;
@@ -870,7 +872,17 @@ export component FlatSelect inherits Rectangle {
     ta := TouchArea {
         changed pressed => { Interaction.pointer-down = self.pressed; }
         mouse-cursor: pointer;
-        clicked => { popup.show(); }
+        changed has-hover => {
+            if (self.has-hover) {
+                TooltipHub.enter(root.tooltip, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            } else {
+                TooltipHub.leave(root.tooltip);
+            }
+        }
+        clicked => {
+            TooltipHub.hide();
+            popup.show();
+        }
     }
 
     popup := PopupWindow {
@@ -902,8 +914,17 @@ export component FlatSelect inherits Rectangle {
                     spacing: Theme.space-2xs;
                     alignment: start;
 
-                    for opt in root.options : Rectangle {
+                    for opt in root.options : option-row := Rectangle {
                         property <bool> is-cur: opt == root.current-value;
+                        property <string> option-tooltip: root.kind == "permission"
+                            ? (opt == "inherit"
+                                ? @tr("Inherit follows the global permission preset.")
+                                : (opt == "strict"
+                                    ? @tr("Strict: deny high-risk actions; ask before changes and external reads; block external writes.")
+                                    : (opt == "permissive"
+                                        ? @tr("Permissive: allow all operations except protected credentials and deny-list matches.")
+                                        : @tr("Balanced: ask before high-risk actions and external writes; allow routine workspace work."))))
+                            : "";
                         height: Theme.control-md;
                         vertical-stretch: 0;
                         border-radius: Theme.radius-sm;
@@ -914,7 +935,15 @@ export component FlatSelect inherits Rectangle {
                         opt-ta := TouchArea {
                             changed pressed => { Interaction.pointer-down = self.pressed; }
                             mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipHub.enter(option-row.option-tooltip, option-row.absolute-position.x, option-row.absolute-position.y, option-row.width, option-row.height);
+                                } else {
+                                    TooltipHub.leave(option-row.option-tooltip);
+                                }
+                            }
                             clicked => {
+                                TooltipHub.hide();
                                 root.current-value = opt;
                                 root.selected(opt);
                                 popup.close();
@@ -950,6 +979,13 @@ export component FlatSelect inherits Rectangle {
                         }
                     }
                 }
+            }
+
+            TooltipOverlay {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
             }
         }
     }

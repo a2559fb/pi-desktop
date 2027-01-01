@@ -3,9 +3,8 @@ import { SettingToggleItem, WorkbenchRow } from "../types.slint";
 import { SectionCard, ToggleSwitch, FlatSelect, FlatInput, FlatTextArea, ActionButton, IconButton, TagBadge, ScrollView } from "common.slint";
 
 export struct HarnessSettings {
-    switches: [SettingToggleItem], roles: [WorkbenchRow], rules: [WorkbenchRow],
-    permission-preset: string, permission-risk: string,
-    permission-external-write: string, permission-external-read: string,
+    switches: [SettingToggleItem], roles: [WorkbenchRow],
+    permission-preset: string,
     permission-allow: [WorkbenchRow], permission-deny: [WorkbenchRow],
     mode: string, limit: string, policy: string, compaction: string,
     custom: bool, prompt: string, skills: string, templates: string, disabled: string,
@@ -268,10 +267,18 @@ component PermissionRuleEditor inherits VerticalLayout {
         Text { text: root.title; color: Theme.text-primary; font-size: Theme.text-sm; font-weight: Theme.weight-semibold; vertical-alignment: center; }
         TagBadge { label: "" + root.entries.length; tone: root.deny ? "error" : "muted"; }
         Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: Theme.control-sm;
+                icon-size: Theme.icon-sm;
+                icon: @image-url("../../assets/icons/alert-circle.svg");
+                tooltip: root.description;
+            }
+        }
     }
-    Text { text: root.description; font-size: Theme.text-2xs; color: Theme.text-muted; wrap: word-wrap; }
     if root.entries.length == 0 : Text {
-        text: root.project ? @tr("No project rules. Global rules still apply.") : @tr("No rules yet. Add one below or choose a persistent action during approval.");
+        text: root.project ? @tr("No project rules.") : @tr("No rules yet.");
         font-size: Theme.text-xs;
         color: Theme.text-muted;
         wrap: word-wrap;
@@ -358,11 +365,6 @@ component PermissionRuleEditor inherits VerticalLayout {
             }
         }
     }
-    Text {
-        text: @tr("Press Enter or Add. Changes save automatically.");
-        font-size: Theme.text-2xs;
-        color: Theme.text-muted;
-    }
 }
 
 export component HarnessPermissionsCard inherits VerticalLayout {
@@ -372,51 +374,38 @@ export component HarnessPermissionsCard inherits VerticalLayout {
     spacing: Theme.space-xl;
     SectionCard {
         title: root.project ? @tr("Project permission overrides") : @tr("Tool permissions");
-        subtitle: root.project ? @tr("Choose inherit to follow global presets/policies. Project allow and deny lists add to the global lists; clear a list to remove local entries.") : @tr("Presets classify operations by content. Directory isolation applies at Pi's tool-call boundary, not an operating-system sandbox.");
+        subtitle: root.project ? @tr("Project lists add to the global lists.") : @tr("Presets control approvals; lists apply independently.");
         if !root.project : CapabilityToggle { label: @tr("Tool approvals"); enabled: root.data.permissions-enabled; toggled(v) => { root.save("permissions.enabled", v ? "true" : "false"); } }
         if root.project || root.data.permissions-enabled : VerticalLayout {
             spacing: Theme.space-sm;
             HorizontalLayout {
                 height: Theme.control-lg;
                 Text { text: @tr("Preset"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-                FlatSelect { width: 190px; options: root.project ? ["inherit", "conservative", "balanced", "open"] : ["conservative", "balanced", "open"]; current-value: root.data.permission-preset; selected(v) => { root.save("permissions.preset", v); } }
-            }
-            HorizontalLayout {
-                height: Theme.control-lg;
-                Text { text: @tr("High-risk commands and sensitive paths"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-                FlatSelect { width: 190px; options: root.project ? ["inherit", "auto", "ask", "deny"] : ["auto", "ask", "deny"]; current-value: root.data.permission-risk; selected(v) => { root.save("permissions.risk", v); } }
-            }
-            HorizontalLayout {
-                height: Theme.control-lg;
-                Text { text: @tr("External directory writes"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-                FlatSelect { width: 190px; options: root.project ? ["inherit", "auto", "allow", "ask", "deny"] : ["auto", "allow", "ask", "deny"]; current-value: root.data.permission-external-write; selected(v) => { root.save("permissions.directory.externalWrite", v); } }
-            }
-            HorizontalLayout {
-                height: Theme.control-lg;
-                Text { text: @tr("External directory reads"); font-size: Theme.text-sm; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 2; }
-                FlatSelect { width: 190px; options: root.project ? ["inherit", "auto", "allow", "ask", "deny"] : ["auto", "allow", "ask", "deny"]; current-value: root.data.permission-external-read; selected(v) => { root.save("permissions.directory.externalRead", v); } }
-            }
-            Text {
-                text: @tr("Auto defaults: conservative asks external reads and blocks external writes; balanced allows external reads and asks external writes; open allows both. Presets also decide whether confirmed high-risk operations are denied or asked.");
-                font-size: 11.5px;
-                color: Theme.text-muted;
-                wrap: word-wrap;
-            }
-            for rule in root.data.rules : HorizontalLayout {
-                height: Theme.control-lg;
-                Text { text: rule.label; font-size: Theme.text-sm; font-family: Theme.font-mono; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-                FlatSelect { width: 190px; kind: "rule"; options: ["inherit", "ask", "allow", "deny"]; current-value: rule.value; selected(v) => { root.save(rule.action, v); } }
+                FlatSelect {
+                    width: 190px;
+                    kind: "permission";
+                    tooltip: root.data.permission-preset == "inherit"
+                        ? @tr("Inherit follows the global permission preset.")
+                        : (root.data.permission-preset == "strict"
+                            ? @tr("Strict: deny high-risk actions; ask before changes and external reads; block external writes.")
+                            : (root.data.permission-preset == "permissive"
+                                ? @tr("Permissive: allow all operations except protected credentials and deny-list matches.")
+                                : @tr("Balanced: ask before high-risk actions and external writes; allow routine workspace work.")));
+                    options: root.project ? ["inherit", "strict", "balanced", "permissive"] : ["strict", "balanced", "permissive"];
+                    current-value: root.data.permission-preset;
+                    selected(v) => { root.save("permissions.preset", v); }
+                }
             }
             PermissionRuleEditor {
                 title: @tr("Allowlist");
-                description: @tr("Allow matching operations before preset risk checks. Protected credentials remain blocked. Supports tool names, command globs and path globs.");
+                description: @tr("Allow matching operations before presets run. Protected credentials remain blocked. Add a tool name to allow that tool, or command and path globs to allow specific operations.");
                 entries: root.data.permission-allow;
                 project: root.project;
                 save(key, value) => { root.save(key, value); }
             }
             PermissionRuleEditor {
                 title: @tr("Denylist");
-                description: root.project ? @tr("Project deny rules always take precedence over global and project allow rules.") : @tr("Deny rules always take precedence over allow rules and presets.");
+                description: root.project ? @tr("Project deny rules always take precedence over global and project allow rules.") : @tr("Deny rules always take precedence over allow rules and presets. Add a tool name to block that tool, or command and path globs to block specific operations.");
                 entries: root.data.permission-deny;
                 project: root.project;
                 deny: true;

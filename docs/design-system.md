@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | `SectionCard` | 设置与表单分区卡片 | `height: body.preferred-height`，内边距与圆角取自 `Theme` |
 | `SettingRow` | 左文案右控件的标准设置行 | 固定行高对齐、描述文字可省略 |
-| `DockCard` | 对话页输入框上方停靠浮窗外壳 | 仅用于对话页停靠式交互（`ask`、命令选择、确认、输入） |
+| `DockCard` | 对话页输入框上方停靠卡片外壳 | 仅用于对话内部交互（`ask`、扩展提示、权限审批）与 `todo` |
 | `EmptyStateHint` | 空白态单行提示 | 有内容后隐藏，不保留占位空白 |
 | `SurfaceDivider` | 轻量分割线 | 仅用于确有必要的语义分组，使用 `Theme.border-divider` |
 | `ActionButton` / `IconButton` | 标准操作与图标按钮 | 默认高度取 `Theme.control-md` / `Theme.control-sm`，图标按钮挂 `TooltipHub` |
@@ -43,7 +43,8 @@
 
 - 应用不维护内置 Toast 堆栈。
 - 常规成功操作保持静默，不弹出重复提示。
-- 对话页的扩展提问、命令列表、文本输入与确认弹窗统一渲染在输入框上方的停靠区（`ComposerExtensionDock`、`ComposerCommandDock`、`ComposerInputDock`、`ComposerConfirmDock`），非对话页回退为居中模态框。
+- 对话内部消息与交互使用卡片：桌面端斜杠命令输出显示在输入框上方的可复制卡片中，扩展提问、提示输入与权限审批使用对话页输入框上方的停靠卡片（`ComposerExtensionDock`），`todo` 使用可折叠列表卡片；非对话页的扩展提示回退为居中 `ExtensionDialogModal`。权限审批默认折叠命令与工作目录，仅显示风险原因及拒绝、单次允许、会话允许三个紧凑操作；项目级和全局级持久化规则收进更多操作菜单，仍按原始选项文本回传。
+- 全局操作统一使用覆盖整个窗口的居中模态弹窗（`ConfirmModal`、`TextInputModal`、`CommandDialogModal`、`ModelConfigModal`、`SessionTreeModal`），无论当前页面是否为对话页：删除会话/项目/服务商/模型、重置覆盖确认，项目创建或切换路径输入、重命名会话，以及 Provider 管理、模型范围、会话恢复、项目信任与 MCP 配置等命令交互均不使用输入框停靠卡片。
 - 设置页与项目设置页的保存或校验错误通过顶部可关闭的 `settings-error` 内联横幅展示，保存成功后自动清除。
 - 后台任务异常、启动失败、会话中断、扩展 `notify` 与跨页面异步错误通过系统原生通知通道发送。
 

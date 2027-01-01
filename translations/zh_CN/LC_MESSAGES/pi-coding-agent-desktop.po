@@ -1603,8 +1603,8 @@ msgstr "本项目允许"
 msgid "Allow globally"
 msgstr "全局允许"
 
-msgid "Allow matching operations before preset risk checks. Protected credentials remain blocked. Supports tool names, command globs and path globs."
-msgstr "在预设风险检查之前允许匹配的操作。受保护凭据仍会被阻止。支持工具名、命令通配符和路径通配符。"
+msgid "Allow matching operations before presets run. Protected credentials remain blocked. Add a tool name to allow that tool, or command and path globs to allow specific operations."
+msgstr "在预设生效前允许匹配的操作。受保护凭据仍会被阻止。可添加工具名以允许该工具，或使用命令与路径通配符允许具体操作。"
 
 msgid "Allow once"
 msgstr "仅允许此次"
@@ -1622,16 +1622,16 @@ msgid "Auto defaults: conservative asks external reads and blocks external write
 msgstr "自动默认：保守预设会询问外部读取并阻止外部写入；均衡预设允许外部读取并询问外部写入；开放预设两者均允许。预设还会决定已确认的高风险操作是拒绝还是询问。"
 
 msgid "Balanced"
-msgstr "均衡"
+msgstr "平衡"
 
-msgid "Choose inherit to follow global presets/policies. Project allow and deny lists add to the global lists; clear a list to remove local entries."
-msgstr "选择“继承”以沿用全局预设/策略。本项目白名单和黑名单会叠加到全局名单；清空列表可移除本项目的本地条目。"
+msgid "Project lists add to the global lists."
+msgstr "项目名单与全局名单叠加生效。"
 
 msgid "Command glob, e.g. git status*"
 msgstr "命令通配符，例如 git status*"
 
-msgid "Conservative"
-msgstr "保守"
+msgid "Strict"
+msgstr "严格"
 
 msgid "Deny for this project"
 msgstr "本项目拒绝"
@@ -1639,8 +1639,8 @@ msgstr "本项目拒绝"
 msgid "Deny globally"
 msgstr "全局拒绝"
 
-msgid "Deny rules always take precedence over allow rules and presets."
-msgstr "拒绝规则始终优先于允许规则和预设。"
+msgid "Deny rules always take precedence over allow rules and presets. Add a tool name to block that tool, or command and path globs to block specific operations."
+msgstr "拒绝规则始终优先于允许规则和预设。可添加工具名以阻止该工具，或使用命令与路径通配符阻止具体操作。"
 
 msgid "Denylist"
 msgstr "黑名单"
@@ -1657,11 +1657,11 @@ msgstr "完整规则，例如 read:docs/**"
 msgid "High-risk commands and sensitive paths"
 msgstr "高风险命令与敏感路径"
 
-msgid "No project rules. Global rules still apply."
-msgstr "暂无项目规则。全局规则仍然生效。"
+msgid "No project rules."
+msgstr "暂无项目规则。"
 
-msgid "No rules yet. Add one below or choose a persistent action during approval."
-msgstr "暂无规则。请在下方添加，或在审批时选择持久化操作。"
+msgid "No rules yet."
+msgstr "暂无规则。"
 
 msgid "Operation"
 msgstr "操作内容"
@@ -1675,11 +1675,8 @@ msgstr "路径通配符，例如 src/** 或 ../shared/**"
 msgid "Preset"
 msgstr "预设"
 
-msgid "Presets classify operations by content. Directory isolation applies at Pi's tool-call boundary, not an operating-system sandbox."
-msgstr "预设按内容对操作分类。目录隔离作用于 Pi 的工具调用边界，并非操作系统沙箱。"
-
-msgid "Press Enter or Add. Changes save automatically."
-msgstr "按回车或点击添加。更改会自动保存。"
+msgid "Presets control approvals; lists apply independently."
+msgstr "预设决定审批策略，名单独立生效。"
 
 msgid "Project deny rules always take precedence over global and project allow rules."
 msgstr "项目拒绝规则始终优先于全局和项目允许规则。"
@@ -1707,3 +1704,57 @@ msgstr "为什么需要授权"
 
 msgid "Workspace"
 msgstr "工作目录"
+
+msgid "Permissive"
+msgstr "宽松"
+
+msgid "Permission preset"
+msgstr "权限预设"
+
+msgid "Applies to this project"
+msgstr "应用于当前项目"
+
+msgid "Applies globally"
+msgstr "全局生效"
+
+msgid "Permission settings"
+msgstr "权限设置"
+
+msgid "Switch permission preset"
+msgstr "切换权限预设"
+
+msgid "Deny high-risk actions; ask before changes and external reads."
+msgstr "拒绝高风险操作；修改文件和读取外部目录前需确认。"
+
+msgid "Ask before high-risk actions and external writes; allow routine work."
+msgstr "高风险操作与外部写入前需确认；常规操作直接允许。"
+
+msgid "Allow all operations except protected credentials and deny-list matches."
+msgstr "除受保护凭据和黑名单外，允许所有操作。"
+
+msgid "Inherit follows the global permission preset."
+msgstr "选择“继承”时沿用全局权限预设。"
+
+msgid "Strict: deny high-risk actions; ask before changes and external reads; block external writes."
+msgstr "严格：拒绝高风险操作；修改文件和读取外部目录前需确认；阻止外部写入。"
+
+msgid "Balanced: ask before high-risk actions and external writes; allow routine workspace work."
+msgstr "平衡：高风险操作与外部写入前需确认；工作区内常规操作直接允许。"
+
+msgid "Permissive: allow all operations except protected credentials and deny-list matches."
+msgstr "宽松：除受保护凭据和黑名单外，允许所有操作。"
+
+msgid "Inherit preset"
+msgstr "继承全局预设"
+
+msgid "Allow for this session"
+msgstr "本会话允许"
+
+msgid "More actions"
+msgstr "更多操作"
+
+msgid "Show operation details"
+msgstr "查看操作详情"
+
+msgid "Hide operation details"
+msgstr "收起操作详情"

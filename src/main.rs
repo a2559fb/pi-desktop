@@ -828,6 +828,9 @@ fn populate_preview_data(ui: &MainWindow) {
     ]))));
     ui.set_status_has_context(true);
     ui.set_status_context_percent(0.68);
+    ui.set_active_permissions_enabled(true);
+    ui.set_active_permission_preset("balanced".into());
+    ui.set_active_permission_scope("global".into());
     ui.set_status_context_tone("muted".into());
     ui.set_context_popover(ContextPopoverData {
         has_context: true,
@@ -2655,6 +2658,21 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     .expect("write popover_status.ppm");
     ui.set_status_popover_open(false);
 
+    // 3b. Light Permission Preset Popover (composer bottom-right quick switch)
+    ui.set_theme_mode(SharedString::from("light"));
+    ui.set_active_page(0);
+    ui.set_context_popover_open(false);
+    ui.set_model_popover_open(false);
+    ui.set_permission_preset_popover_open(true);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("popover_permission_preset.ppm"),
+    )
+    .expect("write popover_permission_preset.ppm");
+    ui.set_permission_preset_popover_open(false);
+
     // 4a. Light Model Popover (initial unfocused state: no row shaded, no auto-opened effort panel)
     ui.set_theme_mode(SharedString::from("light"));
     ui.set_active_page(0);
@@ -2801,9 +2819,6 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     let mut permissions_harness = ui.get_harness();
     permissions_harness.permissions_enabled = true;
     permissions_harness.permission_preset = "balanced".into();
-    permissions_harness.permission_risk = "auto".into();
-    permissions_harness.permission_external_write = "ask".into();
-    permissions_harness.permission_external_read = "allow".into();
     permissions_harness.permission_allow = ModelRc::from(Rc::new(VecModel::from(vec![
         WorkbenchRow {
             value: "bash:git status*".into(),

@@ -41,9 +41,9 @@ use pi_desktop::protocol::{
 };
 use pi_desktop::session_pool::{PoolEvent, SessionPool};
 use pi_desktop::state::{
-    ActivePage, AppState, ChatMessageState, CommandDialogItemData, CommandDialogState,
-    CommandOutput, EffortMapEntry, PendingAttachment, PendingAttachmentKind, SessionViewState,
-    ToolCallState, WidgetState, format_duration_human, format_duration_short,
+    ActivePage, ActivePermissionState, AppState, ChatMessageState, CommandDialogItemData,
+    CommandDialogState, CommandOutput, EffortMapEntry, PendingAttachment, PendingAttachmentKind,
+    SessionViewState, ToolCallState, WidgetState, format_duration_human, format_duration_short,
     format_thinking_preview, format_turn_time, summarize_tool_calls_localized,
 };
 use pi_desktop::status_bar::{
@@ -285,6 +285,7 @@ pub enum UiCommand {
 
     Workbench(workbench::Request),
     HarnessSave(bool, String, String),
+    SetPermissionPreset(String),
     ExtDialogValue(String, String, String),
     ExtDialogConfirm(String, String, bool),
     ExtDialogCancel(String, String),
@@ -555,6 +556,7 @@ fn wire_ui_callbacks(ui: &MainWindow, tx: mpsc::UnboundedSender<UiCommand>) {
     bind!(on_project_settings_delete_project, => UiCommand::ProjectSettingsDeleteProject);
 
     bind!(on_harness_save, project, k, v => UiCommand::HarnessSave(project, k.to_string(), v.to_string()));
+    bind!(on_set_permission_preset, p => UiCommand::SetPermissionPreset(p.to_string()));
     bind!(on_workbench_request, key, seq, action, input => UiCommand::Workbench(workbench::Request {
         key: key.to_string(), seq, action: action.to_string(), input: input.to_string(),
     }));
@@ -895,6 +897,13 @@ async fn run_event_loop(
                     let mut loaded = pi_desktop::projects::Projects::from_config(&cfg.desktop);
                     loaded.0.append(&mut st.projects.0);
                     st.projects = loaded;
+                    let (enabled, preset, scope) =
+                        harness::permission_state_from_config(&cfg.harness, false);
+                    st.active_permissions = ActivePermissionState {
+                        enabled,
+                        preset,
+                        scope,
+                    };
                     st.config = cfg;
                     st.sync_desktop_config();
                     st.refresh_project_workspaces();
@@ -2071,6 +2080,7 @@ async fn handle_ui_command(
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
+            harness::sync_active_permissions(ui, pool, state).await;
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
@@ -2185,6 +2195,7 @@ async fn handle_ui_command(
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
+            harness::sync_active_permissions(ui, pool, state).await;
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
@@ -2270,6 +2281,7 @@ async fn handle_ui_command(
             cancel_chat_loading(ui, state).await;
             sync_all(ui, state).await;
             sync_composer_from_active(ui, state).await;
+            harness::sync_active_permissions(ui, pool, state).await;
             let pool_c = pool.clone();
             let state_c = state.clone();
             let ui_c = ui.clone();
@@ -2544,6 +2556,7 @@ async fn handle_ui_command(
                     }
                     sync_all(ui, state).await;
                     sync_composer_from_active(ui, state).await;
+                    harness::sync_active_permissions(ui, pool, state).await;
                     if let Some(seq) = load_seq {
                         reveal_chat_content(ui, seq).await;
                     } else {
@@ -2716,6 +2729,10 @@ async fn handle_ui_command(
                                         if committed {
                                             sync_all(&ui_c, &state_c).await;
                                             sync_composer_from_active(&ui_c, &state_c).await;
+                                            harness::sync_active_permissions(
+                                                &ui_c, &pool_c, &state_c,
+                                            )
+                                            .await;
                                             if let Some(seq) = load_seq_c {
                                                 reveal_chat_content(&ui_c, seq).await;
                                             } else {
@@ -5954,6 +5971,39 @@ async fn handle_ui_command(
             }
             Err(message) => set_settings_error(&ui, message).await,
         },
+        UiCommand::SetPermissionPreset(preset) => {
+            if !matches!(preset.as_str(), "strict" | "balanced" | "permissive") {
+                return;
+            }
+            let (project, cwd) = {
+                let st = state.lock().await;
+                let project_cwd = st.active_session().and_then(|sv| {
+                    let cwd = sv.cwd.trim();
+                    (!cwd.is_empty() && !st.is_conversations_cwd(cwd))
+                        .then(|| st.effective_project_cwd(cwd))
+                });
+                match project_cwd {
+                    Some(cwd) => (true, Some(cwd)),
+                    None => (false, None),
+                }
+            };
+            {
+                let mut st = state.lock().await;
+                st.active_permissions.preset = preset.clone();
+                st.active_permissions.scope =
+                    if project { "project" } else { "global" }.to_string();
+            }
+            sync_footer(ui, state).await;
+            harness::save_from_conversation(
+                ui,
+                pool,
+                state,
+                project,
+                cwd,
+                json!({"permissions": {"preset": preset}}),
+            )
+            .await;
+        }
         UiCommand::ExtDialogValue(key, id, val) => {
             resolve_active_dialog(ui, pool, state, key, id, DialogReply::Value(val)).await;
         }
@@ -11918,6 +11968,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
         right_entries,
         visible_entries,
         context_mode,
+        active_permissions,
     ) = {
         let st = state.lock().await;
         let empty_statuses = HashMap::new();
@@ -12276,6 +12327,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             speed_tools_sub,
         };
         let quotas = collect_quotas(&st);
+        let active_permissions = st.active_permissions.clone();
         (
             rendered,
             status_kvs,
@@ -12285,6 +12337,7 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
             right_entries,
             visible_entries,
             context_mode,
+            active_permissions,
         )
     };
 
@@ -12332,6 +12385,9 @@ async fn sync_footer(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
                 u.set_status_has_context(rendered.has_context);
                 u.set_status_context_tone(SharedString::from(rendered.context_tone));
                 u.set_status_context_mode(SharedString::from(context_mode));
+                u.set_active_permissions_enabled(active_permissions.enabled);
+                u.set_active_permission_preset(SharedString::from(active_permissions.preset));
+                u.set_active_permission_scope(SharedString::from(active_permissions.scope));
                 if let Some(model) = update_vec_model_in_place(&u.get_live_statuses(), kvs) {
                     u.set_live_statuses(model);
                 }

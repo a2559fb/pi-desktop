@@ -9,23 +9,16 @@ import { analyzeShellCommand, type ShellAnalysis } from "./shell-policy.ts";
 import { workspaceRoots } from "./workspace.ts";
 
 export type Decision = "allow" | "ask" | "deny";
-export type PermissionPreset = "conservative" | "balanced" | "open";
-export type PermissionRiskAction = "auto" | "ask" | "deny";
-export type DirectoryAction = "auto" | "allow" | "ask" | "deny";
+export type PermissionPreset = "strict" | "balanced" | "permissive";
 
 export interface PermissionOptions {
   enabled: boolean;
   preset: PermissionPreset;
-  risk: PermissionRiskAction;
-  directory: { externalWrite: DirectoryAction; externalRead: DirectoryAction };
-  rules: Record<string, Decision>;
   allow: string[];
   deny: string[];
 }
 
-export const permissionPresets: PermissionPreset[] = ["conservative", "balanced", "open"];
-export const permissionRiskActions: PermissionRiskAction[] = ["auto", "ask", "deny"];
-export const directoryActions: DirectoryAction[] = ["auto", "allow", "ask", "deny"];
+export const permissionPresets: PermissionPreset[] = ["strict", "balanced", "permissive"];
 
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const READ_PATH_TOOLS = new Set(["read", "ls", "find", "grep"]);
@@ -323,17 +316,15 @@ function accessCandidatesMatch(regex: RegExp, access: LocatedAccess): boolean {
   return pathCandidates(access).some((candidate) => regex.test(candidate));
 }
 
-function resolveRiskAction(action: PermissionRiskAction, preset: PermissionPreset): Decision {
-  if (action === "ask" || action === "deny") return action;
-  if (preset === "conservative") return "deny";
+function resolveRiskAction(preset: PermissionPreset): Decision {
+  if (preset === "strict") return "deny";
   if (preset === "balanced") return "ask";
   return "allow";
 }
 
-function resolveDirectoryAction(action: DirectoryAction, preset: PermissionPreset, access: "read" | "write"): Decision {
-  if (action === "allow" || action === "ask" || action === "deny") return action;
-  if (preset === "open") return "allow";
-  if (preset === "conservative") return access === "write" ? "deny" : "ask";
+function resolveDirectoryAction(preset: PermissionPreset, access: "read" | "write"): Decision {
+  if (preset === "permissive") return "allow";
+  if (preset === "strict") return access === "write" ? "deny" : "ask";
   return access === "write" ? "ask" : "allow";
 }
 
@@ -433,18 +424,11 @@ export async function evaluatePermission(
   });
   if (allowRule) return result("allow", `Allowlist matched: ${allowRule}`, allowRule);
 
-  const rule = Object.hasOwn(options.rules, toolName) ? options.rules[toolName] : undefined;
-  if (rule === "deny") return result("deny", `Policy denied ${toolName}`, `${toolName}: deny`);
-
   let boundary: Decision = "allow";
   let boundaryReason = "";
   for (const access of accesses) {
     if (access.device || access.inside) continue;
-    const action = resolveDirectoryAction(
-      access.access === "write" ? options.directory.externalWrite : options.directory.externalRead,
-      options.preset,
-      access.access,
-    );
+    const action = resolveDirectoryAction(options.preset, access.access);
     if (action !== "allow") {
       boundary = combineDecision(boundary, action);
       if (!boundaryReason) {
@@ -454,19 +438,12 @@ export async function evaluatePermission(
   }
   if (boundary === "deny") return result("deny", boundaryReason);
 
-  if (rule === "allow") {
-    return boundary === "ask"
-      ? result("ask", boundaryReason ?? "External directory access", `${toolName}: allow`)
-      : result("allow", `Tool rule allows ${toolName}`, `${toolName}: allow`);
-  }
-  if (rule === "ask") return result("ask", `Policy asks before ${toolName}`, `${toolName}: ask`);
-
   const sensitive = accesses.some((access) => access.sensitive);
   const highRisk = !!shell?.highRisk || sensitive;
   let risk: Decision = "allow";
   let riskReason = "";
   if (highRisk) {
-    risk = resolveRiskAction(options.risk, options.preset);
+    risk = resolveRiskAction(options.preset);
     if (shell?.highRisk) {
       riskReason = `High-risk command: ${shell.reasons.join(", ") || "policy"}`;
     } else if (sensitive) {
@@ -480,13 +457,13 @@ export async function evaluatePermission(
     return result("ask", riskReason || boundaryReason || "Approval required");
   }
 
-  if (options.preset === "conservative") {
+  if (options.preset === "strict") {
     if (readOnlyOperation(toolName, shell)) return result("allow", "Read-only operation");
-    return result("ask", "Conservative preset requires approval for modifying operations");
+    return result("ask", "Strict preset requires approval for modifying operations");
   }
-  // Balanced only blocks confirmed high-risk operations; open allows everything
-  // that is not blocked by explicit policy or protected credentials above.
-  return result("allow", options.preset === "open" ? "Open preset" : "Balanced preset");
+  // Balanced only blocks confirmed high-risk operations; permissive allows
+  // everything that is not blocked by explicit policy or protected credentials above.
+  return result("allow", options.preset === "permissive" ? "Permissive preset" : "Balanced preset");
 }
 
 export function installPermissions(pi: ExtensionAPI, options: PermissionOptions) {
@@ -563,9 +540,7 @@ export function installPermissions(pi: ExtensionAPI, options: PermissionOptions)
       const t = envTranslator();
       if (args.trim() === "reset") reset();
       const lines = [
-        `Preset: ${options.preset} · Risk: ${options.risk} · Grants: ${grants.size}`,
-        `External read: ${options.directory.externalRead} · write: ${options.directory.externalWrite}`,
-        `Rules: ${JSON.stringify(options.rules)}`,
+        `Preset: ${options.preset} · Grants: ${grants.size}`,
         `Allow: ${JSON.stringify(options.allow)}`,
         `Deny: ${JSON.stringify(options.deny)}`,
         t("Tool approval is not an operating-system sandbox.", "工具审批不是操作系统沙箱。"),

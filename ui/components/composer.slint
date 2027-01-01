@@ -29,6 +29,9 @@ export component Composer inherits Rectangle {
     in property <bool> model-supports-reasoning: false;
     in property <bool> model-popover-open: false;
     in property <bool> context-popover-open: false;
+    in property <bool> permissions-enabled: false;
+    in property <string> permission-preset: "balanced";
+    in property <bool> permission-preset-popover-open: false;
     in property <bool> can-switch-project: false;
     in property <bool> project-popover-open: false;
     in property <float> context-percent: 0.0;
@@ -60,6 +63,7 @@ export component Composer inherits Rectangle {
     callback clear-queue;
     callback toggle-model-popover;
     callback toggle-context-popover;
+    callback toggle-permission-preset-popover;
     callback toggle-status-popover;
     callback attach-image;
     callback remove-attachment(string);
@@ -87,6 +91,9 @@ export component Composer inherits Rectangle {
         }
     }
     private property <bool> suggesting: show-commands && !dismissed && command-suggestions.length > 0;
+    pure function permission-preset-label(value: string) -> string {
+        return value == "strict" ? @tr("Strict") : (value == "permissive" ? @tr("Permissive") : @tr("Balanced"));
+    }
     function complete(name: string) {
         root.dismissed = true;
         root.editor-text = "/" + name + " ";
@@ -763,6 +770,71 @@ export component Composer inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 7px;
                                 alignment: end;
+
+                                if root.permissions-enabled && !root.minimal : VerticalLayout {
+                                    alignment: center;
+                                    preset-btn := Rectangle {
+                                        property <bool> highlighted: root.permission-preset-popover-open || preset-ta.has-hover;
+                                        height: 28px;
+                                        border-radius: 9px;
+                                        background: highlighted ? Theme.bg-surface-hover : transparent;
+                                        accessible-role: button;
+                                        accessible-label: @tr("Permission preset");
+
+                                        preset-ta := TouchArea {
+                                            changed pressed => { Interaction.pointer-down = self.pressed; }
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if (self.has-hover) {
+                                                    TooltipHub.enter(@tr("Switch permission preset"), preset-btn.absolute-position.x, preset-btn.absolute-position.y, preset-btn.width, preset-btn.height);
+                                                } else {
+                                                    TooltipHub.leave(@tr("Switch permission preset"));
+                                                }
+                                            }
+                                            clicked => {
+                                                TooltipHub.hide();
+                                                root.toggle-permission-preset-popover();
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 6px;
+                                            spacing: 4px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    width: 13px;
+                                                    height: 13px;
+                                                    source: @image-url("../../assets/icons/alert-circle.svg");
+                                                    colorize: root.permission-preset == "strict"
+                                                        ? Theme.warning
+                                                        : (root.permission-preset == "permissive" ? Theme.text-muted : Theme.text-secondary);
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.permission-preset-label(root.permission-preset);
+                                                font-size: 12.5px;
+                                                font-weight: Theme.weight-medium;
+                                                color: preset-btn.highlighted ? Theme.text-primary : Theme.text-secondary;
+                                                vertical-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    width: 12px;
+                                                    height: 12px;
+                                                    source: root.permission-preset-popover-open
+                                                        ? @image-url("../../assets/icons/chevron-up.svg")
+                                                        : @image-url("../../assets/icons/chevron-down.svg");
+                                                    colorize: Theme.text-muted;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
                                 if root.has-session && root.show-context && !root.minimal : VerticalLayout {
                                     alignment: center;

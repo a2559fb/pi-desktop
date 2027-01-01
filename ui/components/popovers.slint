@@ -268,6 +268,170 @@ export component ContextUsagePopover inherits Rectangle {
     }
 }
 
+export component PermissionPresetPopover inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> current-preset: "balanced";
+    in property <string> scope: "global";
+    in property <length> anchor-right-x: 900px;
+    in property <length> anchor-bottom-y: 744px;
+
+    callback select-preset(string);
+    callback open-settings;
+    callback close;
+
+    visible: open;
+    background: transparent;
+
+    TouchArea {
+        changed pressed => { Interaction.pointer-down = self.pressed; }
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: 190px;
+        height: card-body.preferred-height;
+        x: Math.max(16px, Math.min(parent.width - self.width - 20px, root.anchor-right-x - self.width));
+        y: Math.max(46px, root.anchor-bottom-y - self.height - 6px);
+        border-radius: Theme.radius-lg;
+        background: Theme.bg-surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-subtle;
+        drop-shadow-blur: Theme.shadow-lg-blur;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow-color-lg;
+
+        TouchArea {
+            changed pressed => { Interaction.pointer-down = self.pressed; }
+        }
+
+        card-body := VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 6px;
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 2px;
+
+            VerticalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                padding-bottom: 4px;
+                spacing: 2px;
+                Text {
+                    text: @tr("Permission preset");
+                    font-size: 12px;
+                    font-weight: Theme.weight-medium;
+                    color: Theme.text-muted;
+                }
+                Text {
+                    text: root.scope == "project" ? @tr("Applies to this project") : @tr("Applies globally");
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                }
+            }
+
+            for preset in [
+                { id: "strict", label: @tr("Strict"), detail: @tr("Strict: deny high-risk actions; ask before changes and external reads; block external writes.") },
+                { id: "balanced", label: @tr("Balanced"), detail: @tr("Balanced: ask before high-risk actions and external writes; allow routine workspace work.") },
+                { id: "permissive", label: @tr("Permissive"), detail: @tr("Permissive: allow all operations except protected credentials and deny-list matches.") }
+            ] : preset-row := Rectangle {
+                property <bool> active: root.current-preset == preset.id;
+                height: 36px;
+                vertical-stretch: 0;
+                border-radius: Theme.radius-md;
+                background: preset-ta.has-hover ? Theme.bg-surface-hover : (active ? Theme.bg-surface-active : transparent);
+
+                preset-ta := TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
+                    mouse-cursor: pointer;
+                    clicked => { root.select-preset(preset.id); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    spacing: 8px;
+
+                    Text {
+                        text: preset.label;
+                        font-size: Theme.text-sm;
+                        font-weight: active ? Theme.weight-semibold : Theme.weight-medium;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    if active : VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: @image-url("../../assets/icons/check.svg");
+                            colorize: Theme.text-primary;
+                            image-fit: contain;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: 24px;
+                            icon-size: Theme.icon-sm;
+                            icon: @image-url("../../assets/icons/alert-circle.svg");
+                            tooltip: preset.detail;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 32px;
+                vertical-stretch: 0;
+                border-radius: Theme.radius-sm;
+                background: settings-ta.has-hover ? Theme.bg-surface-hover : transparent;
+
+                settings-ta := TouchArea {
+                    changed pressed => { Interaction.pointer-down = self.pressed; }
+                    mouse-cursor: pointer;
+                    clicked => { root.open-settings(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 7px;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: @image-url("../../assets/icons/settings.svg");
+                            colorize: Theme.text-secondary;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        text: @tr("Permission settings");
+                        font-size: 12.5px;
+                        font-weight: Theme.weight-medium;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("../../assets/icons/chevron-right.svg");
+                            colorize: Theme.text-muted;
+                            image-fit: contain;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component ModelEffortPopover inherits Rectangle {
     in property <bool> open: false;
     in-out property <string> query: "";

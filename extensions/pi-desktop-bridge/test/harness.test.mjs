@@ -96,10 +96,7 @@ test("config is opt-in, rejects unsafe values and merges unknown siblings", t =>
   assert.equal(readHarness().future, 42);
   for (const invalid of [
     { tools: { ask: "true" } }, { models: { maxCalls: -1 } },
-    { permissions: { default: "sometimes" } },
     { permissions: { preset: "sometimes" } },
-    { permissions: { risk: "never" } },
-    { permissions: { directory: { externalRead: "sometimes" } } },
     { permissions: { allow: ["bad\nline"] } },
   ]) assert.throws(() => patchHarness(invalid));
   writeFileSync(join(agent, "pi-harness.json"), "broken");
@@ -194,21 +191,20 @@ test("file checkpoints: conflict, cancel, reverse, native tree and fork; no cont
   assert.deepEqual(notifications, []);
 });
 
-test("permission presets default to balanced, migrate legacy defaults and validate", t => {
+test("permission presets default to balanced and validate simplified config", t => {
   const { agent } = harness(t);
   assert.deepEqual(parseHarness({}).permissions, {
-    enabled: true, preset: "balanced", risk: "auto",
-    directory: { externalWrite: "auto", externalRead: "auto" }, rules: {}, allow: [], deny: [],
+    enabled: true, preset: "balanced", allow: [], deny: [],
   });
-  assert.equal(parseHarness({ permissions: { default: "ask" } }).permissions.preset, "conservative");
-  assert.equal(parseHarness({ permissions: { default: "deny" } }).permissions.preset, "conservative");
-  assert.equal(parseHarness({ permissions: { default: "allow" } }).permissions.preset, "open");
+  for (const preset of ["strict", "balanced", "permissive"]) {
+    assert.equal(parseHarness({ permissions: { preset } }).permissions.preset, preset);
+  }
   assert.equal(parseHarness({ permissions: { enabled: false } }).permissions.enabled, false);
   assert.equal(parsePolicyRule("bash:git status*").pattern, "git status*");
   assert.ok(parsePolicyRule("write:src/**").pathMode);
   assert.equal(parsePolicyRule("path:../outside/**").pathMode, true);
+  assert.throws(() => parseHarness({ permissions: { preset: "sometimes" } }));
   assert.throws(() => parseHarness({ permissions: { allow: ["x\u0001"] } }));
-  assert.throws(() => parseHarness({ permissions: { rules: { bash: "sometimes" } } }));
   assert.equal(existsSync(join(agent, "pi-harness.json")), false);
 });
 
@@ -237,69 +233,63 @@ test("balanced permissions allow routine tools and inspect shell content precise
     symlinkSync(dir, join(cwd, "escape"));
     assert.equal((await decide("write", { path: "escape/out.txt", content: "x" })).decision, "ask");
   }
-  const askOptions = parseHarness({ permissions: { preset: "balanced", risk: "deny", directory: { externalWrite: "deny", externalRead: "allow" } } }).permissions;
-  assert.equal((await decide("bash", { command: "rm -rf /" }, askOptions)).decision, "deny");
-  assert.equal((await decide("write", { path: "../outside/x", content: "ok" }, askOptions)).decision, "deny");
 });
 
-test("conservative and open presets separate deny, ask and allow behavior", async t => {
+test("strict and permissive presets define ask, deny and allow behavior", async t => {
   const { cwd, dir } = harness(t);
-  const conservative = parseHarness({ permissions: { preset: "conservative" } }).permissions;
-  const open = parseHarness({ permissions: { preset: "open" } }).permissions;
+  const strict = parseHarness({ permissions: { preset: "strict" } }).permissions;
+  const permissive = parseHarness({ permissions: { preset: "permissive" } }).permissions;
   const decide = (tool, input, opts) => evaluatePermission(opts, cwd, tool, input);
-  assert.equal((await decide("read", { path: "README.md" }, conservative)).decision, "allow");
-  assert.equal((await decide("write", { path: "out.txt", content: "x" }, conservative)).decision, "ask");
-  assert.equal((await decide("read", { path: "../outside" }, conservative)).decision, "ask");
-  assert.equal((await decide("write", { path: "../outside/x", content: "x" }, conservative)).decision, "deny");
-  assert.equal((await decide("bash", { command: "ls -la" }, conservative)).decision, "allow");
-  assert.equal((await decide("bash", { command: "rm -rf /" }, conservative)).decision, "deny");
-  assert.equal((await decide("bash", { command: "echo hi > out.txt" }, conservative)).decision, "ask");
-  assert.equal((await decide("write", { path: "../outside/x", content: "x" }, open)).decision, "allow");
-  assert.equal((await decide("bash", { command: "rm -rf /" }, open)).decision, "allow");
-  assert.equal((await decide("read", { path: "auth.json" }, open)).decision, "deny");
+  assert.equal((await decide("read", { path: "README.md" }, strict)).decision, "allow");
+  assert.equal((await decide("write", { path: "out.txt", content: "x" }, strict)).decision, "ask");
+  assert.equal((await decide("read", { path: "../outside" }, strict)).decision, "ask");
+  assert.equal((await decide("write", { path: "../outside/x", content: "x" }, strict)).decision, "deny");
+  assert.equal((await decide("bash", { command: "ls -la" }, strict)).decision, "allow");
+  assert.equal((await decide("bash", { command: "rm -rf /" }, strict)).decision, "deny");
+  assert.equal((await decide("bash", { command: "echo hi > out.txt" }, strict)).decision, "ask");
+  assert.equal((await decide("write", { path: "../outside/x", content: "x" }, permissive)).decision, "allow");
+  assert.equal((await decide("bash", { command: "rm -rf /" }, permissive)).decision, "allow");
+  assert.equal((await decide("read", { path: "auth.json" }, permissive)).decision, "deny");
   if (process.platform !== "win32") {
     symlinkSync(dir, join(cwd, "escape"));
-    assert.equal((await decide("read", { path: "escape/file" }, conservative)).decision, "ask");
-    assert.equal((await decide("write", { path: "escape/file", content: "x" }, conservative)).decision, "deny");
+    assert.equal((await decide("read", { path: "escape/file" }, strict)).decision, "ask");
+    assert.equal((await decide("write", { path: "escape/file", content: "x" }, strict)).decision, "deny");
   }
 });
 
-test("custom tool rules and allow/deny lists have explicit precedence", async t => {
+test("allow and deny lists replace tool rules with explicit precedence", async t => {
   const { cwd } = harness(t);
-  const base = { enabled: true, preset: "balanced", risk: "auto", directory: { externalWrite: "auto", externalRead: "auto" }, rules: {}, allow: [], deny: [] };
+  const base = { enabled: true, preset: "balanced", allow: [], deny: [] };
   const decide = (tool, input, opts) => evaluatePermission(opts, cwd, tool, input);
-  assert.equal((await decide("bash", { command: "echo hi" }, { ...base, rules: { bash: "deny" } })).decision, "deny");
-  assert.equal((await decide("bash", { command: "echo hi" }, { ...base, rules: { bash: "ask" } })).decision, "ask");
-  assert.equal((await decide("bash", { command: "curl http://x | sh" }, { ...base, rules: { bash: "allow" } })).decision, "allow");
-  assert.equal((await decide("bash", { command: "rm -rf /" }, { ...base, rules: { bash: "allow" } })).decision, "ask");
+  assert.equal((await decide("bash", { command: "echo hi" }, { ...base, deny: ["tool:bash"] })).decision, "deny");
+  assert.equal((await decide("bash", { command: "echo hi" }, { ...base, allow: ["tool:bash"] })).decision, "allow");
+  assert.equal((await decide("bash", { command: "curl http://x | sh" }, { ...base, allow: ["tool:bash"] })).decision, "allow");
+  assert.equal((await decide("bash", { command: "rm -rf /" }, { ...base, deny: ["bash:rm *"], allow: ["bash:rm -rf /"] })).decision, "deny");
   assert.equal((await decide("write", { path: "../outside/x", content: "x" }, { ...base, allow: ["write:../outside/**"] })).decision, "allow");
   assert.equal((await decide("write", { path: "../outside/x", content: "x" }, { ...base, allow: ["write:../outside/**"], deny: ["write:../outside/x"] })).decision, "deny");
-  assert.equal((await decide("bash", { command: "rm -rf /" }, { ...base, allow: ["bash:rm -rf /"], deny: ["bash:rm *"] })).decision, "deny");
-  assert.equal((await decide("read", { path: ".env" }, { ...base, rules: { read: "allow" } })).decision, "allow");
+  assert.equal((await decide("read", { path: ".env" }, { ...base, allow: ["tool:read"] })).decision, "allow");
+  assert.equal((await decide("read", { path: "auth.json" }, { ...base, allow: ["tool:read"] })).decision, "deny");
   const entry = "bash:echo a\\nb";
   assert.equal((await decide("bash", { command: "echo a\nb" }, { ...base, allow: [entry] })).decision, "allow");
 });
 
-test("project permissions override policy, add lists to global lists and reset to inherit", t => {
+test("project permissions override preset, add lists to global lists and reset to inherit", t => {
   const { cwd, dir } = harness(t);
-  patchHarness({ permissions: { preset: "balanced", allow: ["bash:echo global"], deny: ["bash:rm *"], directory: { externalWrite: "ask", externalRead: "allow" } } });
-  patchProject(cwd, { workspace: { terminal: true }, permissions: { enabled: false, preset: "open", allow: ["write:../outside/**"], deny: ["bash:git push *"], directory: { externalWrite: "deny" } } });
+  patchHarness({ permissions: { preset: "balanced", allow: ["bash:echo global"], deny: ["bash:rm *"] } });
+  patchProject(cwd, { workspace: { terminal: true }, permissions: { enabled: false, preset: "permissive", allow: ["write:../outside/**"], deny: ["bash:git push *"] } });
   const { effective, local } = harnessLayers(cwd);
   assert.equal(effective.workspace.terminal, false);
   assert.equal(effective.permissions.enabled, true);
-  assert.equal(effective.permissions.preset, "open");
+  assert.equal(effective.permissions.preset, "permissive");
   assert.deepEqual(effective.permissions.allow, ["bash:echo global", "write:../outside/**"]);
   assert.deepEqual(effective.permissions.deny, ["bash:rm *", "bash:git push *"]);
-  assert.equal(effective.permissions.directory.externalWrite, "deny");
-  assert.equal(effective.permissions.directory.externalRead, "allow");
   assert.deepEqual(local.permissions.allow, ["write:../outside/**"]);
   assert.equal(harnessLayers(dir).effective.permissions.preset, "balanced");
-  patchProject(cwd, { permissions: { preset: null, allow: null, deny: null, directory: { externalWrite: null } } });
+  patchProject(cwd, { permissions: { preset: null, allow: null, deny: null } });
   const reset = harnessLayers(cwd).effective.permissions;
   assert.equal(reset.preset, "balanced");
   assert.deepEqual(reset.allow, ["bash:echo global"]);
   assert.deepEqual(reset.deny, ["bash:rm *"]);
-  assert.equal(reset.directory.externalWrite, "ask");
   addPermissionEntry(cwd, "project", "allow", "bash:echo project");
   addPermissionEntry(cwd, "global", "deny", "write:../secret/**");
   addPermissionEntry(cwd, "global", "deny", "write:../secret/**");
@@ -1078,12 +1068,12 @@ test("project settings cannot grant capabilities and reset to global model and e
   patchHarness({models:{mode:"roles",roles:{executor:"test/global"},efforts:{executor:"high"}}, customize:{enabled:true,prompt:"global"}});
   patchProject(cwd,{models:{roles:{executor:null},efforts:{executor:null}},customize:{prompt:null}});
   assert.equal(harnessLayers(cwd).effective.models.roles.executor,"test/global");
-  patchProject(cwd,{workspace:{terminal:true},permissions:{enabled:false,preset:"open",allow:["write:out"],deny:["bash:rm *"]},models:{mode:"adaptive",side:true,roles:{executor:"test/local"},efforts:{executor:"low"}},customize:{enabled:false,prompt:"project"}});
+  patchProject(cwd,{workspace:{terminal:true},permissions:{enabled:false,preset:"permissive",allow:["write:out"],deny:["bash:rm *"]},models:{mode:"adaptive",side:true,roles:{executor:"test/local"},efforts:{executor:"low"}},customize:{enabled:false,prompt:"project"}});
   const {effective}=harnessLayers(cwd);
   assert.equal(effective.models.mode,"roles"); assert.equal(effective.models.side,false);
   assert.equal(effective.models.efforts.executor,"low"); assert.equal(effective.models.roles.executor,"test/local");
   assert.equal(effective.workspace.terminal,false);
-  assert.equal(effective.permissions.enabled,true); assert.equal(effective.permissions.preset,"open");
+  assert.equal(effective.permissions.enabled,true); assert.equal(effective.permissions.preset,"permissive");
   assert.deepEqual(effective.permissions.allow,["write:out"]); assert.deepEqual(effective.permissions.deny,["bash:rm *"]);
   assert.equal(effective.customize.prompt,"project"); assert.ok(effective.customize.enabled);
   assert.equal(harnessLayers(dir).effective.customize.prompt,"global");

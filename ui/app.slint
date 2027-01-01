@@ -42,8 +42,8 @@ import { Composer } from "components/composer.slint";
 import { AnalyticsView } from "components/analytics_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 import { ProjectSettingsView } from "components/project_settings_view.slint";
-import { CommandDialogModal, ComposerCommandDock, ComposerConfirmDock, ComposerExtensionDock, ComposerInputDock, ConfirmModal, TodoProgress, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal } from "components/modals.slint";
-import { ContextUsagePopover, ModelEffortPopover, ProjectPickerPopover, SettingsModelPopover, StatusBarPopover, WorkspaceSortPopover } from "components/popovers.slint";
+import { CommandDialogModal, ComposerExtensionDock, ConfirmModal, TodoProgress, ExtensionDialogModal, ModelConfigModal, SessionTreeModal, TextInputModal } from "components/modals.slint";
+import { ContextUsagePopover, ModelEffortPopover, PermissionPresetPopover, ProjectPickerPopover, SettingsModelPopover, StatusBarPopover, WorkspaceSortPopover } from "components/popovers.slint";
 import { TooltipOverlay } from "components/common.slint";
 
 export component MainWindow inherits Window {
@@ -99,9 +99,13 @@ export component MainWindow inherits Window {
     in-out property <string> workbench-tab;
     in-out property <HarnessSettings> harness;
     in-out property <HarnessSettings> project-harness;
+    in-out property <bool> active-permissions-enabled: false;
+    in-out property <string> active-permission-preset: "balanced";
+    in-out property <string> active-permission-scope: "global";
     in-out property <[TerminalRun]> terminal-runs;
     callback terminal-event(string, string, int, int);
     callback harness-save(bool, string, string);
+    callback set-permission-preset(string);
     function pick-role(target: string, ax: length, atop: length, abot: length) {
         root.settings-model-popover-x = ax;
         root.settings-model-popover-top-y = atop;
@@ -164,12 +168,17 @@ export component MainWindow inherits Window {
     changed harness => {
         if !root.harness.terminal { root.terminal-event("stop-all", "", 0, 0); }
         if root.harness.tabs.length == 0 || (root.workbench-tab == "terminal" && !root.harness.terminal) { root.close-workbench(); }
+        if !root.harness.permissions-enabled { root.permission-preset-popover-open = false; }
+    }
+    changed active-permissions-enabled => {
+        if !root.active-permissions-enabled { root.permission-preset-popover-open = false; }
     }
     changed active-page => {
         root.settings-error = "";
         if (root.active-page != 0) {
             root.close-workbench();
             root.status-popover-open = false;
+            root.permission-preset-popover-open = false;
         }
         if (root.active-page != 2 && root.active-page != 3) {
             root.settings-model-popover-open = false;
@@ -267,6 +276,7 @@ export component MainWindow inherits Window {
     // Popover States
     in-out property <bool> sort-popover-open: false;
     in-out property <bool> context-popover-open: false;
+    in-out property <bool> permission-preset-popover-open: false;
     in-out property <bool> model-popover-open: false;
     in-out property <bool> project-popover-open: false;
     in-out property <length> project-popover-left-x: 320px;
@@ -459,6 +469,7 @@ export component MainWindow inherits Window {
     property <length> composer-left-x: root.pane-x + Math.max(32px, (root.pane-w - 840px) / 2);
     property <length> composer-right-x: root.composer-left-x + Math.min(840px, Math.max(0px, root.pane-w - 64px));
     property <length> composer-bottom-toolbar-y: root.height - root.frame-inset - 59px;
+    property <length> permission-preset-anchor-right-x: root.composer-right-x - ((root.has-session && root.status-context-mode != "hidden") ? 82px : 50px);
     property <length> command-output-growth: root.command-output-open ? 132px : 0px;
     property <length> composer-top-bar-y: root.height - root.frame-inset - (root.attachments.length > 0 ? 191px : 157px) - root.command-output-growth - root.editor-growth;
     property <length> editor-growth;
@@ -792,6 +803,7 @@ export component MainWindow inherits Window {
                     new-chat-global => {
                         root.model-popover-open = false;
                         root.context-popover-open = false;
+                        root.permission-preset-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
                         root.status-popover-open = false;
@@ -802,6 +814,7 @@ export component MainWindow inherits Window {
                     new-chat-in-project(cwd) => {
                         root.model-popover-open = false;
                         root.context-popover-open = false;
+                        root.permission-preset-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
                         root.status-popover-open = false;
@@ -820,6 +833,7 @@ export component MainWindow inherits Window {
                     select-session(k) => {
                         root.model-popover-open = false;
                         root.context-popover-open = false;
+                        root.permission-preset-popover-open = false;
                         root.project-popover-open = false;
                         root.sort-popover-open = false;
                         root.status-popover-open = false;
@@ -875,8 +889,9 @@ export component MainWindow inherits Window {
                             chat-ready(seq) => { root.chat-ready(seq); }
                         }
 
-                        // Unified Above-Composer Dock (replaces full-screen chat modals and floating ask popovers)
-                        if root.ext-dialog.visible || root.command-dialog-open || root.input-modal-open || root.confirm-open || root.todo-items.length > 0 : HorizontalLayout {
+                        // Conversation-local above-composer cards (extension prompts and todo progress).
+                        // Global actions use full-window modals at the root regardless of active page.
+                        if root.ext-dialog.visible || root.todo-items.length > 0 : HorizontalLayout {
                             vertical-stretch: 0;
                             height: dock-col.preferred-height + Theme.space-xs + Theme.space-sm;
                             padding-top: Theme.space-xs;
@@ -900,35 +915,6 @@ export component MainWindow inherits Window {
                                     respond-cancel => { root.ext-dialog-cancel(root.ext-dialog.session-key, root.ext-dialog.id); }
                                     copy-operation(text) => { root.copy-text(text); }
                                 }
-
-                                if root.command-dialog-open : ComposerCommandDock {
-                                    kind: root.command-dialog-kind;
-                                    title: root.command-dialog-title;
-                                    subtitle: root.command-dialog-subtitle;
-                                    text <=> root.command-dialog-text;
-                                    selection: root.command-dialog-selection;
-                                    items: root.command-dialog-items;
-                                    action(id, kind) => { root.command-dialog-action(id, kind); }
-                                    save-text(t) => { root.command-dialog-save-text(t); }
-                                    close => { root.command-dialog-close(); }
-                                }
-
-                                if root.input-modal-open : ComposerInputDock {
-                                    title: root.input-modal-title;
-                                    placeholder: root.input-modal-placeholder;
-                                    value <=> root.input-modal-value;
-                                    submit(v) => { root.input-modal-submit(v); }
-                                    close => { root.input-modal-close(); }
-                                }
-
-                                if root.confirm-open : ComposerConfirmDock {
-                                    title: root.confirm-title;
-                                    message: root.confirm-message;
-                                    confirm-label: root.confirm-label;
-                                    danger: true;
-                                    confirm => { root.accept-confirm(); }
-                                    cancel => { root.confirm-open = false; }
-                                }
                             }
                         }
 
@@ -942,6 +928,9 @@ export component MainWindow inherits Window {
                             model-supports-reasoning: root.model-supports-reasoning;
                             model-popover-open: root.model-popover-open;
                             context-popover-open: root.context-popover-open;
+                            permissions-enabled: root.active-permissions-enabled;
+                            permission-preset: root.active-permission-preset;
+                            permission-preset-popover-open: root.permission-preset-popover-open;
                             can-switch-project: root.can-switch-project;
                             project-popover-open: root.project-popover-open;
                             context-percent: root.status-context-percent;
@@ -974,6 +963,7 @@ export component MainWindow inherits Window {
                             clear-queue => { root.clear-queue(); }
                             toggle-model-popover => {
                                 root.context-popover-open = false;
+                                root.permission-preset-popover-open = false;
                                 root.project-popover-open = false;
                                 root.sort-popover-open = false;
                                 root.status-popover-open = false;
@@ -986,14 +976,25 @@ export component MainWindow inherits Window {
                             }
                             toggle-context-popover => {
                                 root.model-popover-open = false;
+                                root.permission-preset-popover-open = false;
                                 root.project-popover-open = false;
                                 root.sort-popover-open = false;
                                 root.status-popover-open = false;
                                 root.context-popover-open = !root.context-popover-open;
                                 if (root.context-popover-open) { root.refresh-quotas(); }
                             }
+                            toggle-permission-preset-popover => {
+                                root.model-popover-open = false;
+                                root.context-popover-open = false;
+                                root.project-popover-open = false;
+                                root.sort-popover-open = false;
+                                root.status-popover-open = false;
+                                root.settings-model-popover-open = false;
+                                root.permission-preset-popover-open = !root.permission-preset-popover-open;
+                            }
                             toggle-status-popover => {
                                 root.model-popover-open = false;
+                                root.permission-preset-popover-open = false;
                                 root.project-popover-open = false;
                                 root.sort-popover-open = false;
                                 root.context-popover-open = false;
@@ -1002,6 +1003,7 @@ export component MainWindow inherits Window {
                             toggle-project-popover => {
                                 root.model-popover-open = false;
                                 root.context-popover-open = false;
+                                root.permission-preset-popover-open = false;
                                 root.sort-popover-open = false;
                                 root.status-popover-open = false;
                                 root.settings-model-popover-open = false;
@@ -1291,6 +1293,29 @@ export component MainWindow inherits Window {
         close => { root.context-popover-open = false; }
     }
 
+    PermissionPresetPopover {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        open: root.permission-preset-popover-open && root.active-page == 0 && root.active-permissions-enabled;
+        current-preset: root.active-permission-preset;
+        scope: root.active-permission-scope;
+        anchor-right-x: root.permission-preset-anchor-right-x;
+        anchor-bottom-y: root.composer-bottom-toolbar-y;
+        select-preset(p) => {
+            root.permission-preset-popover-open = false;
+            root.active-permission-preset = p;
+            root.set-permission-preset(p);
+        }
+        open-settings => {
+            root.permission-preset-popover-open = false;
+            root.settings-return-page = 0;
+            root.settings-tab = 4;
+            root.active-page = 2;
+            root.select-page(2);
+            root.settings-tab-changed(4);
+        }
+        close => { root.permission-preset-popover-open = false; }
+    }
+
     StatusBarPopover {
         x: 0; y: 0; width: parent.width; height: parent.height;
         open: root.status-popover-open && root.active-page == 0;
@@ -1425,7 +1450,7 @@ export component MainWindow inherits Window {
 
     CommandDialogModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.command-dialog-open && root.active-page != 0;
+        open: root.command-dialog-open;
         kind: root.command-dialog-kind;
         title: root.command-dialog-title;
         subtitle: root.command-dialog-subtitle;
@@ -1449,7 +1474,7 @@ export component MainWindow inherits Window {
 
     TextInputModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.input-modal-open && root.active-page != 0;
+        open: root.input-modal-open;
         title: root.input-modal-title;
         placeholder: root.input-modal-placeholder;
         value <=> root.input-modal-value;
@@ -1459,7 +1484,7 @@ export component MainWindow inherits Window {
 
     ConfirmModal {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        open: root.confirm-open && root.active-page != 0;
+        open: root.confirm-open;
         title: root.confirm-title;
         message: root.confirm-message;
         confirm-label: root.confirm-label;
