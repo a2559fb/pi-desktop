@@ -1,17 +1,28 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   buildSafeFtsQuery,
+  canReadRecord,
   indexableFtsText,
+  isWithinApplicabilityWindow,
   redactSensitiveText,
   type MemoryAccessContext,
   type MemoryStore,
 } from "./memory-store.ts";
+import { computeDiff } from "../diff.ts";
+import type { ProjectHistoryStore } from "../project-history.ts";
 
-export type HistorySource = "observation" | "knowledge" | "git" | "markdown" | "session";
+export type HistorySource =
+  | "observation"
+  | "knowledge"
+  | "memory_revision"
+  | "file"
+  | "git"
+  | "markdown"
+  | "session";
 
 const MAX_SEGMENT_CP = 1200;
 const OVERLAP_CP = 160;
@@ -76,6 +87,7 @@ export interface HistorySegment {
   sourceRevision: string;
   policyRevision: string;
   allowedProviders?: string[];
+  metadata?: Record<string, unknown>;
   createdAt: number;
 }
 
@@ -90,6 +102,7 @@ export interface HistorySearchResult {
     title: string;
     snippet: string;
     rank: number;
+    sourceRevision: string;
   }>;
 }
 
@@ -97,10 +110,33 @@ export interface HistoryReadResult {
   status: "ok" | "unavailable";
   segment?: HistorySegment;
   neighbors?: HistorySegment[];
+  validity?: "current" | "changed" | "unknown";
+  reason?: string;
 }
 
 function segmentIdFor(source: HistorySource, sourceKey: string, seq: number, sourceRevision: string): string {
   return `hseg:${sha(`${source}|${sourceKey}|${seq}|${sourceRevision}|${POLICY_REVISION}`, 20)}`;
+}
+
+function parseAllowedProviders(value: unknown): string[] | undefined {
+  if (typeof value !== "string" || !value.length) return undefined;
+  try {
+    const list = JSON.parse(value) as unknown;
+    if (!Array.isArray(list) || list.length === 0 || !list.every((item) => typeof item === "string")) return undefined;
+    return list as string[];
+  } catch {
+    return undefined;
+  }
+}
+
+function parseMetadata(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "string" || !value.length) return undefined;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function splitMarkdownByHeadings(content: string): Array<{ heading: string; body: string }> {
@@ -127,8 +163,9 @@ function splitMarkdownByHeadings(content: string): Array<{ heading: string; body
  * from the last entry (excluding sibling branches, thinking blocks, compaction
  * blobs, and memory-tool echoes) and redacts secrets before indexing.
  */
-function parseSessionJsonlChain(filePath: string): Array<{ role: string; text: string; timestamp: number }> {
+function parseSessionJsonlChain(filePath: string): Array<{ role: string; text: string; timestamp: number; headerCwd?: string }> {
   let raw = "";
+  let headerCwd: string | undefined;
   try {
     const stat = statSync(filePath);
     if (!stat.isFile() || stat.size > 16 * 1024 * 1024) return [];
@@ -143,6 +180,10 @@ function parseSessionJsonlChain(filePath: string): Array<{ role: string; text: s
     if (!trimmed) continue;
     try {
       const entry = JSON.parse(trimmed) as Record<string, unknown>;
+      if (entry.type === "session" && typeof entry.cwd === "string" && headerCwd === undefined) {
+        headerCwd = entry.cwd;
+        continue;
+      }
       if (typeof entry.id === "string") {
         byId.set(entry.id, entry);
         leafId = entry.id;
@@ -163,7 +204,7 @@ function parseSessionJsonlChain(filePath: string): Array<{ role: string; text: s
   }
   chain.reverse();
 
-  const out: Array<{ role: string; text: string; timestamp: number }> = [];
+  const out: Array<{ role: string; text: string; timestamp: number; headerCwd?: string }> = [];
   for (const node of chain) {
     if (node.type !== "message" || !node.message || typeof node.message !== "object") continue;
     const msg = node.message as Record<string, unknown>;
@@ -184,7 +225,7 @@ function parseSessionJsonlChain(filePath: string): Array<{ role: string; text: s
     const text = redactSensitiveText(parts.join("\n").trim());
     if (!text) continue;
     const ts = typeof node.timestamp === "number" ? node.timestamp : typeof msg.timestamp === "number" ? msg.timestamp : Date.now();
-    out.push({ role: String(msg.role), text, timestamp: ts });
+    out.push({ role: String(msg.role), text, timestamp: ts, ...(headerCwd ? { headerCwd } : {}) });
   }
   return out;
 }
@@ -200,6 +241,7 @@ export class ProjectHistoryIndex {
   readonly cwd: string;
   readonly projectId: string;
   readonly #memoryStore?: MemoryStore;
+  readonly #fileHistory?: ProjectHistoryStore;
   readonly #sessionsDir?: string;
   #db?: DatabaseSync;
   #lastCount = 0;
@@ -209,12 +251,14 @@ export class ProjectHistoryIndex {
     cwd: string;
     projectId: string;
     memoryStore?: MemoryStore;
+    fileHistory?: ProjectHistoryStore;
     sessionsDir?: string;
   }) {
     this.indexPath = resolve(options.indexPath);
     this.cwd = resolve(options.cwd);
     this.projectId = options.projectId;
     if (options.memoryStore) this.#memoryStore = options.memoryStore;
+    if (options.fileHistory) this.#fileHistory = options.fileHistory;
     if (options.sessionsDir) this.#sessionsDir = options.sessionsDir;
   }
 
@@ -248,6 +292,46 @@ export class ProjectHistoryIndex {
     }
   }
 
+  /**
+   * Rechecks live authorization/source existence at search and read boundaries.
+   * Indexed ACLs alone are not proof that a deleted/revoked source is still
+   * readable; stale current-memory hits are filtered in search rather than
+   * silently replacing an old revision with new content.
+   */
+  #rowAuthorized(row: Record<string, unknown>, ctx: MemoryAccessContext, forSearch = false): {
+    ok: boolean;
+    validity: "current" | "changed" | "unknown";
+  } {
+    if (!this.#providerAllowed(row.allowed_providers_json, ctx)) return { ok: false, validity: "unknown" };
+    const source = String(row.source) as HistorySource;
+    const sourceKey = String(row.source_key);
+    if (source === "knowledge" || source === "observation" || source === "memory_revision") {
+      if (!this.#memoryStore) return { ok: false, validity: "unknown" };
+      const record = this.#memoryStore.getRaw(sourceKey);
+      if (!record || !canReadRecord(record, ctx)) return { ok: false, validity: "unknown" };
+      if (!isWithinApplicabilityWindow(record, ctx.now ?? Date.now())) return { ok: false, validity: "unknown" };
+      const metadata = parseMetadata(row.metadata_json);
+      const segmentRevision = typeof metadata?.revision === "number" ? metadata.revision : source === "memory_revision" ? Number(row.seq) : undefined;
+      if (forSearch && (source === "knowledge" || source === "observation") && segmentRevision !== undefined && segmentRevision < record.revision) {
+        return { ok: false, validity: "changed" };
+      }
+      const changed = segmentRevision !== undefined && segmentRevision < record.revision;
+      const superseded = record.epistemicStatus === "superseded" || Boolean(record.supersededById);
+      return { ok: true, validity: changed || superseded ? "changed" : "current" };
+    }
+    if (source === "file") {
+      const ok = this.#fileHistory ? this.#fileHistory.hasCommit(sourceKey) : false;
+      return { ok, validity: "unknown" };
+    }
+    if (source === "session" && this.#sessionsDir) {
+      const full = resolve(this.#sessionsDir, sourceKey);
+      const rel = relative(this.#sessionsDir, full);
+      if (rel.startsWith("..") || isAbsolute(rel)) return { ok: false, validity: "unknown" };
+      return { ok: existsSync(full), validity: "unknown" };
+    }
+    return { ok: true, validity: "unknown" };
+  }
+
   rebuild(options?: { maxCommits?: number; ctx?: MemoryAccessContext }): { ok: boolean; segments: number; error?: string } {
     if (!this.indexPath) return { ok: false, segments: 0, error: "history_index_disabled" };
     const tmpPath = `${this.indexPath}.building.sqlite`;
@@ -267,6 +351,7 @@ export class ProjectHistoryIndex {
           source_revision TEXT NOT NULL,
           policy_revision TEXT NOT NULL,
           allowed_providers_json TEXT,
+          metadata_json TEXT,
           created_at INTEGER NOT NULL
         );
         CREATE INDEX idx_hseg_key_seq ON history_segments(source, source_key, seq);
@@ -282,8 +367,8 @@ export class ProjectHistoryIndex {
       const insertSeg = db.prepare(`
         INSERT OR REPLACE INTO history_segments(
           segment_id, source, source_key, seq, title, text, source_revision,
-          policy_revision, allowed_providers_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          policy_revision, allowed_providers_json, metadata_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertFts = db.prepare(`
         INSERT INTO history_fts(segment_id, source, title, text, search_text) VALUES (?, ?, ?, ?, ?)
@@ -304,6 +389,7 @@ export class ProjectHistoryIndex {
           seg.sourceRevision,
           seg.policyRevision,
           seg.allowedProviders ? JSON.stringify(seg.allowedProviders) : null,
+          seg.metadata ? JSON.stringify(seg.metadata) : null,
           seg.createdAt,
         );
         insertFts.run(seg.segmentId, seg.source, cleanTitle, cleanText, indexableFtsText(`${cleanTitle} ${cleanText}`));
@@ -337,9 +423,108 @@ export class ProjectHistoryIndex {
               sourceRevision: rev,
               policyRevision: POLICY_REVISION,
               ...(rec.allowedProviders ? { allowedProviders: rec.allowedProviders } : {}),
+              metadata: { recordId: rec.id, revision: rec.revision, kind: rec.kind },
               createdAt: rec.updatedAt,
             });
           });
+        }
+
+        // 1b. Memory revision history: keep every surviving revision searchable
+        // and readable with a deterministic diff against its predecessor.
+        const revisionRows = this.#memoryStore.db
+          .prepare(`
+            SELECT r.id AS record_id, r.kind, r.allowed_providers_json, r.visibility,
+                   m.revision, m.title, m.body, m.epistemic_status, m.source_actor,
+                   m.created_at, m.reason
+            FROM memory_revisions m
+            JOIN memory_records r ON r.id = m.record_id
+            WHERE r.project_id = ?
+            ORDER BY m.record_id ASC, m.revision ASC
+          `)
+          .all(this.projectId) as Array<Record<string, unknown>>;
+        const previousByRecord = new Map<string, { revision: number; title: string; body: string }>();
+        for (const row of revisionRows) {
+          const recordId = String(row.record_id);
+          const title = String(row.title);
+          const body = String(row.body);
+          const revision = Number(row.revision);
+          const previous = previousByRecord.get(recordId);
+          const diff = previous
+            ? computeDiff(`${previous.title}\n${previous.body}`, `${title}\n${body}`, `memory/${recordId}`)
+            : undefined;
+          const text = [
+            `${title}\n${body}`,
+            ...(diff && diff.ops.length > 1 ? [`\nDiff rev ${previous!.revision} -> rev ${revision}:\n${diff.patch}`] : []),
+          ].join("");
+          const allowed = parseAllowedProviders(row.allowed_providers_json);
+          const rev = `rev:${revision}:${sha(`${title}\n${body}`, 12)}`;
+          add({
+            segmentId: segmentIdFor("memory_revision", recordId, revision, rev),
+            source: "memory_revision",
+            sourceKey: recordId,
+            seq: revision,
+            title: `memory ${recordId} rev ${revision} (${String(row.kind)})`,
+            text,
+            sourceRevision: rev,
+            policyRevision: POLICY_REVISION,
+            ...(allowed ? { allowedProviders: allowed } : {}),
+            metadata: {
+              recordId,
+              revision,
+              kind: String(row.kind),
+              visibility: String(row.visibility),
+              epistemicStatus: String(row.epistemic_status),
+              sourceActor: String(row.source_actor),
+              ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
+            },
+            createdAt: Number(row.created_at),
+          });
+          previousByRecord.set(recordId, { revision, title, body });
+        }
+      }
+
+      // 1c. File checkpoint history stored as content-addressed blobs + line deltas.
+      if (this.#fileHistory) {
+        for (const commit of this.#fileHistory.listCommits(200)) {
+          let seq = 0;
+          for (const change of commit.changes) {
+            const rel = change.file.startsWith(commit.workspace)
+              ? change.file.slice(commit.workspace.length).replace(/^[\\/]/, "")
+              : change.file;
+            const sourceRevision = change.afterHash ?? "deleted";
+            const header = [
+              `checkpoint ${commit.id}`,
+              `workspace ${commit.workspace}`,
+              `file ${rel}`,
+              `before ${change.beforeHash ?? "(absent)"}`,
+              `after ${change.afterHash ?? "(deleted)"}`,
+              ...(commit.parentId ? [`parent ${commit.parentId}`] : []),
+              ...(commit.sessionKey ? [`session ${commit.sessionKey}`] : []),
+            ].join("\n");
+            const text = `${header}\n${change.patch}`;
+            for (const piece of chunkWithOverlap(text)) {
+              add({
+                segmentId: segmentIdFor("file", commit.id, seq, sourceRevision),
+                source: "file",
+                sourceKey: commit.id,
+                seq: seq++,
+                title: `checkpoint ${commit.id.slice(0, 8)} ${rel}`,
+                text: piece,
+                sourceRevision,
+                policyRevision: POLICY_REVISION,
+                metadata: {
+                  commitId: commit.id,
+                  path: change.file,
+                  beforeHash: change.beforeHash,
+                  afterHash: change.afterHash,
+                  ...(commit.parentId ? { parentId: commit.parentId } : {}),
+                  ...(commit.sessionKey ? { sessionKey: commit.sessionKey } : {}),
+                  reason: commit.reason,
+                },
+                createdAt: commit.createdAt,
+              });
+            }
+          }
         }
       }
 
@@ -455,7 +640,9 @@ export class ProjectHistoryIndex {
         for (const item of collected.slice(0, 40)) {
           const messages = parseSessionJsonlChain(item.full);
           if (messages.length === 0) continue;
-          const rev = sha(String(messages.length) + item.relKey, 12);
+          const headerCwd = messages.find((message) => typeof message.headerCwd === "string")?.headerCwd;
+          if (headerCwd && resolve(headerCwd) !== this.cwd) continue;
+          const rev = sha(JSON.stringify(messages.map((message) => [message.role, message.text])), 12);
           let seq = 0;
           for (const msg of messages) {
             for (const piece of chunkWithOverlap(msg.text)) {
@@ -526,7 +713,8 @@ export class ProjectHistoryIndex {
           .all(ftsQuery, source, cap * 3) as Array<Record<string, unknown>>;
         const kept: HistorySearchResult["hits"] = [];
         for (const row of rows) {
-          if (!this.#providerAllowed(row.allowed_providers_json, ctx)) continue;
+          const auth = this.#rowAuthorized(row, ctx, true);
+          if (!auth.ok) continue;
           const text = String(row.text);
           kept.push({
             segmentId: String(row.segment_id),
@@ -536,6 +724,7 @@ export class ProjectHistoryIndex {
             title: String(row.title),
             snippet: text.length <= 420 ? text : `${text.slice(0, 420)}...`,
             rank: Number(row.rank ?? 0),
+            sourceRevision: String(row.source_revision),
           });
           if (kept.length >= cap) break;
         }
@@ -543,7 +732,7 @@ export class ProjectHistoryIndex {
       };
 
       const targetSources: readonly HistorySource[] =
-        requestedSources ?? ["knowledge", "observation", "session", "git", "markdown"];
+        requestedSources ?? ["knowledge", "observation", "memory_revision", "file", "session", "git", "markdown"];
 
       if (requestedSources && requestedSources.length === 1) {
         return { status: "ok", rerank: "none", hits: fetchOneSource(requestedSources[0]!, limit) };
@@ -578,9 +767,9 @@ export class ProjectHistoryIndex {
       const row = db
         .prepare("SELECT * FROM history_segments WHERE segment_id = ?")
         .get(segmentId) as Record<string, unknown> | undefined;
-      if (!row || !this.#providerAllowed(row.allowed_providers_json, ctx)) {
-        return { status: "unavailable" };
-      }
+      if (!row) return { status: "unavailable" };
+      const auth = this.#rowAuthorized(row, ctx, false);
+      if (!auth.ok) return { status: "unavailable" };
       const toSeg = (r: Record<string, unknown>): HistorySegment => ({
         segmentId: String(r.segment_id),
         source: String(r.source) as HistorySource,
@@ -590,6 +779,8 @@ export class ProjectHistoryIndex {
         text: String(r.text),
         sourceRevision: String(r.source_revision),
         policyRevision: String(r.policy_revision),
+        ...(parseAllowedProviders(r.allowed_providers_json) ? { allowedProviders: parseAllowedProviders(r.allowed_providers_json) } : {}),
+        ...(parseMetadata(r.metadata_json) ? { metadata: parseMetadata(r.metadata_json) } : {}),
         createdAt: Number(r.created_at),
       });
       const segment = toSeg(row);
@@ -606,11 +797,11 @@ export class ProjectHistoryIndex {
           Record<string, unknown>
         >;
         for (const nr of rows) {
-          if (!this.#providerAllowed(nr.allowed_providers_json, ctx)) continue;
+          if (!this.#rowAuthorized(nr, ctx, false).ok) continue;
           neighbors.push(toSeg(nr));
         }
       }
-      return { status: "ok", segment, neighbors };
+      return { status: "ok", segment, neighbors, validity: auth.validity };
     } catch {
       return { status: "unavailable" };
     }

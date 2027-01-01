@@ -58,6 +58,7 @@ import {
   SearchDiagnosticsTracker,
 } from "../src/harness/adaptive/memory-ops.ts";
 import { ProjectHistoryIndex } from "../src/harness/adaptive/history-index.ts";
+import { ProjectHistoryStore } from "../src/harness/project-history.ts";
 import { BudgetExceededError, ControlConflictError, MemoryAuthorityError, ProviderError } from "../src/harness/adaptive/errors.ts";
 
 function makeTempEnv(t) {
@@ -503,6 +504,105 @@ test("9. ProjectHistoryIndex O+G+J rebuild, ACL fail-closed, source-balanced BM2
 
   const deniedRead = hIdx.readSegment(anthRes.hits[0].segmentId, { projectId: "p1", actor: "root", actorRole: "root", provider: "openai" });
   assert.equal(deniedRead.status, "unavailable");
+});
+
+test("9b. unified history integrates file diffs, memory revisions and session sources with live authorization", (t) => {
+  const { cwd, data, agent } = makeTempEnv(t);
+  const sessionsDir = join(agent, "sessions");
+  mkdirSync(join(sessionsDir, "encoded-cwd"), { recursive: true });
+  writeFileSync(
+    join(sessionsDir, "encoded-cwd", "session-unified.jsonl"),
+    [
+      JSON.stringify({ type: "session", id: "s", cwd }),
+      JSON.stringify({ id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "sessionbeacon first" }] } }),
+      JSON.stringify({ id: "a1", parentId: "u1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "sessionbeacon reply" }] } }),
+    ].join("\n"),
+  );
+
+  const mem = new MemoryStore(":memory:");
+  t.after(() => mem.close());
+  const rootCtx = { projectId: "p1", actor: "openai/gpt-4.1", actorRole: "root", provider: "openai", sessionId: "s1" };
+  const record = mem.write({ projectId: "p1", kind: "decision", title: "old memorybeacon", body: "alphaoldmemorytoken body" }, rootCtx);
+  mem.revise(record.id, { title: "new memorybeacon", body: "alphanewmemorytoken body" }, { ...rootCtx, actor: "user", actorRole: "user" });
+  assert.match(mem.revisionDiff(record.id, 1, 2), /-alphaoldmemorytoken body/);
+  assert.match(mem.revisionDiff(record.id, 1, 2), /\+alphanewmemorytoken body/);
+
+  const restricted = mem.write(
+    { projectId: "p1", kind: "fact", title: "restricted memorybeacon", body: "restrictedoldtoken body", allowedProviders: ["anthropic"] },
+    rootCtx,
+  );
+  mem.revise(restricted.id, { body: "restrictednewtoken body" }, { ...rootCtx, actor: "user", actorRole: "user" });
+
+  const fileHistory = new ProjectHistoryStore({ cwd, baseDir: data });
+  t.after(() => fileHistory.close());
+  const commit = fileHistory.createCommit({
+    workspace: cwd,
+    reason: "checkpoint",
+    sessionKey: "session-unified.jsonl",
+    changes: [{
+      file: join(cwd, "src", "delta.ts"),
+      before: { content: Buffer.from("line one\nold delta line\n"), mode: 0o600 },
+      after: { content: Buffer.from("line one\nnew delta line\n"), mode: 0o600 },
+    }],
+  });
+  const after = commit.changes[0];
+  assert.ok(after.afterHash);
+  assert.ok(after.beforeHash);
+  assert.match(after.patch, /-old delta line/);
+  assert.match(after.patch, /\+new delta line/);
+  const objectRow = fileHistory.db.prepare("SELECT format, base_hash FROM history_file_objects WHERE hash = ?").get(after.afterHash);
+  assert.equal(objectRow.format, "diff");
+  assert.equal(objectRow.base_hash, after.beforeHash);
+  assert.equal(fileHistory.getContent(after.afterHash).toString("utf8"), "line one\nnew delta line\n");
+
+  const hIdx = new ProjectHistoryIndex({
+    indexPath: join(data, "unified-history.sqlite"),
+    cwd,
+    projectId: "p1",
+    memoryStore: mem,
+    fileHistory,
+    sessionsDir,
+  });
+  t.after(() => hIdx.close());
+  const built = hIdx.rebuild();
+  assert.equal(built.ok, true);
+
+  const fileRes = hIdx.search("delta", rootCtx, { sources: ["file"], limit: 5 });
+  assert.equal(fileRes.status, "ok");
+  assert.ok(fileRes.hits.some((h) => h.source === "file" && h.sourceRevision === after.afterHash));
+  const fileSegment = hIdx.readSegment(fileRes.hits[0].segmentId, rootCtx, 0);
+  assert.equal(fileSegment.status, "ok");
+  assert.match(fileSegment.segment.text, /\+new delta line/);
+  assert.equal(fileSegment.segment.metadata.commitId, commit.id);
+  assert.equal(fileSegment.segment.metadata.afterHash, after.afterHash);
+
+  const oldRevision = hIdx.search("alphaoldmemorytoken", rootCtx, { sources: ["memory_revision"], limit: 10 });
+  assert.ok(oldRevision.hits.some((h) => h.source === "memory_revision" && h.seq === 1));
+  const oldRead = hIdx.readSegment(oldRevision.hits.find((h) => h.seq === 1).segmentId, rootCtx, 0);
+  assert.equal(oldRead.status, "ok");
+  assert.equal(oldRead.validity, "changed");
+  assert.match(oldRead.segment.text, /alphaoldmemorytoken body/);
+  const newRevision = hIdx.search("alphanewmemorytoken", rootCtx, { sources: ["memory_revision"], limit: 10 });
+  const newRead = hIdx.readSegment(newRevision.hits.find((h) => h.seq === 2).segmentId, rootCtx, 0);
+  assert.equal(newRead.status, "ok");
+  assert.equal(newRead.validity, "current");
+  assert.match(newRead.segment.text, /Diff rev 1 -> rev 2/);
+
+  const sessionRes = hIdx.search("sessionbeacon", rootCtx, { sources: ["session"], limit: 5 });
+  assert.ok(sessionRes.hits.length >= 1);
+  assert.ok(sessionRes.hits.every((h) => typeof h.sourceRevision === "string" && h.sourceRevision.length > 0));
+
+  const denied = hIdx.search("restrictedoldtoken", rootCtx, { sources: ["memory_revision"], limit: 10 });
+  assert.equal(denied.hits.length, 0);
+  const allowedCtx = { ...rootCtx, provider: "anthropic" };
+  const allowed = hIdx.search("restrictedoldtoken", allowedCtx, { sources: ["memory_revision"], limit: 10 });
+  assert.ok(allowed.hits.length >= 1);
+  const allowedSeg = hIdx.readSegment(allowed.hits[0].segmentId, allowedCtx, 0);
+  assert.equal(allowedSeg.status, "ok");
+
+  mem.delete(record.id, { ...rootCtx, actor: "user", actorRole: "user" });
+  assert.equal(hIdx.search("alphaoldmemorytoken", rootCtx, { sources: ["memory_revision"], limit: 10 }).hits.length, 0);
+  assert.equal(hIdx.readSegment(oldRead.segment.segmentId, rootCtx, 0).status, "unavailable");
 });
 
 test("10. /adaptive command, workbench, and TelemetryTracker.adaptive", async (t) => {

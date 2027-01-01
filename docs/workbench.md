@@ -9,7 +9,7 @@
 | 支持不同成本和能力的模型 | 固定角色用 Orchestrator 虚拟模型以规划和执行为主，小任务由规划模型直接完成，复杂任务按需切换模式且 review 使用规划模型，可按进展多轮改进；自主选型由主模型选择；subagent 独立于模式提供 | 默认不发额外请求；不保存第二份模型目录或凭据；subagent 与辅助模型不能自行使用工具 |
 | 保持 Pi 的最小核心 | 扩展使用公开事件、工具、命令和用户配置；桌面只编排交互 | 不修改 Pi 核心，不要求安装第三方扩展，关闭模块不注册相应的工具 |
 
-`adaptive-pi` 的实证实验表明，减少强模型用量并不必然降低团队总用量，隐藏默认超时会导致大量重试，而默认向模型返回原始用量字段也会显著膨胀上下文。因此 `adaptive` 模式在保持默认关闭且与 `roles` Orchestrator 互斥的前提下，提供精简、自包含的[自适应运行时](../extensions/pi-desktop-bridge/src/harness/adaptive/index.ts)：显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`、剥离工具返回中的 `rawUsage`、对未知用量采取保守阻塞而非按零估算、按项目外部存储 SQLite FTS5 记忆与 JSONL 轨迹（不污染业务仓库），并移除未获稳定正向收益的默认关闭实验开关；固定角色与自适应模式共享外部 SQLite FTS5 检索与大工具输出溢写基建。比较不同模式时仍需固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。
+`adaptive-pi` 的实证实验表明，减少强模型用量并不必然降低团队总用量，隐藏默认超时会导致大量重试，而默认向模型返回原始用量字段也会显著膨胀上下文。因此 `adaptive` 模式在保持默认关闭且与 `roles` Orchestrator 互斥的前提下，提供精简、自包含的[自适应运行时](../extensions/pi-desktop-bridge/src/harness/adaptive/index.ts)：显式暴露 `defaultTimeoutMs` 与 `maxTimeoutMs`、剥离工具返回中的 `rawUsage`、对未知用量采取保守阻塞而非按零估算、按项目外部存储 SQLite FTS5 记忆与 JSONL 轨迹（不污染业务仓库），并移除未获稳定正向收益的默认关闭实验开关；固定角色与自适应模式共享外部 SQLite FTS5 检索与大工具输出溢写基建。文件检查点在同一外部项目数据库中使用内容寻址对象和压缩行 diff 保存版本，旧完整镜像按需迁移；[统一项目历史索引](../extensions/pi-desktop-bridge/src/harness/adaptive/history-index.ts)按来源整合文件 diff、会话链、记忆及其修订差异，保留显式来源选择、来源均衡与读取时实时复验。比较不同模式时仍需固定任务、主模型、可用模型和验证条件，分别记录任务通过率、主模型与全队用量、耗时和失败次数。
 
 ## 入口与配置
 
@@ -23,9 +23,9 @@
 | --- | --- |
 | [项目](../extensions/pi-desktop-bridge/src/harness/workspace.ts) | `workspace.files`、`workspace.git`、`workspace.terminal`；文件管理单击选中、双击系统打开及右键重命名/复制/剪切/粘贴/删除，文件页未选择时不显示“单击选择”提示；Git 支持提交、单文件或全部暂存/取消暂存/放弃更改；工作台 `files`、`git`、`terminal`；独立入口 `/workspace` |
 | [工具](../extensions/pi-desktop-bridge/src/harness/tools.ts) | `tools.ask`、`tools.todo`；模型通过 `ask` 请求选择或文本，`todo` 以整表原子更新方式管理带状态（`pending`/`in_progress`/`completed`）的分支任务并在 `before_agent_start` 注入简洁指引，用户通过 `/todos` 查看 |
-| [历史](../extensions/pi-desktop-bridge/src/harness/history.ts) | `history`；原生会话树切换节点与分叉，`history:revert` 回退当前分支文件，命令 `/file-history list`、`/file-history revert [检查点 ID]` |
+| [历史](../extensions/pi-desktop-bridge/src/harness/history.ts) | `history`；原生会话树切换节点与分叉，基于 diff 的检查点 `history:list/show/diff/revert` 回退当前分支文件，命令 `/file-history list`、`/file-history show [检查点 ID] [路径]`、`/file-history revert [检查点 ID]`；项目数据库与对象格式见[项目历史存储](../extensions/pi-desktop-bridge/src/harness/project-history.ts) |
 | [记忆](../extensions/pi-desktop-bridge/src/harness/memory.ts) | `memory.enabled`、`memory.autoRecall`；`memory:list/search/save/capture/revise/forget`、`/branch-memory`、只读工具 `branch_search`（支持 `branch`/`project`/`all` 范围）、`branch_read`（支持 `spill:<id>` 与 `project:<segmentId>`） |
-| [共享记忆与溢写](../extensions/pi-desktop-bridge/src/harness/shared-memory.ts) | `SharedProjectMemory` 与 [溢写存储](../extensions/pi-desktop-bridge/src/harness/spill.ts)；固定角色与 `adaptive` 模式共用外部 SQLite FTS5 项目索引与大工具输出外部溢写存储（拒绝敏感内容与仓库内路径，按需分段读取） |
+| [共享记忆与溢写](../extensions/pi-desktop-bridge/src/harness/shared-memory.ts) | `SharedProjectMemory` 与 [溢写存储](../extensions/pi-desktop-bridge/src/harness/spill.ts)；固定角色与 `adaptive` 模式共用外部 SQLite FTS5 项目索引与大工具输出外部溢写存储（拒绝敏感内容与仓库内路径，按需分段读取）；统一索引覆盖文件 diff、会话链、当前知识与记忆修订，读取时复验来源存在性与权限 |
 | [订阅额度](../extensions/pi-desktop-bridge/src/harness/quota.ts) | `quota`、`quotaProviders`、`quotaApis`；内置 HTTP/流式响应与主动查询、状态广播和自定义 HTTP API 统一在上下文窗口弹窗展示；详见[统一用量与订阅窗口](#统一用量与订阅窗口) |
 | [模型](../extensions/pi-desktop-bridge/src/harness/models.ts) | `models.mode`、`models.roles`（主流程使用 `plan`、`executor`；`explorer` 仅供显式 subagent，`side`、`title` 用于辅助请求；旧 `review` 字段保留读取但不参与主流程）、`models.efforts`、`models.maxCalls`、`models.side`、`models.title`；固定角色注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，在模型选择器顶部常驻展示，使用设置中配置的角色方案；所有模式始终提供无工具 `subagent` 工具（`consult/create/send/list/close`）；`/team`、`/side`、工作台 `side` |
 | [权限](../extensions/pi-desktop-bridge/src/harness/permissions.ts) | `permissions.enabled`、`permissions.preset`、`permissions.ask`、`permissions.allow`、`permissions.deny`、`permissions.directories`；[Shell 内容分析](../extensions/pi-desktop-bridge/src/harness/shell-policy.ts)区分只读、常规、外部路径与高风险命令；`/permissions` 查看，`/permissions reset` 清除临时授权 |
@@ -46,11 +46,12 @@ Shell 工具通过 [shell-policy.ts](../extensions/pi-desktop-bridge/src/harness
 ## 文件与分支一致性
 
 1. 一轮中对受支持的 `write`、`edit` 目标只记录首次调用前和成功执行后的内容与权限。最多 16 个文件，每文件不超过 512 KiB，排除二进制、凭据路径和链接。Shell、外部编辑器及任意第三方写入不属于捕获范围。
-2. `turn_end` 把前后镜像写到用户目录的 `pi-harness-history/`，会话中的 `harness.checkpoint` 只保存随机键和数量。镜像含源文件正文，编码不是加密。分叉共享祖先引用；复制会话文件不携带镜像，不能仅根据单份会话删除共享镜像。
+2. `turn_end` 把检查点提交到用户目录的项目外部 SQLite 数据库：内容按 SHA-256 寻址，修改后的文本版本以相对前一版本的有界压缩行 diff 保存（链过长回退完整对象），同时保留可读补丁和增删行数。会话中的 `harness.checkpoint` 只保存提交随机键和数量，不携带正文或文件路径。旧 `pi-harness-history/` 完整镜像在首次引用时懒迁移并保持原文件不变；分叉共享祖先提交，复制会话文件不携带对象，不能仅根据单份会话删除共享提交。
 3. `session_tree` 比较实际新旧叶节点。分叉时旧运行时仅在同一进程交接来源、目标会话路径与引用，新运行时在 `session_start` 校验匹配。按共同前缀逆向撤销旧侧、正向重放新侧，合并同一路径。显式回退包含所选检查点及其后改动，成功后写入反向检查点，不移动对话叶节点到过去。
 4. 文件路径、项目、内容和权限必须匹配预期。用户核对完整列表后才逐文件替换，执行前再次检查；失败时逆序补偿，补偿失败提示人工处理。不保证跨文件原子性。取消或冲突不会撤销已经完成的对话切换，文件也不会被强行覆盖。文件恢复不改动 Git 索引和 HEAD。
+5. 文件历史、会话历史与记忆历史共享项目外部存储边界和统一索引，但不互相改写权威来源：会话仍以 Pi 原生祖先链为准，记忆仍保留修订、撤销、适用期与来源隔离，文件检查点仍以内容哈希和分支引用恢复。历史检索显式选择来源并按来源均衡返回，默认不增加常驻历史工具、不自动召回，也不把某一来源的内容提升为指令；读取会复验当前权限和来源存在性，记忆修订通过 `memory_revision` 来源给出旧快照与相邻修订 diff，并标明 `current` / `changed` 有效性而非静默跳转到新版本。
 
-笔记以 `harness.memory` 追加。用户可以直接记录决策，或搜索当前分支对话，在摘录上点击加号，编辑并确认保存。保存前重新验证来源仍在当前分支且未被上下文编辑移除；修订保留原始来源，修订与遗忘通过引用旧 ID 生效，不抹除历史记录。笔记从当前祖先链还原。分支检索读取当前祖先链的原始记录（包括 Pi 压缩前的消息、工具调用与结果、摘要和笔记），不受压缩摘要对旧条目的上下文截断影响，但遵守最新的上下文编辑：移除的条目不参与检索或读取，替换内容按替换后的文本检索；隐藏思考与敏感内容不进入检索。`branch_search` 返回排序摘录与 Pi Entry ID，支持 `limit`；`branch_read` 按 Entry ID 与字符偏移分段读取完整记录。自动召回仅把最多三条相关笔记临时插入用户消息之前，标注为参考数据，不写回系统提示词或会话。
+笔记以 `harness.memory` 追加。用户可以直接记录决策，或搜索当前分支对话，在摘录上点击加号，编辑并确认保存。保存前重新验证来源仍在当前分支且未被上下文编辑移除；修订保留原始来源，修订与遗忘通过引用旧 ID 生效，不抹除历史记录。笔记从当前祖先链还原。分支检索读取当前祖先链的原始记录（包括 Pi 压缩前的消息、工具调用与结果、摘要和笔记），不受压缩摘要对旧条目的上下文截断影响，但遵守最新的上下文编辑：移除的条目不参与检索或读取，替换内容按替换后的文本检索；隐藏思考与敏感内容不进入检索。`branch_search` 返回排序摘录与 Pi Entry ID，支持 `limit`；`branch_read` 按 Entry ID 与字符偏移分段读取完整记录。自动召回仅把最多三条相关笔记临时插入用户消息之前，标注为参考数据，不写回系统提示词或会话；自动附加的参考数据不会替代用户原始请求成为路由输入。
 
 ## 模型选择与记账
 

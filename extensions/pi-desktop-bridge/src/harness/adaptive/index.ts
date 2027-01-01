@@ -11,6 +11,7 @@ import { ArtifactStore } from "./context-pack.ts";
 import { PiAdaptiveExecutor } from "./executor.ts";
 import { formatHandoffReturnBrief } from "./handoff.ts";
 import { ProjectHistoryIndex, type HistorySource } from "./history-index.ts";
+import { ProjectHistoryStore } from "../project-history.ts";
 import {
   DeterministicIndexer,
   MemoryAggregation,
@@ -147,6 +148,10 @@ export function installAdaptive(
     : undefined;
   let aggregation = memoryStore ? new MemoryAggregation(memoryStore, paths.projectId) : undefined;
   let recall = memoryStore ? new MemoryRecall(memoryStore) : undefined;
+  let fileHistory =
+    options.projectHistoryIndex
+      ? new ProjectHistoryStore({ cwd: paths.cwd, paths })
+      : undefined;
   let historyIndex =
     options.projectHistoryIndex && paths.historyIndexPath
       ? new ProjectHistoryIndex({
@@ -154,6 +159,7 @@ export function installAdaptive(
           cwd: paths.cwd,
           projectId: paths.projectId,
           ...(memoryStore ? { memoryStore } : {}),
+          ...(fileHistory ? { fileHistory } : {}),
           sessionsDir: join(agentDir(), "sessions"),
         })
       : undefined;
@@ -893,12 +899,12 @@ export function installAdaptive(
       name: "history_search",
       label: "Search Project History",
       exposure: "model-only",
-      description: "Search unified project history (O+G+J: observations/knowledge, git commits/markdown, session logs) with source-balanced BM25 and rerank=none.",
+      description: "Search unified project history (current knowledge/observations, memory revisions with diffs, file checkpoint deltas, git commits/markdown, session histories) with explicit source selection, source-balanced BM25 and rerank=none.",
       parameters: {
         type: "object",
         properties: {
           query: { type: "string", minLength: 1 },
-          sources: { type: "array", items: { type: "string", enum: ["observation", "knowledge", "git", "markdown", "session"] } },
+          sources: { type: "array", items: { type: "string", enum: ["observation", "knowledge", "memory_revision", "file", "git", "markdown", "session"] } },
           limit: { type: "integer", minimum: 1, maximum: 30 },
         },
         required: ["query"],
@@ -918,7 +924,7 @@ export function installAdaptive(
       name: "history_read",
       label: "Read History Segment",
       exposure: "model-only",
-      description: "Read a project history segment by segmentId with bounded authorized +/-1 neighbor segments for session entries.",
+      description: "Read a project history segment by segmentId with bounded authorized +/-1 neighbor segments for session entries. Live authorization is rechecked; memory revisions report current/changed validity rather than silently jumping versions.",
       parameters: {
         type: "object",
         properties: {
@@ -944,15 +950,32 @@ export function installAdaptive(
         cwd: ctx.cwd,
         ...(host.baseDir ? { baseDir: host.baseDir } : {}),
       });
-      if (options.projectHistoryIndex && paths.historyIndexPath) {
-        historyIndex?.close();
-        historyIndex = new ProjectHistoryIndex({
-          indexPath: paths.historyIndexPath,
-          cwd: paths.cwd,
-          projectId: paths.projectId,
-          ...(memoryStore ? { memoryStore } : {}),
-          sessionsDir: join(agentDir(), "sessions"),
+      historyIndex?.close();
+      historyIndex = undefined;
+      fileHistory?.close();
+      fileHistory = undefined;
+      if (memoryEnabled) {
+        memoryStore?.close();
+        memoryStore = new MemoryStore(paths.memoryDbPath);
+        retrieval = new MemoryRetrieval(memoryStore, diagnostics);
+        indexer = new DeterministicIndexer(memoryStore, paths.projectId, {
+          indexObservations: options.indexObservations,
         });
+        aggregation = new MemoryAggregation(memoryStore, paths.projectId);
+        recall = new MemoryRecall(memoryStore);
+      }
+      if (options.projectHistoryIndex) {
+        fileHistory = new ProjectHistoryStore({ cwd: paths.cwd, paths });
+        if (paths.historyIndexPath) {
+          historyIndex = new ProjectHistoryIndex({
+            indexPath: paths.historyIndexPath,
+            cwd: paths.cwd,
+            projectId: paths.projectId,
+            ...(memoryStore ? { memoryStore } : {}),
+            fileHistory,
+            sessionsDir: join(agentDir(), "sessions"),
+          });
+        }
       }
       declaredChecks = loadDeclaredProjectChecks(paths.cwd, paths.externalChecksPath || undefined);
       observer = new ActionObserver(paths.cwd);
@@ -996,9 +1019,20 @@ export function installAdaptive(
       if (brief) notices.push(brief);
     }
     if (notices.length > 0) {
+      // Keep recalled memory before the initiating user turn, never as the last
+      // user message: Pi converts custom/recall messages to user role, and a
+      // downstream router must not mistake injected notes for the user's task.
+      let insertAt = msgs.length;
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        if ((msgs[i] as { role?: unknown })?.role === "user") {
+          insertAt = i;
+          break;
+        }
+      }
       msgs = [
-        ...msgs,
+        ...msgs.slice(0, insertAt),
         { role: "user", content: notices.join("\n\n"), timestamp: Date.now() },
+        ...msgs.slice(insertAt),
       ];
     }
     return { messages: msgs };
@@ -1167,6 +1201,7 @@ export function installAdaptive(
     const interrupted = rootMeter.interrupt(activeTaskId, "shutdown");
     if (interrupted) trace.record(interrupted);
     historyIndex?.close();
+    fileHistory?.close();
     memoryStore?.close();
   };
 

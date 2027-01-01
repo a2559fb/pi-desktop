@@ -3,6 +3,7 @@ import { agentDir } from "./config.ts";
 import { ProjectHistoryIndex, type HistorySearchResult } from "./adaptive/history-index.ts";
 import { MemoryStore, type MemoryAccessContext } from "./adaptive/memory-store.ts";
 import { resolveAdaptivePaths, type ResolvedAdaptivePaths } from "./adaptive/paths.ts";
+import { ProjectHistoryStore } from "./project-history.ts";
 
 /**
  * Shared external SQLite FTS5 memory & project history retrieval layer used by
@@ -11,8 +12,10 @@ import { resolveAdaptivePaths, type ResolvedAdaptivePaths } from "./adaptive/pat
 export class SharedProjectMemory {
   readonly paths: ResolvedAdaptivePaths;
   readonly #store?: MemoryStore;
+  readonly #fileHistory?: ProjectHistoryStore;
   readonly #history?: ProjectHistoryIndex;
   #indexBuilt = false;
+  #indexToken = "";
   #disposed = false;
 
   constructor(options: { cwd: string; baseDir?: string; sessionsDir?: string }) {
@@ -22,12 +25,19 @@ export class SharedProjectMemory {
     });
     try {
       this.#store = new MemoryStore(this.paths.memoryDbPath);
+      try {
+        this.#fileHistory = new ProjectHistoryStore({ cwd: this.paths.cwd, paths: this.paths });
+      } catch {
+        this.#store.close();
+        this.#store = undefined;
+      }
       if (this.paths.historyIndexPath) {
         this.#history = new ProjectHistoryIndex({
           indexPath: this.paths.historyIndexPath,
           cwd: this.paths.cwd,
           projectId: this.paths.projectId,
           memoryStore: this.#store,
+          ...(this.#fileHistory ? { fileHistory: this.#fileHistory } : {}),
           sessionsDir: options.sessionsDir ?? join(agentDir(), "sessions"),
         });
       }
@@ -66,9 +76,19 @@ export class SharedProjectMemory {
         this.#ctx(input.sessionId),
       );
       this.#indexBuilt = false;
+      this.#indexToken = "";
     } catch {
       // Mirroring is best-effort; never fail a native branch note write.
     }
+  }
+
+  #refreshIndex(): void {
+    if (this.#disposed || !this.#history) return;
+    const token = `${this.#store?.indexRevision ?? 0}|${this.#fileHistory?.revision() ?? ""}`;
+    if (this.#indexBuilt && token === this.#indexToken) return;
+    this.#history.rebuild();
+    this.#indexBuilt = true;
+    this.#indexToken = token;
   }
 
   searchProject(query: string, limit = 8): HistorySearchResult {
@@ -76,10 +96,7 @@ export class SharedProjectMemory {
       return { status: "unavailable", rerank: "none", hits: [] };
     }
     try {
-      if (!this.#indexBuilt) {
-        this.#history.rebuild();
-        this.#indexBuilt = true;
-      }
+      this.#refreshIndex();
       return this.#history.search(query, this.#ctx(), { limit });
     } catch {
       return { status: "unavailable", rerank: "none", hits: [] };
@@ -90,10 +107,7 @@ export class SharedProjectMemory {
     if (this.#disposed || !this.#history) {
       throw new Error("Project history index is unavailable");
     }
-    if (!this.#indexBuilt) {
-      this.#history.rebuild();
-      this.#indexBuilt = true;
-    }
+    this.#refreshIndex();
     const res = this.#history.readSegment(segmentId, this.#ctx(), neighborRadius);
     if (res.status !== "ok" || !res.segment) {
       throw new Error(`Project segment not found: ${segmentId}`);
@@ -111,6 +125,7 @@ export class SharedProjectMemory {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#history?.close();
+    this.#fileHistory?.close();
     this.#store?.close();
   }
 }

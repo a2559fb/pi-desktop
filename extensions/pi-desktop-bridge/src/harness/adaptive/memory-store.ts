@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MemoryAuthorityError } from "./errors.ts";
+import { computeDiff } from "../diff.ts";
 import type { Evaluation } from "./telemetry.ts";
 
 export type MemoryKind =
@@ -798,6 +799,19 @@ export class MemoryStore {
       createdAt: Number(row.created_at),
       ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
     }));
+  }
+
+  /** Returns a deterministic line diff between two stored revisions of a record. */
+  revisionDiff(recordId: string, fromRevision: number, toRevision: number): string | undefined {
+    const revisions = this.listRevisions(recordId);
+    const from = revisions.find((entry) => entry.revision === fromRevision);
+    const to = revisions.find((entry) => entry.revision === toRevision);
+    if (!from || !to) return undefined;
+    return computeDiff(
+      `${from.title}\n${from.body}`,
+      `${to.title}\n${to.body}`,
+      `memory/${recordId}`,
+    ).patch;
   }
 
   listAuthorizedRecords(

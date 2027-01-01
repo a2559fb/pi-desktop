@@ -68,6 +68,8 @@ RPC 传输层（[rpc_client.rs](../src/rpc_client.rs)）严格以 LF（`\n`）�
 | `globalMcp` | `~/.pi/agent/mcp.json` | 全局 MCP 服务器定义 |
 | `desktop` | `~/.pi/agent/pi-desktop.json` | 主题、字号缩放、空闲进程上限、固定项目、自定义 `pi` 路径与 `statusBar` |
 | `harness` / `projectHarness` | `~/.pi/agent/pi-harness.json` | 全局扩展能力、审批与模型分工；项目覆盖角色、思考强度、提示词、技能与权限预设（询问、允许、拒绝规则及附加目录与全局相加） |
+| 项目历史与记忆 | `<PI_CODING_AGENT_DIR>/pi-adaptive/projects/<storageKey>/memory.sqlite` | 外部项目数据库：记忆、修订与来源边界、文件检查点提交及内容寻址 diff 对象；不写入业务仓库，路径落在工作区或为符号链接时回退安全模式 |
+| 项目历史索引 | `<PI_CODING_AGENT_DIR>/pi-adaptive/projects/<storageKey>/history-index.sqlite` | 可重建的只读派生索引：按来源索引当前知识/观测、记忆修订 diff、文件检查点 diff、Git/文档与 Pi 会话链，原子重建并保留来源均衡 |
 | `projectSettings` | `<cwd>/.pi/settings.json` | 项目级模型、交互、压缩、重试、传输与扩展覆盖 |
 | `projectMcp` | `<cwd>/.pi/mcp.json` | 项目级 MCP 服务器定义 |
 

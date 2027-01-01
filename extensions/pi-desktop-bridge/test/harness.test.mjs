@@ -191,6 +191,48 @@ test("file checkpoints: conflict, cancel, reverse, native tree and fork; no cont
   assert.deepEqual(notifications, []);
 });
 
+test("file checkpoints persist diff objects and expose patches while keeping session refs content-free", async t => {
+  const { ctx, cwd, pi, events, entries, append } = harness(t);
+  const file = join(cwd, "notes.txt");
+  writeFileSync(file, "alpha\nbeta\ngamma\n");
+  const run = installHistory(pi);
+  events.turn_start();
+  await events.tool_call({ toolName: "edit", toolCallId: "e1", input: { path: "notes.txt" } }, ctx);
+  writeFileSync(file, "alpha\nbeta changed\ngamma\ndelta\n");
+  events.tool_execution_end({ toolCallId: "e1", isError: false });
+  const first = await events.turn_end({ entries: [] }, ctx);
+  const firstEntry = first.entries[0];
+  append(firstEntry);
+  events.turn_start();
+  await events.tool_call({ toolName: "edit", toolCallId: "e2", input: { path: "notes.txt" } }, ctx);
+  writeFileSync(file, "alpha\nbeta changed again\ngamma\ndelta\n");
+  events.tool_execution_end({ toolCallId: "e2", isError: false });
+  const second = await events.turn_end({ entries: [] }, ctx);
+  const secondEntry = second.entries[0];
+  append(secondEntry);
+  assert.doesNotMatch(JSON.stringify(entries), /beta changed|notes\.txt|alpha/);
+
+  const { ProjectHistoryStore } = await import("../src/harness/project-history.ts");
+  const store = new ProjectHistoryStore({ cwd });
+  t.after(() => store.close());
+  const commit1 = store.getCommit(firstEntry.data.key);
+  const commit2 = store.getCommit(secondEntry.data.key);
+  assert.ok(commit1 && commit2);
+  assert.match(commit1.changes[0].patch, /-beta/);
+  assert.match(commit1.changes[0].patch, /\+beta changed/);
+  assert.match(commit2.changes[0].patch, /-beta changed/);
+  assert.match(commit2.changes[0].patch, /\+beta changed again/);
+  const secondRow = store.db.prepare("SELECT format, base_hash FROM history_file_objects WHERE hash = ?").get(commit2.changes[0].afterHash);
+  assert.equal(secondRow.format, "diff");
+  assert.equal(secondRow.base_hash, commit2.changes[0].beforeHash);
+  assert.equal(store.getContent(commit2.changes[0].afterHash).toString("utf8"), "alpha\nbeta changed again\ngamma\ndelta\n");
+
+  const shown = await run(ctx, "show", secondEntry.id);
+  assert.match(shown, /\+beta changed again/);
+  assert.match(await run(ctx, "list"), /notes\.txt \(\+\d+ -\d+\)/);
+  assert.equal(readFileSync(file, "utf8"), "alpha\nbeta changed again\ngamma\ndelta\n");
+});
+
 test("permission presets default to balanced and validate simplified config", t => {
   const { agent } = harness(t);
   assert.deepEqual(parseHarness({}).permissions, {
@@ -1996,6 +2038,25 @@ test("shared tree-memory mirrors branch notes to project FTS5 and supports proje
 
   const allScope = await tools.branch_search.execute("s2", { query: "zircon", scope: "all" }, undefined, undefined, ctx);
   assert.match(allScope.content[0].text, /zircon/);
+
+  const { ProjectHistoryStore } = await import("../src/harness/project-history.ts");
+  const historyStore = new ProjectHistoryStore({ cwd, baseDir });
+  historyStore.createCommit({
+    workspace: cwd,
+    reason: "checkpoint",
+    changes: [{
+      file: join(cwd, "guide.md"),
+      before: { content: Buffer.from("# Guide\n\nold unifiedfiletoken\n"), mode: 0o600 },
+      after: { content: Buffer.from("# Guide\n\nnew unifiedfiletoken\n"), mode: 0o600 },
+    }],
+  });
+  historyStore.close();
+  const fileScope = await tools.branch_search.execute("s3", { query: "unifiedfiletoken", scope: "project" }, undefined, undefined, ctx);
+  assert.match(fileScope.content[0].text, /\[project:file project:[^\]]+\]/);
+  const fileMatch = /\[project:file project:([^\]]+)\]/.exec(fileScope.content[0].text);
+  assert.ok(fileMatch);
+  const fileSegment = await tools.branch_read.execute("r2", { id: `project:${fileMatch[1]}` }, undefined, undefined, ctx);
+  assert.match(fileSegment.content[0].text, /\+new unifiedfiletoken/);
 });
 
 test("spill store offloads oversized tool outputs, paginates via branch_read, and never persists secrets", async t => {

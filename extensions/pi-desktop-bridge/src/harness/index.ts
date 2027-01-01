@@ -119,7 +119,10 @@ export function installHarness(
         })),
       };
     }
-    if (history && action === "history:revert" && input) return {text: await history(ctx, "revert", input, t)};
+    if (history && action.startsWith("history:")) {
+      const op = action.slice("history:".length);
+      if (["list", "show", "diff", "revert"].includes(op)) return { text: await history(ctx, op, input, t) };
+    }
     throw new Error(t("Unavailable. Check global settings and project trust.", "功能不可用，请检查全局设置与项目信任。"));
   };
 }
