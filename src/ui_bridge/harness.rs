@@ -450,6 +450,19 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
         };
         return Ok(json!({"models": {"adaptive": {(field): val}}}));
     }
+    if key == "permissions.enabled" {
+        if project {
+            return Err(tr(
+                "Tool approvals can only be enabled or disabled globally",
+                "工具审批总开关仅可在全局设置中修改",
+            )
+            .to_string());
+        }
+        if !matches!(text, "true" | "false") {
+            return Err(tr("Invalid permissions.enabled", "无效的权限管理开关").to_string());
+        }
+        return Ok(json!({"permissions": {"enabled": text == "true"}}));
+    }
     if key == "permissions.preset" {
         let value = if project && text == "inherit" {
             Value::Null
@@ -1047,6 +1060,16 @@ mod tests {
 
     #[test]
     fn permission_patch_validates_global_and_project_scope() {
+        assert_eq!(
+            patch(false, "permissions.enabled", "true").unwrap(),
+            json!({"permissions": {"enabled": true}})
+        );
+        assert_eq!(
+            patch(false, "permissions.enabled", "false").unwrap(),
+            json!({"permissions": {"enabled": false}})
+        );
+        assert!(patch(false, "permissions.enabled", "yes").is_err());
+        assert!(patch(true, "permissions.enabled", "true").is_err());
         assert_eq!(
             patch(false, "permissions.preset", "strict").unwrap(),
             json!({"permissions": {"preset": "strict"}})
