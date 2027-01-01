@@ -5757,7 +5757,7 @@ async fn handle_ui_command(
             let _ = cmd_tx.send(UiCommand::OpenProject(Some(root)));
         }
         UiCommand::ProjectSettingsRemoveFolder(path) => {
-            let removed = {
+            let removed_root = {
                 let mut st = state.lock().await;
                 let cwd = st.project_settings_cwd.trim().to_string();
                 let root = st.projects.root(&cwd).to_string();
@@ -5768,18 +5768,23 @@ async fn handle_ui_command(
                     || st.projects.0.get(&path).and_then(|p| p.parent.as_deref())
                         != Some(root.as_str())
                 {
-                    false
+                    None
                 } else {
+                    let old_effective = st.project_settings_effective_cwd();
                     if let Some(p) = st.projects.0.get_mut(&path) {
                         p.parent = None;
                     }
                     st.refresh_project_workspaces();
-                    true
+                    let effective_changed = st.project_settings_effective_cwd() != old_effective;
+                    Some((root, effective_changed))
                 }
             };
-            if removed {
+            if let Some((root, effective_changed)) = removed_root {
                 save_projects(ui, pool, state).await;
                 sync_project_settings(ui, state).await;
+                if effective_changed {
+                    reload_project_settings_config(ui, pool, state, root);
+                }
             }
         }
         UiCommand::ProjectSettingsDeleteProject => {
@@ -6370,6 +6375,53 @@ async fn save_project_settings_patch(
             }
             Err(e) => {
                 set_settings_error(&ui_c, format!("{}: {e}", tr("Save failed", "保存失败"))).await;
+            }
+        }
+    });
+}
+
+fn reload_project_settings_config(
+    ui: &Weak<MainWindow>,
+    pool: &Arc<SessionPool>,
+    state: &Arc<Mutex<AppState>>,
+    root: String,
+) {
+    let pool_c = pool.clone();
+    let state_c = state.clone();
+    let ui_c = ui.clone();
+    tokio::spawn(async move {
+        let effective_cwd = {
+            let st = state_c.lock().await;
+            if st.project_settings_cwd.trim() != root {
+                return;
+            }
+            st.project_settings_effective_cwd()
+        };
+        match pool_c.fetch_config(Some(&effective_cwd)).await {
+            Ok(cfg) => {
+                let is_same = {
+                    let mut st = state_c.lock().await;
+                    let same = st.project_settings_cwd.trim() == root
+                        && st.project_settings_effective_cwd() == effective_cwd;
+                    if same {
+                        st.project_config = cfg;
+                    }
+                    same
+                };
+                if is_same {
+                    set_settings_error(&ui_c, "").await;
+                    sync_project_settings(&ui_c, &state_c).await;
+                }
+            }
+            Err(e) => {
+                set_settings_error(
+                    &ui_c,
+                    format!(
+                        "{}: {e}",
+                        tr("Failed to load project settings", "加载项目设置失败")
+                    ),
+                )
+                .await;
             }
         }
     });

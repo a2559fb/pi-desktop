@@ -2159,8 +2159,11 @@ impl AppState {
         for root in roots {
             let folders = self.projects.folders(&root);
             let workspace = crate::workspace::workspace_path(&base, &root);
-            if folders.len() > 1 || workspace.exists() {
+            if folders.len() > 1 {
                 let _ = crate::workspace::sync_workspace(&workspace, &root, &folders);
+                self.projects
+                    .register_workspace(&workspace.to_string_lossy(), &root);
+            } else if workspace.exists() {
                 self.projects
                     .register_workspace(&workspace.to_string_lossy(), &root);
             }
@@ -2169,9 +2172,10 @@ impl AppState {
 
     /// Returns the effective working directory used for a project path.
     ///
-    /// Single-folder projects keep using their real folder path; multi-folder
-    /// projects use the aggregate workspace directory so Pi sees all folders in
-    /// one working directory.
+    /// Single-folder projects always keep using their real folder path, even if
+    /// a stale aggregate workspace directory is still present on disk. Existing
+    /// workspaces remain registered as aliases so historical sessions still
+    /// resolve to their project.
     pub fn effective_project_cwd(&self, cwd: &str) -> String {
         let trimmed = cwd.trim();
         if trimmed.is_empty() || self.is_conversations_cwd(trimmed) {
@@ -2179,9 +2183,10 @@ impl AppState {
         }
         let root = self.projects.root(trimmed).to_string();
         let folders = self.projects.folders(&root);
-        let workspace = crate::workspace::workspace_path(&self.workspaces_dir(), &root);
-        if folders.len() > 1 || workspace.exists() {
-            workspace.to_string_lossy().into_owned()
+        if folders.len() > 1 {
+            crate::workspace::workspace_path(&self.workspaces_dir(), &root)
+                .to_string_lossy()
+                .into_owned()
         } else {
             root
         }

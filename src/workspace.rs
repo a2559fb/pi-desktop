@@ -340,6 +340,13 @@ mod tests {
         assert!(Path::new(&effective).join("root").is_dir());
         assert!(Path::new(&effective).join("extra").is_dir());
         assert!(!Path::new(&effective).join(".git").exists());
+
+        state.projects.0.get_mut(&extra_str).unwrap().parent = None;
+        state.refresh_project_workspaces();
+        assert_eq!(state.effective_project_cwd(&root_str), root_str);
+        assert_eq!(state.effective_project_cwd(&effective), root_str);
+        assert_eq!(state.projects.root(&effective), root_str.as_str());
+        assert!(state.projects.is_alias(&effective));
         let _ = fs::remove_dir_all(&temp);
     }
 
