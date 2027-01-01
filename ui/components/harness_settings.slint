@@ -5,7 +5,7 @@ import { SectionCard, ToggleSwitch, FlatSelect, FlatInput, FlatTextArea, ActionB
 export struct HarnessSettings {
     switches: [SettingToggleItem], roles: [WorkbenchRow],
     permission-preset: string,
-    permission-allow: [WorkbenchRow], permission-deny: [WorkbenchRow],
+    permission-ask: [WorkbenchRow], permission-allow: [WorkbenchRow], permission-deny: [WorkbenchRow], permission-directories: [WorkbenchRow],
     mode: string, limit: string, policy: string, compaction: string,
     custom: bool, prompt: string, skills: string, templates: string, disabled: string,
     invalid: bool, quota: bool, history: bool, terminal: bool, tabs: [WorkbenchRow],
@@ -256,6 +256,7 @@ component PermissionRuleEditor inherits VerticalLayout {
     in property <[WorkbenchRow]> entries;
     in property <bool> project: false;
     in property <bool> deny: false;
+    in property <bool> directories: false;
     callback save(string, string);
     in-out property <string> kind: "tool";
     in-out property <string> draft: "";
@@ -324,7 +325,7 @@ component PermissionRuleEditor inherits VerticalLayout {
                             icon-size: Theme.icon-sm;
                             icon: @image-url("../../assets/icons/x.svg");
                             tooltip: @tr("Remove rule");
-                            clicked => { root.save("permissions.list.remove." + (root.deny ? "deny" : "allow"), entry.value); }
+                            clicked => { root.save("permissions.list.remove." + (root.directories ? "directories" : (root.deny ? "deny" : "allow")), entry.value); }
                         }
                     }
                 }
@@ -333,7 +334,7 @@ component PermissionRuleEditor inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: Theme.space-sm;
-        FlatSelect {
+        if !root.directories : FlatSelect {
             width: 138px;
             options: ["tool", "bash", "powershell", "path", "custom"];
             current-value <=> root.kind;
@@ -341,10 +342,10 @@ component PermissionRuleEditor inherits VerticalLayout {
         draft-input := FlatInput {
             horizontal-stretch: 1;
             text <=> root.draft;
-            placeholder: root.kind == "tool" ? @tr("Tool name, e.g. web_search") : root.kind == "bash" || root.kind == "powershell" ? @tr("Command glob, e.g. git status*") : root.kind == "path" ? @tr("Path glob, e.g. src/** or ../shared/**") : @tr("Full rule, e.g. read:docs/**");
+            placeholder: root.directories ? @tr("Directory path, e.g. ~/shared or ../shared") : root.kind == "tool" ? @tr("Tool name, e.g. web_search") : root.kind == "bash" || root.kind == "powershell" ? @tr("Command glob, e.g. git status*") : root.kind == "path" ? @tr("Path glob, e.g. src/** or ../shared/**") : @tr("Full rule, e.g. read:docs/**");
             accepted(value) => {
                 if value != "" {
-                    root.save("permissions.list.add." + (root.deny ? "deny" : "allow"), (root.kind == "custom" ? "" : root.kind + ":") + value);
+                    root.save("permissions.list.add." + (root.directories ? "directories" : (root.deny ? "deny" : "allow")), root.directories ? value : (root.kind == "custom" ? "" : root.kind + ":") + value);
                     root.draft = "";
                 }
             }
@@ -359,7 +360,7 @@ component PermissionRuleEditor inherits VerticalLayout {
             btn-height: Theme.control-md;
             clicked => {
                 if root.draft != "" {
-                    root.save("permissions.list.add." + (root.deny ? "deny" : "allow"), (root.kind == "custom" ? "" : root.kind + ":") + root.draft);
+                    root.save("permissions.list.add." + (root.directories ? "directories" : (root.deny ? "deny" : "allow")), root.directories ? root.draft : (root.kind == "custom" ? "" : root.kind + ":") + root.draft);
                     root.draft = "";
                 }
             }
@@ -374,7 +375,7 @@ export component HarnessPermissionsCard inherits VerticalLayout {
     spacing: Theme.space-xl;
     SectionCard {
         title: root.project ? @tr("Project permission overrides") : @tr("Tool permissions");
-        subtitle: root.project ? @tr("Project lists add to the global lists.") : @tr("Presets control approvals; lists apply independently.");
+        subtitle: root.project ? @tr("Project lists add to the global lists.") : @tr("Presets control routine approvals; rules and directories refine them.");
         if !root.project : CapabilityToggle { label: @tr("Tool approvals"); enabled: root.data.permissions-enabled; toggled(v) => { root.save("permissions.enabled", v ? "true" : "false"); } }
         if root.project || root.data.permissions-enabled : VerticalLayout {
             spacing: Theme.space-sm;
@@ -387,18 +388,25 @@ export component HarnessPermissionsCard inherits VerticalLayout {
                     tooltip: root.data.permission-preset == "inherit"
                         ? @tr("Inherit follows the global permission preset.")
                         : (root.data.permission-preset == "strict"
-                            ? @tr("Strict: deny high-risk actions; ask before changes and external reads; block external writes.")
+                            ? @tr("Strict: deny high-risk actions; ask before changes and reads outside permitted directories; block outside writes.")
                             : (root.data.permission-preset == "permissive"
-                                ? @tr("Permissive: allow all operations except protected credentials and deny-list matches.")
-                                : @tr("Balanced: ask before high-risk actions and external writes; allow routine workspace work.")));
+                                ? @tr("Permissive: allow operations except protected credentials, deny rules and ask rules.")
+                                : @tr("Balanced: ask before high-risk actions and writes outside permitted directories; allow routine permitted-directory work.")));
                     options: root.project ? ["inherit", "strict", "balanced", "permissive"] : ["strict", "balanced", "permissive"];
                     current-value: root.data.permission-preset;
                     selected(v) => { root.save("permissions.preset", v); }
                 }
             }
             PermissionRuleEditor {
+                title: @tr("Ask rules");
+                description: @tr("Always ask for matching operations, even when the preset or an allowlist entry would permit them. Deny rules still win; each prompt can be approved once or for the session.");
+                entries: root.data.permission-ask;
+                project: root.project;
+                save(key, value) => { root.save(key, value); }
+            }
+            PermissionRuleEditor {
                 title: @tr("Allowlist");
-                description: @tr("Allow matching operations before presets run. Protected credentials remain blocked. Add a tool name to allow that tool, or command and path globs to allow specific operations.");
+                description: @tr("Allow matching operations before presets run. Protected credentials, deny rules and ask rules still take precedence. Add a tool name to allow that tool, or command and path globs to allow specific operations.");
                 entries: root.data.permission-allow;
                 project: root.project;
                 save(key, value) => { root.save(key, value); }
@@ -409,6 +417,14 @@ export component HarnessPermissionsCard inherits VerticalLayout {
                 entries: root.data.permission-deny;
                 project: root.project;
                 deny: true;
+                save(key, value) => { root.save(key, value); }
+            }
+            PermissionRuleEditor {
+                title: @tr("Additional directories");
+                description: @tr("Treat listed directories like the workspace for routine access. Ask rules, deny rules, protected credentials and high-risk operations still apply.");
+                entries: root.data.permission-directories;
+                project: root.project;
+                directories: true;
                 save(key, value) => { root.save(key, value); }
             }
         }

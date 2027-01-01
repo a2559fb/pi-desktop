@@ -194,7 +194,7 @@ test("file checkpoints: conflict, cancel, reverse, native tree and fork; no cont
 test("permission presets default to balanced and validate simplified config", t => {
   const { agent } = harness(t);
   assert.deepEqual(parseHarness({}).permissions, {
-    enabled: true, preset: "balanced", allow: [], deny: [],
+    enabled: true, preset: "balanced", ask: [], allow: [], deny: [], directories: [],
   });
   for (const preset of ["strict", "balanced", "permissive"]) {
     assert.equal(parseHarness({ permissions: { preset } }).permissions.preset, preset);
@@ -205,6 +205,8 @@ test("permission presets default to balanced and validate simplified config", t 
   assert.equal(parsePolicyRule("path:../outside/**").pathMode, true);
   assert.throws(() => parseHarness({ permissions: { preset: "sometimes" } }));
   assert.throws(() => parseHarness({ permissions: { allow: ["x\u0001"] } }));
+  assert.throws(() => parseHarness({ permissions: { ask: [""] } }));
+  assert.throws(() => parseHarness({ permissions: { directories: [42] } }));
   assert.equal(existsSync(join(agent, "pi-harness.json")), false);
 });
 
@@ -275,27 +277,40 @@ test("allow and deny lists replace tool rules with explicit precedence", async t
 
 test("project permissions override preset, add lists to global lists and reset to inherit", t => {
   const { cwd, dir } = harness(t);
-  patchHarness({ permissions: { preset: "balanced", allow: ["bash:echo global"], deny: ["bash:rm *"] } });
-  patchProject(cwd, { workspace: { terminal: true }, permissions: { enabled: false, preset: "permissive", allow: ["write:../outside/**"], deny: ["bash:git push *"] } });
+  patchHarness({ permissions: { preset: "balanced", ask: ["bash:git push*"], allow: ["bash:echo global"], deny: ["bash:rm *"], directories: ["~/shared"] } });
+  patchProject(cwd, { workspace: { terminal: true }, permissions: { enabled: false, preset: "permissive", ask: ["bash:npm publish*"], allow: ["write:../outside/**"], deny: ["bash:git push *"], directories: ["../shared"] } });
   const { effective, local } = harnessLayers(cwd);
   assert.equal(effective.workspace.terminal, false);
   assert.equal(effective.permissions.enabled, true);
   assert.equal(effective.permissions.preset, "permissive");
+  assert.deepEqual(effective.permissions.ask, ["bash:git push*", "bash:npm publish*"]);
   assert.deepEqual(effective.permissions.allow, ["bash:echo global", "write:../outside/**"]);
   assert.deepEqual(effective.permissions.deny, ["bash:rm *", "bash:git push *"]);
+  assert.deepEqual(effective.permissions.directories, ["~/shared", "../shared"]);
+  assert.deepEqual(local.permissions.ask, ["bash:npm publish*"]);
   assert.deepEqual(local.permissions.allow, ["write:../outside/**"]);
+  assert.deepEqual(local.permissions.directories, ["../shared"]);
   assert.equal(harnessLayers(dir).effective.permissions.preset, "balanced");
-  patchProject(cwd, { permissions: { preset: null, allow: null, deny: null } });
+  patchProject(cwd, { permissions: { preset: null, ask: null, allow: null, deny: null, directories: null } });
   const reset = harnessLayers(cwd).effective.permissions;
   assert.equal(reset.preset, "balanced");
+  assert.deepEqual(reset.ask, ["bash:git push*"]);
   assert.deepEqual(reset.allow, ["bash:echo global"]);
   assert.deepEqual(reset.deny, ["bash:rm *"]);
+  assert.deepEqual(reset.directories, ["~/shared"]);
   addPermissionEntry(cwd, "project", "allow", "bash:echo project");
+  updatePermissionEntry(cwd, "project", "ask", "bash:npm publish*");
+  updatePermissionEntry(cwd, "project", "directories", "../shared");
   addPermissionEntry(cwd, "global", "deny", "write:../secret/**");
   addPermissionEntry(cwd, "global", "deny", "write:../secret/**");
+  updatePermissionEntry(cwd, "global", "ask", "bash:git push*");
   const updated = harnessLayers(cwd).effective.permissions;
+  assert.deepEqual(updated.ask, ["bash:git push*", "bash:npm publish*"]);
   assert.deepEqual(updated.allow, ["bash:echo global", "bash:echo project"]);
   assert.deepEqual(updated.deny, ["bash:rm *", "write:../secret/**"]);
+  assert.deepEqual(updated.directories, ["~/shared", "../shared"]);
+  updatePermissionEntry(cwd, "project", "directories", "../shared", true);
+  assert.deepEqual(harnessLayers(cwd).effective.permissions.directories, ["~/shared"]);
 
   patchHarness({ permissions: { list: { allow: { action: "add", entry: "bash:git status*" } } } });
   patchHarness({ permissions: { list: { allow: { action: "add", entry: "bash:git status*" } } } });
@@ -312,6 +327,63 @@ test("project permissions override preset, add lists to global lists and reset t
   assert.deepEqual(harnessLayers(cwd).config.permissions.allow, ["bash:git status*"]);
 });
 
+test("ask rules outrank allow and presets, and additional directories only widen routine access", async t => {
+  const { cwd, dir } = harness(t);
+  const shared = join(dir, "shared");
+  mkdirSync(shared);
+  writeFileSync(join(shared, ".env"), "SECRET=1");
+  writeFileSync(join(shared, "auth.json"), "{}");
+  const base = { enabled: true, preset: "balanced", ask: [], allow: [], deny: [], directories: [] };
+  const decide = (tool, input, opts = base) => evaluatePermission(opts, cwd, tool, input);
+  assert.equal((await decide("write", { path: "../shared/new.txt", content: "x" })).decision, "ask");
+  const withDir = { ...base, directories: ["../shared"] };
+  assert.equal((await decide("write", { path: "../shared/new.txt", content: "x" }, withDir)).decision, "allow");
+  assert.equal((await decide("bash", { command: "cat ../shared/auth.json" }, withDir)).decision, "deny");
+  assert.equal((await decide("read", { path: "../shared/.env" }, withDir)).decision, "ask");
+  assert.equal((await decide("bash", { command: "rm -rf ../shared/out" }, { ...withDir, preset: "strict" })).decision, "ask");
+  const asked = { ...withDir, ask: ["path:../shared/private/**"], allow: ["path:../shared/**"] };
+  const askResult = await decide("write", { path: "../shared/private/a.txt", content: "x" }, asked);
+  assert.equal(askResult.decision, "ask");
+  assert.match(askResult.reason, /Ask rule matched/);
+  assert.equal(askResult.canPersist, false);
+  assert.equal((await decide("write", { path: "../shared/private/a.txt", content: "x" }, { ...asked, deny: ["path:../shared/private/**"] })).decision, "deny");
+  const askPush = { ...base, preset: "permissive", ask: ["bash:git push*"], allow: ["bash:git push *"] };
+  assert.equal((await decide("bash", { command: "git push origin main" }, askPush)).decision, "ask");
+  assert.equal((await decide("bash", { command: "git status" }, askPush)).decision, "allow");
+  if (process.platform !== "win32") {
+    symlinkSync(shared, join(cwd, "shared-link"));
+    assert.equal((await decide("write", { path: "shared-link/new.txt", content: "x" }, withDir)).decision, "allow");
+    const privateDir = join(dir, "private");
+    mkdirSync(privateDir);
+    symlinkSync(privateDir, join(cwd, "escape"));
+    assert.equal((await decide("write", { path: "escape/new.txt", content: "x" }, withDir)).decision, "ask");
+  }
+});
+
+test("ask rules always prompt without misleading persistent allow choices and session grants cover the same operation", async t => {
+  const { ctx, pi, events, cwd } = harness(t);
+  const options = parseHarness({ permissions: { ask: ["bash:git push*"], directories: ["../shared"] } }).permissions;
+  installPermissions(pi, options);
+  let asks = 0;
+  let choiceIndex = 1;
+  const choicesSeen = [];
+  ctx.ui.select = async (_, choices) => { asks += 1; choicesSeen.push(choices); return choices[choiceIndex]; };
+  const request = (tool, input) => events.tool_call({ toolName: tool, input, parentToolCallId: "parent" }, ctx);
+  assert.equal(await request("bash", { command: "git push origin main" }), undefined);
+  assert.equal(asks, 1);
+  assert.equal(choicesSeen[0].length, 3);
+  assert.equal(await request("bash", { command: "git push origin main" }), undefined);
+  assert.equal(asks, 2);
+  assert.equal(await request("bash", { command: "git push origin other" }), undefined);
+  assert.equal(asks, 3);
+  choiceIndex = 2;
+  assert.equal(await request("bash", { command: "git push origin main" }), undefined);
+  assert.equal(choicesSeen[0].length, 3);
+  assert.equal(await request("bash", { command: "git push origin main" }), undefined);
+  assert.equal(asks, 4);
+  assert.equal(harnessLayers(cwd).effective.permissions.allow.length, 0);
+});
+
 test("approval prompts allow once, session grants and persistent project/global lists", async t => {
   const { ctx, pi, events, cwd } = harness(t);
   const options = parseHarness({ permissions: { enabled: true } }).permissions;
@@ -324,10 +396,11 @@ test("approval prompts allow once, session grants and persistent project/global 
   const request = (tool, input) => events.tool_call({ toolName: tool, input, parentToolCallId: "parent" }, ctx);
   assert.equal((await request("write", { path: "out.txt", content: "one" })), undefined);
   assert.equal(asks, 0);
-  // External write asks under balanced preset; session grant is exact and resets on tree change.
+  // External write asks under balanced preset; session grant follows the target,
+  // so later content changes to the same path do not ask again, and resets on tree change.
   assert.equal((await request("write", { path: "../outside/x", content: "one" })), undefined);
   assert.equal(asks, 1);
-  assert.equal(await request("write", { path: "../outside/x", content: "one" }), undefined);
+  assert.equal(await request("write", { path: "../outside/x", content: "two" }), undefined);
   assert.equal(asks, 1);
   assert.equal((await request("write", { path: "../outside/y", content: "one" })), undefined);
   assert.equal(asks, 2);
@@ -335,15 +408,23 @@ test("approval prompts allow once, session grants and persistent project/global 
   ctx.hasUI = false;
   assert.ok((await request("write", { path: "../outside/x", content: "one" })).block);
   ctx.hasUI = true;
+  // Shell session grants remain bound to the exact command.
+  answer = 2;
+  assert.equal(await request("bash", { command: "git push --force" }), undefined);
+  assert.equal(asks, 3);
+  assert.equal(await request("bash", { command: "git push --force" }), undefined);
+  assert.equal(asks, 3);
+  assert.equal(await request("bash", { command: "git push --force origin main" }), undefined);
+  assert.equal(asks, 4);
   // Always allow for this project writes an exact path rule and notifies the desktop.
   answer = 3;
   assert.equal((await request("write", { path: "../outside/p.txt", content: "one" })), undefined);
   let layers = harnessLayers(cwd);
   assert.ok(layers.effective.permissions.allow.includes("write:../outside/p.txt"));
   assert.ok(layers.local.permissions.allow.includes("write:../outside/p.txt"));
-  assert.equal(asks, 3);
+  assert.equal(asks, 5);
   assert.equal((await request("write", { path: "../outside/p.txt", content: "two" })), undefined);
-  assert.equal(asks, 3);
+  assert.equal(asks, 5);
   assert.ok(statuses.some(([key, text]) => key === "__pi_desktop__.event" && text.includes("permissions_changed")));
   // Always deny globally records a denylist entry and blocks the operation.
   answer = 6;

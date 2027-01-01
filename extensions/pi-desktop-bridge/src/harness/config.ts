@@ -38,8 +38,10 @@ export const defaults: HarnessOptions = {
   permissions: {
     enabled: true,
     preset: "balanced",
+    ask: [],
     allow: [],
     deny: [],
+    directories: [],
   },
   customize: { enabled: false, prompt: "", skillPaths: [], promptPaths: [], disabledSkills: [], compaction: "native" },
 };
@@ -91,8 +93,10 @@ export function parseHarness(raw: unknown): HarnessOptions {
   if (Object.values(models.efforts).some(v => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(v))) invalid("models.efforts");
   if (!["native", "manual", "confirm"].includes(customize.compaction)) invalid("customize.compaction");
   if (!["strict", "balanced", "permissive"].includes(permissions.preset)) invalid("permissions.preset");
-  if (![...permissions.allow, ...permissions.deny].every(v => typeof v === "string" && v.length > 0 && v.length <= 4000 && !/[\u0000-\u001f]/.test(v))) {
-    invalid("permissions.allow");
+  for (const kind of ["ask", "allow", "deny", "directories"] as const) {
+    if (!permissions[kind].every(v => typeof v === "string" && v.length > 0 && v.length <= 4000 && !/[\u0000-\u001f]/.test(v))) {
+      invalid(`permissions.${kind}`);
+    }
   }
   return config;
 }
@@ -131,12 +135,12 @@ function overrides(value: unknown): Dict {
   if (object(value.permissions)) {
     const source = value.permissions;
     const permissions: Dict = {};
-    for (const key of ["preset", "allow", "deny"]) {
+    for (const key of ["preset", "ask", "allow", "deny", "directories"]) {
       if (Object.hasOwn(source, key)) permissions[key] = source[key];
     }
     if (object(source.list)) {
       const list: Dict = {};
-      for (const kind of ["allow", "deny"]) {
+      for (const kind of ["ask", "allow", "deny", "directories"]) {
         const action = source.list[kind];
         if (object(action) && ["add", "remove"].includes(action.action as string) && typeof action.entry === "string") {
           list[kind] = { action: action.action, entry: action.entry };
@@ -158,10 +162,11 @@ export function harnessLayers(cwd?: string, raw = rawConfig()) {
   const local = rawLocal;
   const config = parseHarness(global);
   const effective = parseHarness(mergePreservingUnknown(global, local));
-  // Global and project allow/deny lists are additive. Explicit deny always wins
+  // Global and project rule lists are additive. Explicit deny always wins
   // during evaluation; project lists never erase a global safety rule.
-  effective.permissions.allow = [...new Set([...config.permissions.allow, ...effective.permissions.allow])];
-  effective.permissions.deny = [...new Set([...config.permissions.deny, ...effective.permissions.deny])];
+  for (const kind of ["ask", "allow", "deny", "directories"] as const) {
+    effective.permissions[kind] = [...new Set([...config.permissions[kind], ...effective.permissions[kind]])];
+  }
   const localAdaptive = (local.models as { adaptive?: { allowedResources?: unknown } } | undefined)?.adaptive;
   if (Array.isArray(localAdaptive?.allowedResources) && config.models.adaptive && effective.models.adaptive) {
     effective.models.adaptive.allowedResources = intersectAllowedResources(
@@ -183,8 +188,8 @@ function mergeSettings(prior: Dict, patch: Dict) {
 export function patchProject(cwd: string, patch: Dict) {
   if (object(patch.permissions) && object(patch.permissions.list)) {
     for (const [kind, value] of Object.entries(patch.permissions.list)) {
-      if (["allow", "deny"].includes(kind) && object(value) && ["add", "remove"].includes(value.action as string) && typeof value.entry === "string") {
-        updatePermissionEntry(cwd, "project", kind as "allow" | "deny", value.entry, value.action === "remove");
+      if (["ask", "allow", "deny", "directories"].includes(kind) && object(value) && ["add", "remove"].includes(value.action as string) && typeof value.entry === "string") {
+        updatePermissionEntry(cwd, "project", kind as PermissionListKind, value.entry, value.action === "remove");
       }
     }
     return;
@@ -201,13 +206,13 @@ export function patchProject(cwd: string, patch: Dict) {
 
 export function patchHarness(patch: Dict): HarnessOptions {
   const action = object(patch.permissions) && object(patch.permissions.list)
-    ? Object.entries(patch.permissions.list).find(([kind, value]) => ["allow", "deny"].includes(kind) && object(value))
+    ? Object.entries(patch.permissions.list).find(([kind, value]) => ["ask", "allow", "deny", "directories"].includes(kind) && object(value))
     : undefined;
   if (action) {
     const [kind, value] = action;
     const item = value as Dict;
     if (["add", "remove"].includes(item.action as string) && typeof item.entry === "string") {
-      updatePermissionEntry(process.cwd(), "global", kind as "allow" | "deny", item.entry, item.action === "remove");
+      updatePermissionEntry(process.cwd(), "global", kind as PermissionListKind, item.entry, item.action === "remove");
       return parseHarness(rawConfig());
     }
   }
@@ -217,10 +222,12 @@ export function patchHarness(patch: Dict): HarnessOptions {
   return next;
 }
 
+export type PermissionListKind = "ask" | "allow" | "deny" | "directories";
+
 export function updatePermissionEntry(
   cwd: string,
   scope: "project" | "global",
-  kind: "allow" | "deny",
+  kind: PermissionListKind,
   entry: string,
   remove = false,
 ): void {

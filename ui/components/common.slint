@@ -920,10 +920,10 @@ export component FlatSelect inherits Rectangle {
                             ? (opt == "inherit"
                                 ? @tr("Inherit follows the global permission preset.")
                                 : (opt == "strict"
-                                    ? @tr("Strict: deny high-risk actions; ask before changes and external reads; block external writes.")
+                                    ? @tr("Strict: deny high-risk actions; ask before changes and reads outside permitted directories; block outside writes.")
                                     : (opt == "permissive"
-                                        ? @tr("Permissive: allow all operations except protected credentials and deny-list matches.")
-                                        : @tr("Balanced: ask before high-risk actions and external writes; allow routine workspace work."))))
+                                        ? @tr("Permissive: allow operations except protected credentials, deny rules and ask rules.")
+                                        : @tr("Balanced: ask before high-risk actions and writes outside permitted directories; allow routine permitted-directory work."))))
                             : "";
                         height: Theme.control-md;
                         vertical-stretch: 0;

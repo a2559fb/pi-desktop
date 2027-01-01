@@ -2819,6 +2819,11 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     let mut permissions_harness = ui.get_harness();
     permissions_harness.permissions_enabled = true;
     permissions_harness.permission_preset = "balanced".into();
+    permissions_harness.permission_ask =
+        ModelRc::from(Rc::new(VecModel::from(vec![WorkbenchRow {
+            value: "bash:git push*".into(),
+            ..Default::default()
+        }])));
     permissions_harness.permission_allow = ModelRc::from(Rc::new(VecModel::from(vec![
         WorkbenchRow {
             value: "bash:git status*".into(),
@@ -2832,6 +2837,11 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
     permissions_harness.permission_deny =
         ModelRc::from(Rc::new(VecModel::from(vec![WorkbenchRow {
             value: "bash:rm -rf /*".into(),
+            ..Default::default()
+        }])));
+    permissions_harness.permission_directories =
+        ModelRc::from(Rc::new(VecModel::from(vec![WorkbenchRow {
+            value: "~/shared".into(),
             ..Default::default()
         }])));
     ui.set_harness(permissions_harness);

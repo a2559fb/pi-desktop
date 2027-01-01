@@ -14,8 +14,10 @@ export type PermissionPreset = "strict" | "balanced" | "permissive";
 export interface PermissionOptions {
   enabled: boolean;
   preset: PermissionPreset;
+  ask: string[];
   allow: string[];
   deny: string[];
+  directories: string[];
 }
 
 export const permissionPresets: PermissionPreset[] = ["strict", "balanced", "permissive"];
@@ -227,8 +229,33 @@ async function locateAccess(ctx: EvaluationContext, raw: string, access: "read" 
   };
 }
 
-async function evaluationContext(cwd: string): Promise<EvaluationContext> {
+async function resolvedDirectory(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return resolve(path);
+  }
+  const tail: string[] = [];
+  let probe = path;
+  for (let i = 0; i < 64; i += 1) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(basename(probe));
+    probe = parent;
+    try {
+      await lstat(probe);
+      const realParent = await realpath(probe).catch(() => probe);
+      return resolve(realParent, ...tail);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") break;
+    }
+  }
+  return resolve(path);
+}
+
+async function evaluationContext(cwd: string, directories: string[] = []): Promise<EvaluationContext> {
   const resolvedCwd = resolve(cwd);
+  const home = homedir();
   let roots: string[];
   try {
     const map = await workspaceRoots(cwd);
@@ -237,7 +264,12 @@ async function evaluationContext(cwd: string): Promise<EvaluationContext> {
     roots = [await realpath(resolvedCwd).catch(() => resolvedCwd)];
   }
   if (!roots.length) roots = [await realpath(resolvedCwd).catch(() => resolvedCwd)];
-  return { cwd: resolvedCwd, home: homedir(), roots };
+  for (const directory of directories) {
+    const value = directory.trim();
+    if (!value) continue;
+    roots.push(await resolvedDirectory(resolve(resolvedCwd, expandHome(value, home))));
+  }
+  return { cwd: resolvedCwd, home, roots: [...new Set(roots)] };
 }
 
 function pathCandidates(access: LocatedAccess): string[] {
@@ -389,12 +421,17 @@ export async function evaluatePermission(
   const { preview, redacted } = sanitizedPreview(toolName, input);
   const entry = permissionEntry(toolName, input);
   const canPersist = !(SHELL_TOOLS.has(toolName) && redacted);
-  const result = (decision: Decision, reason?: string, ruleMatched?: string): PermissionEvaluation => ({
-    decision, reason, preview, entry, canPersist, ruleMatched,
+  const result = (
+    decision: Decision,
+    reason?: string,
+    ruleMatched?: string,
+    persistable = canPersist,
+  ): PermissionEvaluation => ({
+    decision, reason, preview, entry, canPersist: persistable, ruleMatched,
   });
   if (!options.enabled) return result("allow", "permissions disabled");
 
-  const ctx = await evaluationContext(cwd);
+  const ctx = await evaluationContext(cwd, options.directories ?? []);
   const command = SHELL_TOOLS.has(toolName) && typeof input.command === "string" ? input.command : "";
   const accesses: LocatedAccess[] = [];
   let shell: ShellAnalysis | undefined;
@@ -417,6 +454,15 @@ export async function evaluatePermission(
     return rule && matchesRuleAny(rule, toolName, input, command, accesses);
   });
   if (denyRule) return result("deny", `Denylist matched: ${denyRule}`, denyRule);
+
+  const askRule = (options.ask ?? []).find((line) => {
+    const rule = parsePolicyRule(line);
+    return rule && matchesRuleAny(rule, toolName, input, command, accesses);
+  });
+  // Explicit ask rules are intentional checkpoints. Do not offer a persistent
+  // allow that would appear to work while the ask rule keeps winning; one-time
+  // and session approval remain available.
+  if (askRule) return result("ask", `Ask rule matched: ${askRule}`, askRule, false);
 
   const allowRule = options.allow.find((line) => {
     const rule = parsePolicyRule(line);
@@ -480,7 +526,14 @@ export function installPermissions(pi: ExtensionAPI, options: PermissionOptions)
       return { block: true as const, reason: evaluation.reason ?? `Policy denied ${toolName}` };
     }
     if (evaluation.decision === "allow") return;
-    const digest = createHash("sha256").update(JSON.stringify([ctx.cwd, toolName, input])).digest("hex");
+    // Session grants follow the access target rather than incidental payload:
+    // editing the same external file again does not ask merely because its body
+    // changed. Shell calls remain bound to the exact command; unknown tools keep
+    // the full input digest.
+    const grantTarget = evaluation.entry && (SHELL_TOOLS.has(toolName) || PATH_TOOLS.has(toolName))
+      ? evaluation.entry
+      : JSON.stringify(input);
+    const digest = createHash("sha256").update(JSON.stringify([ctx.cwd, toolName, grantTarget])).digest("hex");
     if (grants.has(digest)) return;
     if (!ctx.hasUI || ctx.signal?.aborted) return { block: true as const, reason: "Approval UI unavailable" };
 
@@ -488,7 +541,7 @@ export function installPermissions(pi: ExtensionAPI, options: PermissionOptions)
     const choices = [
       t("Deny", "拒绝"),
       t("Allow once", "仅允许此次"),
-      t("Allow this exact operation for this session", "本会话允许此操作"),
+      t("Allow this operation for this session", "本会话允许此操作"),
       ...(evaluation.canPersist
         ? [
             t("Always allow for this project", "本项目始终允许此操作"),
@@ -541,8 +594,10 @@ export function installPermissions(pi: ExtensionAPI, options: PermissionOptions)
       if (args.trim() === "reset") reset();
       const lines = [
         `Preset: ${options.preset} · Grants: ${grants.size}`,
+        `Ask: ${JSON.stringify(options.ask ?? [])}`,
         `Allow: ${JSON.stringify(options.allow)}`,
         `Deny: ${JSON.stringify(options.deny)}`,
+        `Directories: ${JSON.stringify(options.directories ?? [])}`,
         t("Tool approval is not an operating-system sandbox.", "工具审批不是操作系统沙箱。"),
       ];
       ctx.ui.notify(lines.join("\n"));

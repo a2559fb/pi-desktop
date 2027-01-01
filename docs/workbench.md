@@ -14,7 +14,7 @@
 ## 入口与配置
 
 - **全局设置 → 常规 / 工作台 / 模型与协作 / 工具与上下文 / 权限 / 扩展 / 服务商与模型 / 输入栏**：[能力设置](../ui/components/harness_settings.slint)把增强能力融入正常设置分类（进入全局设置时主侧栏原位切换为设置导航），每项仍可独立关闭；常规页提供一键关闭全部增强能力，不删除已保存的模型、提示词、技能或审批规则。除工具审批默认启用平衡预设外，其余可选增强默认关闭；一键关闭全部增强能力会同时关闭工具审批。开启至少一项工作台功能后，对话标题旁才显示扳手；工作台顶栏只显示启用的页面。文件历史从会话树进入，订阅额度设置位于全局设置的「输入栏 → 上下文窗口」下，额度在上下文窗口弹窗中查看。
-- **项目设置**：覆盖已启用角色的模型和思考强度、附加提示词、技能及模板路径、排除的技能，以及项目级权限预设与白名单/黑名单。模型选择器选继承或清空文本字段可恢复全局值；权限预设选择继承或清空本地名单可恢复全局策略。[配置](../extensions/pi-desktop-bridge/src/harness/config.ts)保存在 Pi 用户目录的 `pi-harness.json`，`projects` 按有效工作目录索引，多文件夹项目使用聚合工作区路径。仓库中的 `.pi` 不能替代用户的能力开关或审批策略。
+- **项目设置**：覆盖已启用角色的模型和思考强度、附加提示词、技能及模板路径、排除的技能，以及项目级权限预设与询问/允许/拒绝规则、附加目录。模型选择器选继承或清空文本字段可恢复全局值；权限预设选择继承或清空本地名单可恢复全局策略。[配置](../extensions/pi-desktop-bridge/src/harness/config.ts)保存在 Pi 用户目录的 `pi-harness.json`，`projects` 按有效工作目录索引，多文件夹项目使用聚合工作区路径。仓库中的 `.pi` 不能替代用户的能力开关或审批策略。
 - **运行时**：控制进程用 `config-get`、`config-set` 读写配置。校验合并、原子替换后，[桌面端](../src/ui_bridge/harness.rs)在受影响的会话空闲时重载并重新握手。配置损坏时组合入口阻止工具调用，不自动重置审批规则；修复文件后重载。
 - **独立使用**：普通 Pi 可从仓库根目录运行 `pi -e ./extensions/pi-desktop-bridge/src/harness/index.ts`。也可用 `-e` 单独加载具备默认入口的模块，保留相邻依赖，不与组合入口重复加载。直接加载记忆、历史即显式启用，其他入口读取对应配置。目录由 `PI_CODING_AGENT_DIR` 指定，默认 `~/.pi/agent`。PTY 与额度展示属于桌面端。
 - [工作台请求](../src/ui_bridge/workbench.rs)经 `get_commands` 确认扩展命令存在，再通过 `desktop:workbench` 发送 `{action, input, chinese}`。返回 `{text, rows?, actions?}`，行结构为 `{label, detail?, action, value, depth?}`。操作必须在扩展侧校验，不能把可见行当作授权。关闭面板丢弃迟到的展示结果，不撤销已确认的操作。
@@ -28,7 +28,7 @@
 | [共享记忆与溢写](../extensions/pi-desktop-bridge/src/harness/shared-memory.ts) | `SharedProjectMemory` 与 [溢写存储](../extensions/pi-desktop-bridge/src/harness/spill.ts)；固定角色与 `adaptive` 模式共用外部 SQLite FTS5 项目索引与大工具输出外部溢写存储（拒绝敏感内容与仓库内路径，按需分段读取） |
 | [订阅额度](../extensions/pi-desktop-bridge/src/harness/quota.ts) | `quota`、`quotaProviders`、`quotaApis`；内置 HTTP/流式响应与主动查询、状态广播和自定义 HTTP API 统一在上下文窗口弹窗展示；详见[统一用量与订阅窗口](#统一用量与订阅窗口) |
 | [模型](../extensions/pi-desktop-bridge/src/harness/models.ts) | `models.mode`、`models.roles`（主流程使用 `plan`、`executor`；`explorer` 仅供显式 subagent，`side`、`title` 用于辅助请求；旧 `review` 字段保留读取但不参与主流程）、`models.efforts`、`models.maxCalls`、`models.side`、`models.title`；固定角色注册 Pi 原生虚拟模型 `pi-harness/orchestrator`，在模型选择器顶部常驻展示，使用设置中配置的角色方案；所有模式始终提供无工具 `subagent` 工具（`consult/create/send/list/close`）；`/team`、`/side`、工作台 `side` |
-| [权限](../extensions/pi-desktop-bridge/src/harness/permissions.ts) | `permissions.enabled`、`permissions.preset`、`permissions.allow`、`permissions.deny`；[Shell 内容分析](../extensions/pi-desktop-bridge/src/harness/shell-policy.ts)区分只读、常规、外部路径与高风险命令；`/permissions` 查看，`/permissions reset` 清除临时授权 |
+| [权限](../extensions/pi-desktop-bridge/src/harness/permissions.ts) | `permissions.enabled`、`permissions.preset`、`permissions.ask`、`permissions.allow`、`permissions.deny`、`permissions.directories`；[Shell 内容分析](../extensions/pi-desktop-bridge/src/harness/shell-policy.ts)区分只读、常规、外部路径与高风险命令；`/permissions` 查看，`/permissions reset` 清除临时授权 |
 | [定制](../extensions/pi-desktop-bridge/src/harness/customize.ts) | `customize.enabled`；`/customize` 查看策略。`skillPaths`、`promptPaths` 只加载绝对路径；`disabledSkills` 按名过滤技能并拦截显式调用；`prompt` 追加指南；`compaction` 支持 `native`、`manual` 和 `confirm`，手动压缩始终可用 |
 
 ## 工作目录与权限
@@ -37,11 +37,11 @@
 
 [交互终端](../src/ui_bridge/terminal.rs)在通过信任检查后为会话启动单个本机 PTY 实例，直接调用用户默认 `$SHELL`（不覆盖 rc/profile/提示符），提供重启按钮而不再维护多标签栏。终端在初始化与点击时获取焦点，不定时抢占消息输入框。键盘、调整大小和输出直接在 Rust 与终端间传递，不经过 Pi，输出按当前会话过滤，避免切换时串屏。切页或收起工作台不会终止 Shell；通过关闭终端能力、删除会话或退出应用结束进程。支持滚轮回看、`Ctrl+Shift+C` 复制屏幕、`Ctrl+Shift+V` 粘贴及 `Ctrl+C` 中断。命令按当前用户权限运行，不受模型工具审批约束。
 
-工具审批在 Pi 的 `tool_call` 边界执行，默认启用“平衡”预设。三档预设为 `strict`（严格）、`balanced`（平衡，默认）与 `permissive`（宽松），统一决定高风险操作与外部目录访问：严格拒绝高风险操作，修改类操作与外部读取需询问，阻止外部写入；平衡仅对高风险操作与外部写入询问，外部读取及工作区内常规操作直接允许；宽松除受保护凭据与黑名单外全部允许。显式关闭 `permissions.enabled` 时保持关闭。
+工具审批在 Pi 的 `tool_call` 边界执行，默认启用“平衡”预设。三档预设为 `strict`（严格）、`balanced`（平衡，默认）与 `permissive`（宽松），统一决定高风险操作与允许目录之外的外部访问：严格拒绝高风险操作，修改类操作与外部读取需询问，阻止外部写入；平衡仅对高风险操作与外部写入询问，外部读取及允许目录内常规操作直接允许；宽松除受保护凭据、黑名单和询问规则外允许操作。显式关闭 `permissions.enabled` 时保持关闭。
 
-Shell 工具通过 [shell-policy.ts](../extensions/pi-desktop-bridge/src/harness/shell-policy.ts) 解析常见命令、管道、重定向、包装器、`cd`、嵌套 Shell 与命令替换，按实际命令内容和路径分类，而不是按工具名一刀切；无法解析或动态目标会升级为待审批/拒绝。判定顺序为：受保护凭据路径始终拒绝；显式黑名单优先；白名单可放行匹配到的操作；其余操作按所选预设执行目录访问与高风险策略。白名单与黑名单独立于预设，替代逐工具规则，支持工具名、`bash:<glob>`、`powershell:<glob>`、`write:<路径 glob>`、`read:<路径 glob>`、`path:<路径 glob>` 与 `tool:<名称>`。项目名单与全局名单相加以避免项目删除全局黑名单。
+Shell 工具通过 [shell-policy.ts](../extensions/pi-desktop-bridge/src/harness/shell-policy.ts) 解析常见命令、管道、重定向、包装器、`cd`、嵌套 Shell 与命令替换，按实际命令内容和路径分类，而不是按工具名一刀切；无法解析或动态目标会升级为待审批/拒绝。判定顺序为：受保护凭据路径始终拒绝；显式黑名单、询问规则、白名单依次匹配，前者优先；其余操作按所选预设执行目录访问与高风险策略。因此询问规则可强制发布、推送等操作每次确认，白名单不能绕过它，但单次或本会话审批仍可放行；由询问规则触发的审批只提供单次或本会话选项，避免出现无法覆盖询问规则的持久白名单。规则独立于预设，支持工具名、`bash:<glob>`、`powershell:<glob>`、`write:<路径 glob>`、`read:<路径 glob>`、`path:<路径 glob>` 与 `tool:<名称>`，项目规则与全局规则相加以避免项目删除全局限制。
 
-审批以工作目录、工具名及完整参数摘要区分操作；无交互界面或取消时拒绝待审批操作。审批界面分别展示原因、工作目录和可复制等宽代码块，按本次决定与持久化决定分组提供拒绝、仅允许此次、本会话允许此精确操作，以及将精确操作加入本项目或全局白名单/黑名单；持久化写入用户目录配置并通过桥接事件刷新设置页与其他会话。全局与项目设置使用逐条添加/删除的规则编辑器，不再要求手写整份多行配置。含敏感值（如令牌）的 Shell 命令只提供单次或本会话选项，不把凭据写入名单。单次允许不缓存，会话允许在树切换或运行时更换后失效。`ask` 的用户回答不能充当授权；目录隔离解析工作区真实路径、符号链接与硬链接，并覆盖聚合工作区的全部项目目录。此机制是工具调用边界的内容审批与预设化目录策略，不是操作系统沙箱，不保证分析任意脚本/内联代码的实际 I/O，也不代管终端、其他扩展或子进程的直接访问。
+附加目录将用户明确登记的路径按常规工作区处理，解析符号链接与相对主目录（`~`）后加入允许根目录；它不会绕过受保护凭据、拒绝/询问规则、敏感文件或高风险判定，严格预设下修改类操作仍需审批。审批以允许目录、工具名与访问目标区分会话授权：文件读写工具按操作与路径复用，同一外部文件修改内容不会重复询问；Shell 保持完整命令绑定，调整命令参数仍需重新审批；其他工具按完整输入区分。无交互界面、取消或拒绝时阻止待审批操作。审批界面分别展示原因、工作目录和可复制等宽代码块，按本次决定与持久化决定分组提供拒绝、仅允许此次、本会话允许此操作，以及将精确操作加入本项目或全局白名单/黑名单；持久化写入用户目录配置并通过桥接事件刷新设置页与其他会话。全局与项目设置使用逐条添加/删除的规则与目录编辑器，不再要求手写整份多行配置。含敏感值（如令牌）的 Shell 命令只提供单次或本会话选项，不把凭据写入名单。单次允许不缓存，会话允许在树切换或运行时更换后失效。`ask` 的用户回答不能充当授权；目录隔离解析工作区真实路径、符号链接与硬链接，并覆盖聚合工作区的全部项目目录。此机制是工具调用边界的内容审批与预设化目录策略，不是操作系统沙箱，不保证分析任意脚本/内联代码的实际 I/O，也不代管终端、其他扩展或子进程的直接访问。
 
 ## 文件与分支一致性
 

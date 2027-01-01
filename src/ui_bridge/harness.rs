@@ -258,8 +258,10 @@ pub(super) fn settings_with_providers(
         switches: model(switches),
         tabs: model(tabs),
         permission_preset: permission_value("preset", "balanced").into(),
+        permission_ask: permission_lines("ask"),
         permission_allow: permission_lines("allow"),
         permission_deny: permission_lines("deny"),
+        permission_directories: permission_lines("directories"),
         roles: model(roles),
         quota: enabled("quota"),
         history: enabled("history"),
@@ -481,12 +483,17 @@ pub(super) fn patch(project: bool, key: &str, text: &str) -> Result<Value, Strin
         .strip_prefix("permissions.list.")
         .and_then(|key| key.split_once('.'))
     {
-        if !matches!(operation, "add" | "remove") || !matches!(kind, "allow" | "deny") {
+        if !matches!(operation, "add" | "remove")
+            || !matches!(kind, "ask" | "allow" | "deny" | "directories")
+        {
             return Err(tr("Unknown permission list action", "未知的权限名单操作").to_string());
         }
         return Ok(json!({"permissions": {"list": {kind: {"action": operation, "entry": text}}}}));
     }
-    if key == "permissions.allow" || key == "permissions.deny" {
+    if matches!(
+        key,
+        "permissions.ask" | "permissions.allow" | "permissions.deny" | "permissions.directories"
+    ) {
         let kind = key.trim_start_matches("permissions.");
         let lines: Vec<&str> = text
             .lines()
@@ -1092,6 +1099,14 @@ mod tests {
             json!({"permissions": {"list": {"allow": {"action": "add", "entry": "bash:git status*"}}}})
         );
         assert_eq!(
+            patch(false, "permissions.list.add.ask", "bash:git push*").unwrap(),
+            json!({"permissions": {"list": {"ask": {"action": "add", "entry": "bash:git push*"}}}})
+        );
+        assert_eq!(
+            patch(true, "permissions.list.add.directories", "~/shared").unwrap(),
+            json!({"permissions": {"list": {"directories": {"action": "add", "entry": "~/shared"}}}})
+        );
+        assert_eq!(
             patch(true, "permissions.list.remove.deny", "path:../shared/**").unwrap(),
             json!({"permissions": {"list": {"deny": {"action": "remove", "entry": "path:../shared/**"}}}})
         );
@@ -1113,7 +1128,12 @@ mod tests {
             harness: json!({
                 "config": {
                     "models": { "mode": "adaptive" },
-                    "permissions": { "enabled": true, "preset": "strict" },
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "strict",
+                        "ask": ["bash:git push*"],
+                        "directories": ["~/shared"],
+                    },
                 },
                 "local": {},
                 "effective": {
@@ -1127,6 +1147,12 @@ mod tests {
         assert!(s.tabs.iter().any(|t| t.action == "adaptive"));
         assert!(s.permissions_enabled);
         assert_eq!(s.permission_preset, "strict");
+        assert!(s.permission_ask.iter().any(|r| r.value == "bash:git push*"));
+        assert!(
+            s.permission_directories
+                .iter()
+                .any(|r| r.value == "~/shared")
+        );
         let (enabled, preset, scope) = permission_state_from_config(&cfg.harness, true);
         assert!(enabled);
         assert_eq!(preset, "strict");

@@ -1603,13 +1603,13 @@ msgstr "本项目允许"
 msgid "Allow globally"
 msgstr "全局允许"
 
-msgid "Allow matching operations before presets run. Protected credentials remain blocked. Add a tool name to allow that tool, or command and path globs to allow specific operations."
-msgstr "在预设生效前允许匹配的操作。受保护凭据仍会被阻止。可添加工具名以允许该工具，或使用命令与路径通配符允许具体操作。"
+msgid "Allow matching operations before presets run. Protected credentials, deny rules and ask rules still take precedence. Add a tool name to allow that tool, or command and path globs to allow specific operations."
+msgstr "在预设生效前允许匹配的常规操作。受保护凭据、拒绝规则和询问规则仍优先于允许规则。可添加工具名以允许该工具，或使用命令与路径通配符允许具体操作。"
 
 msgid "Allow once"
 msgstr "仅允许此次"
 
-msgid "Allow this exact operation for this session"
+msgid "Allow this operation for this session"
 msgstr "本会话允许此操作"
 
 msgid "Allowlist"
@@ -1675,8 +1675,8 @@ msgstr "路径通配符，例如 src/** 或 ../shared/**"
 msgid "Preset"
 msgstr "预设"
 
-msgid "Presets control approvals; lists apply independently."
-msgstr "预设决定审批策略，名单独立生效。"
+msgid "Presets control routine approvals; rules and directories refine them."
+msgstr "预设决定常规操作的授权方式，规则与附加目录可进一步细化。"
 
 msgid "Project deny rules always take precedence over global and project allow rules."
 msgstr "项目拒绝规则始终优先于全局和项目允许规则。"
@@ -1735,14 +1735,29 @@ msgstr "除受保护凭据和黑名单外，允许所有操作。"
 msgid "Inherit follows the global permission preset."
 msgstr "选择“继承”时沿用全局权限预设。"
 
-msgid "Strict: deny high-risk actions; ask before changes and external reads; block external writes."
-msgstr "严格：拒绝高风险操作；修改文件和读取外部目录前需确认；阻止外部写入。"
+msgid "Strict: deny high-risk actions; ask before changes and reads outside permitted directories; block outside writes."
+msgstr "严格：拒绝高风险操作；修改文件与读取允许目录之外的位置前需确认；阻止允许目录之外的写入。"
 
-msgid "Balanced: ask before high-risk actions and external writes; allow routine workspace work."
-msgstr "平衡：高风险操作与外部写入前需确认；工作区内常规操作直接允许。"
+msgid "Balanced: ask before high-risk actions and writes outside permitted directories; allow routine permitted-directory work."
+msgstr "平衡：高风险操作与向允许目录之外写入前需确认；允许目录内的常规操作直接允许。"
 
-msgid "Permissive: allow all operations except protected credentials and deny-list matches."
-msgstr "宽松：除受保护凭据和黑名单外，允许所有操作。"
+msgid "Permissive: allow operations except protected credentials, deny rules and ask rules."
+msgstr "宽松：除受保护凭据、拒绝规则和询问规则外允许操作。"
+
+msgid "Ask rules"
+msgstr "询问规则"
+
+msgid "Additional directories"
+msgstr "附加目录"
+
+msgid "Always ask for matching operations, even when the preset or an allowlist entry would permit them. Deny rules still win; each prompt can be approved once or for the session."
+msgstr "匹配的操作始终询问，即使预设或白名单本可直接允许。拒绝规则仍优先；每次可在审批中选择仅允许此次或本会话允许。"
+
+msgid "Treat listed directories like the workspace for routine access. Ask rules, deny rules, protected credentials and high-risk operations still apply."
+msgstr "将列出的目录视作工作区以处理常规访问。询问规则、拒绝规则、受保护凭据与高风险操作策略仍然生效。"
+
+msgid "Directory path, e.g. ~/shared or ../shared"
+msgstr "目录路径，例如 ~/shared 或 ../shared"
 
 msgid "Inherit preset"
 msgstr "继承全局预设"

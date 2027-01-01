@@ -330,9 +330,9 @@ export component PermissionPresetPopover inherits Rectangle {
             }
 
             for preset in [
-                { id: "strict", label: @tr("Strict"), detail: @tr("Strict: deny high-risk actions; ask before changes and external reads; block external writes.") },
-                { id: "balanced", label: @tr("Balanced"), detail: @tr("Balanced: ask before high-risk actions and external writes; allow routine workspace work.") },
-                { id: "permissive", label: @tr("Permissive"), detail: @tr("Permissive: allow all operations except protected credentials and deny-list matches.") }
+                { id: "strict", label: @tr("Strict"), detail: @tr("Strict: deny high-risk actions; ask before changes and reads outside permitted directories; block outside writes.") },
+                { id: "balanced", label: @tr("Balanced"), detail: @tr("Balanced: ask before high-risk actions and writes outside permitted directories; allow routine permitted-directory work.") },
+                { id: "permissive", label: @tr("Permissive"), detail: @tr("Permissive: allow operations except protected credentials, deny rules and ask rules.") }
             ] : preset-row := Rectangle {
                 property <bool> active: root.current-preset == preset.id;
                 height: 36px;
