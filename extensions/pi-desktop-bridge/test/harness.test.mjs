@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { parseHarness, patchHarness, readHarness, harnessLayers, patchProject, addPermissionEntry, updatePermissionEntry } from "../src/harness/config.ts";
 import { installCustomize } from "../src/harness/customize.ts";
-import { installHistory } from "../src/harness/history.ts";
+import { installHistory, MAX_FILE, MAX_TURN_BYTES } from "../src/harness/history.ts";
 import { installMemory } from "../src/harness/memory.ts";
 import { installModels } from "../src/harness/models.ts";
 import { evaluatePermission, installPermissions, parsePolicyRule } from "../src/harness/permissions.ts";
@@ -231,6 +231,81 @@ test("file checkpoints persist diff objects and expose patches while keeping ses
   assert.match(shown, /\+beta changed again/);
   assert.match(await run(ctx, "list"), /notes\.txt \(\+\d+ -\d+\)/);
   assert.equal(readFileSync(file, "utf8"), "alpha\nbeta changed again\ngamma\ndelta\n");
+});
+
+test("file checkpoints capture files above the old limit and explain deduplicated exclusions", async t => {
+  const {ctx, cwd, pi, events, notifications, append} = harness(t);
+  assert.equal(MAX_FILE, 2 * 1024 * 1024);
+  const file = join(cwd, "large.txt");
+  const original = Array.from({length: 60000}, (_, i) => `line ${i}\n`).join("");
+  assert.ok(original.length > 512 * 1024 && original.length < MAX_FILE);
+  writeFileSync(file, original);
+  const run = installHistory(pi);
+  events.turn_start();
+  await events.tool_call({toolName:"edit", toolCallId:"large", input:{path:"large.txt"}}, ctx);
+  const changed = original.replace("line 30000\n", "line 30000 changed\n");
+  writeFileSync(file, changed);
+  events.tool_execution_end({toolCallId:"large",isError:false});
+  const result = await events.turn_end({ entries: [] }, ctx);
+  assert.equal(result.entries.length, 1);
+  append(result.entries[0]);
+  assert.deepEqual(notifications, []);
+  assert.equal(readFileSync(file, "utf8"), changed);
+  ctx.ui.confirm = async () => true;
+  assert.match(await run(ctx, "revert"), /Reverted|已回退/);
+  assert.equal(readFileSync(file, "utf8"), original);
+
+  events.turn_start();
+  const big = join(cwd, "too-big.txt");
+  writeFileSync(big, "a".repeat(MAX_FILE + 1));
+  await events.tool_call({toolName:"edit", toolCallId:"big1", input:{path:"too-big.txt"}}, ctx);
+  writeFileSync(big, "b".repeat(MAX_FILE + 1));
+  events.tool_execution_end({toolCallId:"big1",isError:false});
+  await events.tool_call({toolName:"edit", toolCallId:"big2", input:{path:"too-big.txt"}}, ctx);
+  writeFileSync(big, "c".repeat(MAX_FILE + 1));
+  events.tool_execution_end({toolCallId:"big2",isError:false});
+  assert.equal(await events.turn_end({ entries: [] }, ctx), undefined);
+  assert.equal(notifications.length, 1);
+  assert.match(notifications[0], /too-big\.txt/);
+  assert.match(notifications[0], /2097152/);
+  assert.match(notifications[0], /excluded from checkpoint|已排除在检查点外/);
+  assert.equal(readFileSync(big, "utf8").length, MAX_FILE + 1);
+
+  events.turn_start();
+  const secret = join(cwd, "secret.txt");
+  writeFileSync(secret, "token SK-1234567890abcdef");
+  await events.tool_call({toolName:"write", toolCallId:"secret", input:{path:"secret.txt"}}, ctx);
+  assert.equal(notifications.length, 2);
+  assert.match(notifications[1], /secret\.txt/);
+  assert.match(notifications[1], /binary or protected content|二进制或受保护内容/);
+});
+
+test("file checkpoints enforce a per-turn byte budget", async t => {
+  const {ctx, cwd, pi, events, notifications, append} = harness(t);
+  assert.equal(MAX_TURN_BYTES, 8 * 1024 * 1024);
+  const run = installHistory(pi);
+  const size = 1900 * 1024;
+  const row = "0123456789".repeat(10) + "\n";
+  const count = Math.floor(size / row.length);
+  const body = row.repeat(count) + "x".repeat(size - count * row.length);
+  const paths = [0, 1, 2].map(i => `budget${i}.txt`);
+  for (const path of paths) writeFileSync(join(cwd, path), body);
+  events.turn_start();
+  for (const [i, path] of paths.entries()) {
+    await events.tool_call({toolName:"edit", toolCallId:`b${i}`, input:{path}}, ctx);
+    writeFileSync(join(cwd, path), body.replace(/^0/, "9"));
+    events.tool_execution_end({toolCallId:`b${i}`,isError:false});
+  }
+  const result = await events.turn_end({ entries: [] }, ctx);
+  assert.equal(result.entries.length, 1);
+  append(result.entries[0]);
+  assert.equal(result.entries[0].data.count, 1);
+  assert.equal(notifications.length, 2);
+  for (const notification of notifications) {
+    assert.match(notification, /budget[12]\.txt/);
+    assert.match(notification, /8388608/);
+  }
+  assert.match(await run(ctx, "list"), /budget0\.txt/);
 });
 
 test("permission presets default to balanced and validate simplified config", t => {

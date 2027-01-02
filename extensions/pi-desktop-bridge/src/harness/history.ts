@@ -8,18 +8,62 @@ import {
   ProjectHistoryStore,
   readLegacyCheckpointRaw,
   type FileHistoryChange,
+  type FileHistoryChangeRecord,
   type HistoryImage,
+  type StoredHistoryImage,
 } from "./project-history.ts";
 import { checkedPath, workspaceRoots, type Translator } from "./workspace.ts";
 
 export const CHECKPOINT = "harness.checkpoint";
-const MAX_FILE = 512 * 1024;
+export const MAX_FILE = 2 * 1024 * 1024;
+export const MAX_TURN_BYTES = 8 * 1024 * 1024;
 type Image = HistoryImage;
+type Baseline = { image: StoredHistoryImage | null };
+type ExclusionReason = "too-large" | "links" | "binary" | "protected" | "outside" | "file-limit" | "turn-budget" | "unreadable";
+class ExcludedError extends Error {
+  readonly reason: ExclusionReason;
+  readonly detail?: string;
+  constructor(reason: ExclusionReason, detail?: string) {
+    super(reasonText(envTranslator(), reason, detail));
+    this.name = "ExcludedError";
+    this.reason = reason;
+    this.detail = detail;
+  }
+}
+const reasonText = (t: Translator, reason: ExclusionReason, detail?: string) => {
+  if (reason === "too-large") return t(`exceeds ${MAX_FILE} bytes`, `超过 ${MAX_FILE} 字节`);
+  if (reason === "links") return t("links and special files are excluded", "链接和特殊文件不支持");
+  if (reason === "binary") return t("binary or protected content", "二进制或受保护内容");
+  if (reason === "protected") return t("protected or invalid path", "受保护或无效路径");
+  if (reason === "outside") return t("outside workspace", "不在工作区内");
+  if (reason === "file-limit") return t("more than 16 files in one turn", "单轮超过 16 个文件");
+  if (reason === "turn-budget") return t(`turn capture exceeds ${MAX_TURN_BYTES} bytes`, `单轮捕获超过 ${MAX_TURN_BYTES} 字节`);
+  return detail ? t(`unreadable: ${detail}`, `无法读取：${detail}`) : t("unreadable", "无法读取");
+};
 type Ref = { id: string; key: string };
 
-const hash = (image: Image) => createHash("sha256").update(image.content).digest("hex");
-const same = (a: Image | null, b: Image | null) =>
-  a === null ? b === null : b !== null && a.mode === b.mode && a.content.equals(b.content);
+const KEY_BEGIN = Buffer.from("-----begin ");
+const KEY_PREFIX = Buffer.from("sk-");
+function asciiIncludes(buffer: Buffer, needle: Buffer): boolean {
+  outer: for (let i = 0; i <= buffer.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      const byte = buffer[i + j]!;
+      const lowered = byte >= 65 && byte <= 90 ? byte + 32 : byte;
+      if (lowered !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+const containsProtected = (content: Buffer) =>
+  content.includes(0) || (
+    (asciiIncludes(content, KEY_BEGIN) || asciiIncludes(content, KEY_PREFIX)) &&
+    /-----BEGIN [^\n]*PRIVATE KEY|\bsk-[a-z0-9_-]{16,}/i.test(content.toString("latin1"))
+  );
+
+const hash = (image: Image | StoredHistoryImage) => "hash" in image ? image.hash : createHash("sha256").update(image.content).digest("hex");
+const same = (a: Image | StoredHistoryImage | null, b: Image | StoredHistoryImage | null) =>
+  a === null ? b === null : b !== null && a.mode === b.mode && hash(a) === hash(b);
 const reverse = ({ file, before, after }: FileHistoryChange): FileHistoryChange => ({ file, before: after, after: before });
 
 // Paths come only from local snapshots, never from a session's serialized file list.
@@ -41,20 +85,37 @@ async function localPath(cwd: string, path: string) {
 
 async function image(file: string): Promise<Image | null> {
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(error => {
-    if (error.code !== "ENOENT") throw error;
-    return null;
+    if (error.code === "ENOENT") return null;
+    const reason: ExclusionReason = error.code === "ELOOP" ? "links" : error.code === "EACCES" || error.code === "EPERM" ? "protected" : "unreadable";
+    throw new ExcludedError(reason, error.code);
   });
   if (!handle) return null;
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink > 1 || stat.size > MAX_FILE) throw new Error("Unsupported file");
-    const buffer = Buffer.alloc(MAX_FILE + 1);
-    const { bytesRead } = await handle.read(buffer);
+    if (!stat.isFile() || stat.nlink > 1) throw new ExcludedError("links");
+    if (stat.size > MAX_FILE) throw new ExcludedError("too-large");
+    const data = Buffer.allocUnsafe(stat.size + 1);
+    let bytesRead = 0;
+    while (bytesRead < data.length) {
+      const result = await handle.read(data, bytesRead, data.length - bytesRead, bytesRead);
+      if (result.bytesRead === 0) break;
+      bytesRead += result.bytesRead;
+    }
     if (bytesRead !== stat.size) throw new Error("File changed during capture");
-    const data = buffer.subarray(0, bytesRead);
-    if (data.includes(0) || /-----BEGIN [^\n]*PRIVATE KEY|\bsk-[a-z0-9_-]{16,}/i.test(data.toString())) throw new Error("Binary or protected file");
-    return { content: Buffer.from(data), mode: stat.mode & 0o777 };
+    const content = data.subarray(0, bytesRead);
+    if (containsProtected(content)) throw new ExcludedError("binary");
+    return { content, mode: stat.mode & 0o777 };
   } finally { await handle.close(); }
+}
+
+function classify(error: unknown): { reason: ExclusionReason; detail?: string } {
+  if (error instanceof ExcludedError) return { reason: error.reason, ...(error.detail ? { detail: error.detail } : {}) };
+  const message = error instanceof Error ? error.message : String(error);
+  if (/Protected agent storage|Protected or invalid path|受保护或无效|受保护/.test(message)) return { reason: "protected" };
+  if (/Outside workspace|不在工作区/.test(message)) return { reason: "outside" };
+  if (/Links and special files|链接和特殊文件/.test(message)) return { reason: "links" };
+  if (/Binary|protected file|二进制或受保护/.test(message)) return { reason: "binary" };
+  return { reason: "unreadable", detail: message.slice(0, 120) };
 }
 
 function refs(entries: SessionEntry[]): Ref[] {
@@ -116,6 +177,7 @@ async function verify(cwd: string, c: FileHistoryChange, t: Translator = envTran
 async function replace(cwd: string, c: FileHistoryChange, t: Translator = envTranslator()) {
   await verify(cwd, c, t);
   if (!c.after) return unlink(c.file);
+  if (!("content" in c.after)) throw new Error(t("Checkpoint content is not loaded", "检查点内容尚未加载"));
   const temp = join(dirname(c.file), `.pi-restore-${randomUUID()}`);
   const handle = await open(temp, "wx", 0o600);
   try {
@@ -152,11 +214,13 @@ async function apply(ctx: ExtensionContext, changes: FileHistoryChange[], t: Tra
 const transfer = globalThis as typeof globalThis & { __piHarnessFork?: { source?: string; destination?: string; refs: Ref[] } };
 
 export function installHistory(pi: ExtensionAPI) {
-  const before = new Map<string, Image>();
+  const baselines = new Map<string, Baseline>();
   const calls = new Map<string, string>();
   const changed = new Set<string>();
+  const notified = new Set<string>();
   const stores = new Map<string, ProjectHistoryStore>();
-  const clear = () => { before.clear(); calls.clear(); changed.clear(); };
+  let capturedBytes = 0;
+  const clear = () => { baselines.clear(); calls.clear(); changed.clear(); notified.clear(); capturedBytes = 0; };
   const storeFor = (cwd: string) => {
     const key = resolve(cwd);
     let opened = stores.get(key);
@@ -166,17 +230,43 @@ export function installHistory(pi: ExtensionAPI) {
     }
     return opened;
   };
+  const exclude = (ctx: ExtensionContext, file: string, reason: ExclusionReason, detail?: string) => {
+    const key = `${file}\0${reason}`;
+    if (!notified.has(key)) {
+      notified.add(key);
+      const t = envTranslator();
+      const display = isAbsolute(file) ? relative(ctx.cwd, file) || file : file;
+      ctx.ui.notify(
+        t(`File excluded from checkpoint: ${display} (${reasonText(t, reason, detail)})`, `文件已排除在检查点外：${display}（${reasonText(t, reason, detail)}）`),
+        "warning",
+      );
+    }
+  };
   pi.on("turn_start", clear);
   pi.on("tool_call", async (event, ctx) => {
     if (!ctx.isProjectTrusted() || !["edit", "write"].includes(event.toolName) || !("path" in event.input) || typeof event.input.path !== "string") return;
+    let display = event.input.path;
     try {
       const file = await localPath(ctx.cwd, event.input.path);
-      if (!before.has(file)) {
-        if (before.size >= 16) throw new Error("Checkpoint limit");
-        before.set(file, await image(file));
+      display = file;
+      if (!baselines.has(file)) {
+        if (baselines.size >= 16) throw new ExcludedError("file-limit");
+        const initial = await image(file);
+        if (!initial) {
+          baselines.set(file, { image: null });
+        } else {
+          if (capturedBytes + initial.content.length > MAX_TURN_BYTES) throw new ExcludedError("turn-budget");
+          capturedBytes += initial.content.length;
+          const history = storeFor(ctx.cwd);
+          const storedHash = history.storeObject(initial);
+          baselines.set(file, { image: { hash: storedHash, mode: initial.mode } });
+        }
       }
       calls.set(event.toolCallId, file);
-    } catch { ctx.ui.notify(envTranslator()("File excluded from checkpoint", "文件已排除在检查点外"), "warning"); }
+    } catch (error) {
+      const { reason, detail } = classify(error);
+      exclude(ctx, display, reason, detail);
+    }
   });
   pi.on("tool_execution_end", event => {
     const file = calls.get(event.toolCallId);
@@ -184,24 +274,38 @@ export function installHistory(pi: ExtensionAPI) {
   });
   pi.on("turn_end", async (event, ctx) => {
     try {
-      const changes: FileHistoryChange[] = [];
+      if (!changed.size) return;
+      const history = storeFor(ctx.cwd);
+      const records: FileHistoryChangeRecord[] = [];
       for (const file of changed) {
-        const first = before.get(file) ?? null;
-        const after = await image(await localPath(ctx.cwd, file));
-        if (!same(first, after)) changes.push({ file, before: first, after });
+        try {
+          const baseline = baselines.get(file);
+          if (!baseline) continue;
+          const after = await image(file);
+          const afterSize = after?.content.length ?? 0;
+          if (capturedBytes + afterSize > MAX_TURN_BYTES) throw new ExcludedError("turn-budget");
+          capturedBytes += afterSize;
+          if (same(baseline.image, after)) continue;
+          const record = history.createChangeRecord(file, baseline.image, after);
+          if (record) records.push(record);
+        } catch (error) {
+          const { reason, detail } = classify(error);
+          exclude(ctx, file, reason, detail);
+        }
       }
-      if (changes.length) {
+      if (records.length) {
         const leafId = ctx.sessionManager.getLeafId?.();
         const sessionFile = ctx.sessionManager.getSessionFile?.();
-        const data = await store(ctx.cwd, {
-          store: storeFor(ctx.cwd),
+        const commit = history.commitRecords({
+          workspace: ctx.cwd,
           ...(typeof sessionFile === "string" && sessionFile ? { sessionKey: sessionFile } : {}),
           metadata: {
             ...(typeof leafId === "string" && leafId ? { leafId } : {}),
             ...(typeof sessionFile === "string" && sessionFile ? { sessionFile } : {}),
-            fileCount: changes.length,
+            fileCount: records.length,
           },
-        }, changes);
+        }, records);
+        const data = { key: commit.id, count: records.length };
         return { entries: [...event.entries, { type: "custom" as const, customType: CHECKPOINT, data }] };
       }
     } catch (error) { ctx.ui.notify(envTranslator()(`File checkpoint unavailable for this turn: ${(error as Error).message}`, `本轮未能创建文件检查点：${(error as Error).message}`), "warning"); }

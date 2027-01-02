@@ -73,7 +73,11 @@ export function diffLineOps(beforeText: string, afterText: string): DiffOp[] {
     const n = midA.length;
     const m = midB.length;
     const width = m + 1;
-    const table = new Uint32Array((n + 1) * width);
+    // Cell count alone does not bound LCS values. Use the smaller table only
+    // when the longest possible common subsequence also fits in 16 bits.
+    const table = Math.min(n, m) <= 0xffff
+      ? new Uint16Array((n + 1) * width)
+      : new Uint32Array((n + 1) * width);
     for (let i = n - 1; i >= 0; i--) {
       for (let j = m - 1; j >= 0; j--) {
         table[i * width + j] =
@@ -151,27 +155,39 @@ export function renderUnifiedPatch(
   afterText: string,
   file: string,
   ops: readonly DiffOp[] = diffLineOps(beforeText, afterText),
+  maxLength = Number.POSITIVE_INFINITY,
 ): string {
-  const oldLines = splitTextLines(beforeText);
-  const newLines = splitTextLines(afterText);
+  let oldCount = 0;
+  let newCount = 0;
+  for (const part of ops) {
+    if (part.op !== "insert") oldCount += part.lines.length;
+    if (part.op !== "delete") newCount += part.lines.length;
+  }
+  if (oldCount === 0 && newCount === 0) return "";
+  const header = [
+    `--- a/${file}`,
+    `+++ b/${file}`,
+    `@@ -1,${oldCount} +1,${newCount} @@`,
+  ];
   const body: string[] = [];
-  let oldNo = 1;
-  let newNo = 1;
+  let length = header.reduce((total, line) => total + line.length + 1, -1);
+  let truncated = false;
   for (const part of ops) {
     const prefix = part.op === "equal" ? " " : part.op === "delete" ? "-" : "+";
     for (const line of part.lines) {
-      body.push(`${prefix}${patchLine(line)}`);
-      if (part.op !== "insert") oldNo++;
-      if (part.op !== "delete") newNo++;
+      const rendered = `${prefix}${patchLine(line)}`;
+      if (length + 1 + rendered.length > maxLength) {
+        truncated = true;
+        break;
+      }
+      body.push(rendered);
+      length += 1 + rendered.length;
     }
+    if (truncated) break;
   }
+  if (truncated) body.push("… [patch truncated]");
   if (body.length === 0) return "";
-  return [
-    `--- a/${file}`,
-    `+++ b/${file}`,
-    `@@ -1,${oldLines.length} +1,${newLines.length} @@`,
-    ...body,
-  ].join("\n");
+  return [...header, ...body].join("\n");
 }
 
 export function computeDiff(beforeText: string, afterText: string, file = "content"): DiffResult {

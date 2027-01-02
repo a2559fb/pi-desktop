@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -12,10 +13,15 @@ export interface HistoryImage {
   mode: number;
 }
 
+export interface StoredHistoryImage {
+  hash: string;
+  mode: number;
+}
+
 export interface FileHistoryChange {
   file: string;
-  before: HistoryImage | null;
-  after: HistoryImage | null;
+  before: HistoryImage | StoredHistoryImage | null;
+  after: HistoryImage | StoredHistoryImage | null;
 }
 
 export interface FileHistoryChangeRecord {
@@ -51,15 +57,15 @@ interface ObjectRow {
 }
 
 const MAX_DELTA_DEPTH = 32;
+export const MAX_STORED_PATCH = 64 * 1024;
 
 function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
 function contentText(buffer: Buffer): string | undefined {
-  if (buffer.includes(0)) return undefined;
-  const text = buffer.toString("utf8");
-  return Buffer.from(text, "utf8").equals(buffer) ? text : undefined;
+  if (buffer.includes(0) || !isUtf8(buffer)) return undefined;
+  return buffer.toString("utf8");
 }
 
 function parseJson<T>(value: unknown, fallback: T): T {
@@ -219,31 +225,48 @@ export class ProjectHistoryStore {
     return load(hash);
   }
 
-  #putObject(content: Buffer, baseHash?: string): string {
+  #putObject(
+    content: Buffer,
+    baseHash?: string,
+    prepared?: { text: string; ops: ReturnType<typeof diffLineOps> },
+  ): string {
     const hash = sha256(content);
     if (this.getObjectRow(hash)) return hash;
-    const full = gzipSync(content);
+    let text = prepared?.text;
     let format: "full" | "diff" = "full";
     let base: string | null = null;
-    let payload = full;
-    const text = contentText(content);
-    if (baseHash && baseHash !== hash && text !== undefined) {
+    let payload: Buffer | undefined;
+    if (baseHash && baseHash !== hash) {
       const baseRow = this.getObjectRow(baseHash);
       if (baseRow && this.#deltaDepth(baseHash) < MAX_DELTA_DEPTH) {
-        const baseBuffer = this.getContent(baseHash);
-        const baseText = contentText(baseBuffer);
-        if (baseText !== undefined) {
-          const ops = diffLineOps(baseText, text);
+        let ops = prepared?.ops;
+        if (!ops) {
+          text ??= contentText(content);
+          if (text !== undefined) {
+            const baseText = contentText(this.getContent(baseHash));
+            if (baseText !== undefined) ops = diffLineOps(baseText, text);
+          }
+        }
+        if (ops) {
           // Modified versions are stored as line deltas relative to the prior
           // version; content hashes and commit patches stay independently readable.
-          // Very long chains fall back to a standalone full object above.
+          // Very long chains fall back to a standalone full object below.
           format = "diff";
           base = baseHash;
           payload = gzipSync(Buffer.from(JSON.stringify(ops), "utf8"));
         }
       }
     }
-    const lineCount = text === undefined ? 0 : text.split("\n").length;
+    payload ??= gzipSync(content);
+    let lineCount = 0;
+    if (text !== undefined) {
+      lineCount = 1;
+      for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lineCount++;
+    } else if (!content.includes(0) && isUtf8(content)) {
+      // Avoid materializing a full text string just to count lines for a full object.
+      lineCount = 1;
+      for (let i = content.indexOf(10); i >= 0; i = content.indexOf(10, i + 1)) lineCount++;
+    }
     this.db
       .prepare(`
         INSERT OR IGNORE INTO history_file_objects(hash, format, base_hash, payload, raw_size, line_count, created_at)
@@ -254,15 +277,60 @@ export class ProjectHistoryStore {
   }
 
   /** Stores either a full base or a bounded line delta and returns its content hash. */
-  storeObject(image: HistoryImage, base?: HistoryImage | null): string {
-    if (image.content.includes(0)) {
-      // Binary content should normally be excluded by history capture; keep a
-      // standalone full object for callers that already validated it.
-      return this.#putObject(image.content);
+  storeObject(
+    image: HistoryImage,
+    base?: HistoryImage | StoredHistoryImage | null,
+    prepared?: { text: string; ops: ReturnType<typeof diffLineOps> },
+  ): string {
+    const baseHash = base ? ("hash" in base ? base.hash : sha256(base.content)) : undefined;
+    if (!image.content.includes(0)) {
+      const baseImage = base && !("hash" in base) ? base : undefined;
+      if (baseHash && baseImage && !this.getObjectRow(baseHash)) this.#putObject(baseImage.content);
     }
-    const baseHash = base ? sha256(base.content) : undefined;
-    if (base && baseHash && !this.getObjectRow(baseHash)) this.#putObject(base.content);
-    return this.#putObject(image.content, baseHash);
+    return this.#putObject(image.content, baseHash, prepared);
+  }
+
+  createChangeRecord(
+    file: string,
+    before: HistoryImage | StoredHistoryImage | null,
+    after: HistoryImage | StoredHistoryImage | null,
+  ): FileHistoryChangeRecord | null {
+    if (!before && !after) return null;
+    const beforeImage = before && "content" in before ? before : undefined;
+    const afterImage = after && "content" in after ? after : undefined;
+    const beforeHash = before
+      ? beforeImage ? this.storeObject(beforeImage) : before.hash
+      : null;
+    const beforeBuffer = beforeImage?.content ?? (before ? this.getContent(beforeHash!) : undefined);
+    const afterBuffer = afterImage?.content ?? (after ? this.getContent(after.hash) : undefined);
+    const afterText = afterBuffer ? contentText(afterBuffer) : "";
+    const beforeText = beforeBuffer ? contentText(beforeBuffer) : "";
+    let ops: ReturnType<typeof diffLineOps> | undefined;
+    let additions = 0;
+    let deletions = 0;
+    let patch = "";
+    if (beforeText !== undefined && afterText !== undefined) {
+      ops = diffLineOps(beforeText, afterText);
+      const stats = diffStats(ops);
+      additions = stats.additions;
+      deletions = stats.deletions;
+      patch = renderUnifiedPatch(beforeText, afterText, file, ops, MAX_STORED_PATCH);
+    } else {
+      patch = `--- a/${file}\n+++ b/${file}\n[binary change]`;
+    }
+    const afterHash = after
+      ? afterImage ? this.storeObject(afterImage, before, ops && afterText !== undefined ? { text: afterText, ops } : undefined) : after.hash
+      : null;
+    return {
+      file,
+      beforeHash,
+      afterHash,
+      beforeMode: before?.mode ?? null,
+      afterMode: after?.mode ?? null,
+      patch,
+      additions,
+      deletions,
+    };
   }
 
   createCommit(input: {
@@ -275,42 +343,30 @@ export class ProjectHistoryStore {
     metadata?: Record<string, unknown>;
     changes: FileHistoryChange[];
   }): FileHistoryCommit {
+    const records = input.changes.flatMap((change) => {
+      const record = this.createChangeRecord(change.file, change.before, change.after);
+      return record ? [record] : [];
+    });
+    return this.commitRecords(input, records);
+  }
+
+  /** Persists already compacted change records without retaining full file images. */
+  commitRecords(input: {
+    id?: string;
+    workspace?: string;
+    sessionKey?: string;
+    parentId?: string;
+    reason?: string;
+    createdAt?: number;
+    metadata?: Record<string, unknown>;
+  }, records: FileHistoryChangeRecord[]): FileHistoryCommit {
     const id = input.id ?? randomUUID();
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid checkpoint ID");
     const workspace = resolve(input.workspace ?? this.workspace);
     const createdAt = input.createdAt ?? Date.now();
     const reason = input.reason ?? "checkpoint";
     const existing = this.getCommit(id);
     if (existing) return existing;
-    const records: FileHistoryChangeRecord[] = [];
-    for (const change of input.changes) {
-      if (!change.before && !change.after) continue;
-      const beforeHash = change.before ? this.storeObject(change.before) : null;
-      const afterHash = change.after ? this.storeObject(change.after, change.before) : null;
-      const beforeText = change.before ? contentText(change.before.content) : "";
-      const afterText = change.after ? contentText(change.after.content) : "";
-      let patch = "";
-      let additions = 0;
-      let deletions = 0;
-      if (beforeText !== undefined && afterText !== undefined) {
-        const ops = diffLineOps(beforeText, afterText);
-        const stats = diffStats(ops);
-        additions = stats.additions;
-        deletions = stats.deletions;
-        patch = renderUnifiedPatch(beforeText, afterText, change.file, ops);
-      } else {
-        patch = `--- a/${change.file}\n+++ b/${change.file}\n[binary change]`;
-      }
-      records.push({
-        file: change.file,
-        beforeHash,
-        afterHash,
-        beforeMode: change.before?.mode ?? null,
-        afterMode: change.after?.mode ?? null,
-        patch,
-        additions,
-        deletions,
-      });
-    }
     this.#transaction(() => {
       this.db
         .prepare(`

@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { applyLineOps, computeDiff, diffLineOps, diffStats } from "../src/harness/diff.ts";
-import { ProjectHistoryStore } from "../src/harness/project-history.ts";
+import { applyLineOps, computeDiff, diffLineOps, diffStats, renderUnifiedPatch } from "../src/harness/diff.ts";
+import { MAX_STORED_PATCH, ProjectHistoryStore } from "../src/harness/project-history.ts";
 
 function tempDir(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-history-test-"));
@@ -46,6 +46,21 @@ test("line diff roundtrips exact content including newlines, CRLF, unicode and l
   const largeBefore = Array.from({ length: 2200 }, (_, i) => `line ${i}\n`).join("");
   const largeAfter = largeBefore.replace("line 1100\n", "changed 1100\n");
   assert.equal(applyLineOps(largeBefore, diffLineOps(largeBefore, largeAfter)), largeAfter);
+  // This product fits the LCS budget but exceeds a Uint16 value. Keep one
+  // inserted line so the common subsequence has the full 70,000 entries.
+  const line = "same\n";
+  const deepBefore = Array.from({ length: 70000 }, () => line).join("");
+  const deepAfter = deepBefore.slice(0, -line.length) + "last\n";
+  const deepOps = diffLineOps(deepBefore, deepAfter);
+  assert.equal(applyLineOps(deepBefore, deepOps), deepAfter);
+  assert.equal(diffStats(deepOps).additions, 1);
+  const ops = diffLineOps(largeBefore, largeAfter);
+  const fullPatch = renderUnifiedPatch(largeBefore, largeAfter, "large.txt", ops);
+  assert.match(fullPatch, /-line 1100/);
+  assert.match(fullPatch, /\+changed 1100/);
+  const boundedPatch = renderUnifiedPatch(largeBefore, largeAfter, "large.txt", ops, 256);
+  assert.ok(boundedPatch.length < 400);
+  assert.match(boundedPatch, /patch truncated/);
 });
 
 test("ProjectHistoryStore stores modified versions as bounded line deltas and preserves branching", (t) => {
@@ -89,6 +104,33 @@ test("ProjectHistoryStore stores modified versions as bounded line deltas and pr
   });
   assert.equal(c4.changes[0].beforeHash, c4.changes[0].afterHash);
   assert.equal(c4.changes[0].afterMode, 0o755);
+});
+
+test("history store accepts pre-stored baselines and bounds stored patch memory", (t) => {
+  const { agent, cwd } = tempDir(t);
+  const store = new ProjectHistoryStore({ cwd, baseDir: join(agent, "adaptive") });
+  t.after(() => store.close());
+  const file = join(cwd, "large.txt");
+  const before = Buffer.from("base\nline\n");
+  const after = Buffer.from(Array.from({ length: 12000 }, (_, i) => `inserted line ${i}\n`).join(""));
+  const baseHash = store.storeObject({ content: before, mode: 0o600 });
+  const record = store.createChangeRecord(
+    file,
+    { hash: baseHash, mode: 0o600 },
+    { content: after, mode: 0o600 },
+  );
+  assert.ok(record);
+  assert.equal(record.beforeHash, baseHash);
+  assert.equal(store.getContent(record.afterHash).equals(after), true);
+  const row = store.db.prepare("SELECT format, base_hash FROM history_file_objects WHERE hash = ?").get(record.afterHash);
+  assert.equal(row.format, "diff");
+  assert.equal(row.base_hash, baseHash);
+  assert.ok(record.patch.length <= MAX_STORED_PATCH + 200);
+  assert.match(record.patch, /patch truncated/);
+  const commit = store.commitRecords({ workspace: cwd }, [record]);
+  const loaded = store.loadChanges(commit.id, cwd);
+  assert.equal(loaded[0].before.content.equals(before), true);
+  assert.equal(loaded[0].after.content.equals(after), true);
 });
 
 test("legacy full-image checkpoints migrate lazily without deleting original files", (t) => {
