@@ -447,6 +447,9 @@ export component MainWindow inherits Window {
     in-out property <ExtensionDialogState> ext-dialog;
     in-out property <string> ext-dialog-input: "";
     in-out property <[TodoDisplayItem]> todo-items: [];
+    in-out property <bool> todo-default-collapsed: false;
+    in-out property <bool> todo-collapsed-override: false;
+    in-out property <bool> todo-manual-override: false;
     in-out property <bool> tree-modal-open: false;
     in-out property <bool> fork-only: false;
     in-out property <[TreeNodeItem]> tree-nodes;
@@ -904,6 +907,9 @@ export component MainWindow inherits Window {
 
                                 if root.todo-items.length > 0 : TodoProgress {
                                     items: root.todo-items;
+                                    default-collapsed: root.todo-default-collapsed;
+                                    collapsed-override <=> root.todo-collapsed-override;
+                                    manual <=> root.todo-manual-override;
                                 }
 
                                 if root.ext-dialog.visible : ComposerExtensionDock {

@@ -2192,6 +2192,15 @@ fn render_preview_images(out_dir: &Path) -> Result<(), slint::PlatformError> {
         &out_dir.join("workbench_todo.ppm"),
     )
     .expect("todo preview");
+    ui.set_todo_default_collapsed(true);
+    render_frame_ppm(
+        &window,
+        width as usize,
+        height as usize,
+        &out_dir.join("workbench_todo_collapsed.ppm"),
+    )
+    .expect("collapsed todo preview");
+    ui.set_todo_default_collapsed(false);
     ui.set_todo_items(ModelRc::default());
     ui.set_workbench_open(false);
     ui.set_theme_mode("light".into());

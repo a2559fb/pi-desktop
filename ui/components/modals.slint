@@ -374,7 +374,10 @@ export component ComposerExtensionDock inherits DockCard {
 
 export component TodoProgress inherits Rectangle {
     in property <[TodoDisplayItem]> items;
-    private property <bool> collapsed: false;
+    in property <bool> default-collapsed: false;
+    in-out property <bool> collapsed-override: false;
+    in-out property <bool> manual: false;
+    private property <bool> collapsed: manual ? collapsed-override : default-collapsed;
     vertical-stretch: 0;
     background: transparent;
     height: inner.preferred-height;

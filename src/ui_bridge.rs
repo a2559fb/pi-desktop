@@ -735,10 +735,19 @@ async fn set_settings_error(ui: &Weak<MainWindow>, message: impl Into<String>) {
 }
 
 async fn sync_command_output(ui: &Weak<MainWindow>, state: &Arc<Mutex<AppState>>) {
-    let output = state.lock().await.command_output.clone();
+    let (output, active_key) = {
+        let mut st = state.lock().await;
+        if st.command_output_session != st.active_session_key {
+            st.command_output = None;
+            st.command_output_session = st.active_session_key.clone();
+        }
+        (st.command_output.clone(), st.active_session_key.clone())
+    };
     let (open, title, text) = match output {
-        Some(out) => (true, out.title, out.text),
-        None => (false, String::new(), String::new()),
+        Some(out) if active_key.as_deref() == Some(out.session_key.as_str()) => {
+            (true, out.title, out.text)
+        }
+        Some(_) | None => (false, String::new(), String::new()),
     };
     let _ = slint::invoke_from_event_loop({
         let ui = ui.clone();
@@ -758,11 +767,22 @@ pub(super) async fn show_command_output(
     title: impl Into<String>,
     text: impl Into<String>,
 ) {
-    state.lock().await.command_output = Some(CommandOutput {
-        title: title.into(),
-        text: text.into(),
-        source_seq: None,
-    });
+    let session_key = state
+        .lock()
+        .await
+        .active_session_key
+        .clone()
+        .unwrap_or_default();
+    {
+        let mut st = state.lock().await;
+        st.command_output_session = Some(session_key.clone());
+        st.command_output = Some(CommandOutput {
+            title: title.into(),
+            text: text.into(),
+            source_seq: None,
+            session_key,
+        });
+    }
     sync_command_output(ui, state).await;
 }
 
@@ -792,10 +812,12 @@ async fn append_or_show_command_output(
                 existing.title = title;
             }
         } else {
+            st.command_output_session = Some(session_key.to_string());
             st.command_output = Some(CommandOutput {
                 title,
                 text,
                 source_seq,
+                session_key: session_key.to_string(),
             });
         }
     }
@@ -1454,11 +1476,31 @@ async fn handle_extension_ui(
                 let is_active = {
                     let mut st = state.lock().await;
                     if let Some(sv) = st.sessions.get_mut(&session_key) {
+                        let todos_changed = sv.todos != parsed;
+                        if todos_changed {
+                            sv.todo_collapsed_override = None;
+                        }
                         sv.todos = parsed.clone();
                     }
                     st.active_session_key.as_deref() == Some(&session_key)
                 };
                 if is_active {
+                    if state
+                        .lock()
+                        .await
+                        .sessions
+                        .get(&session_key)
+                        .is_some_and(|sv| sv.todo_collapsed_override.is_none())
+                    {
+                        let _ = slint::invoke_from_event_loop({
+                            let ui = ui.clone();
+                            move || {
+                                if let Some(u) = ui.upgrade() {
+                                    u.set_todo_manual_override(false);
+                                }
+                            }
+                        });
+                    }
                     let entries: Vec<TodoDisplayItem> = parsed
                         .into_iter()
                         .map(|(text, done, status)| TodoDisplayItem {
@@ -1483,8 +1525,7 @@ async fn handle_extension_ui(
             }
             let from_command = {
                 let st = state.lock().await;
-                let active_chat = st.active_session_key.as_deref() == Some(&session_key)
-                    && st.active_page == ActivePage::Conversations;
+                let active_chat = st.active_session_key.as_deref() == Some(&session_key);
                 if active_chat && let Some(sv) = st.sessions.get(&session_key) {
                     let in_grace = sv
                         .slash_command_grace_until
@@ -2536,6 +2577,8 @@ async fn handle_ui_command(
 
             let load_seq = if switching {
                 let mut st = state.lock().await;
+                st.command_output = None;
+                st.command_output_session = Some(key.clone());
                 st.chat_load_seq = st.chat_load_seq.wrapping_add(1);
                 if st.chat_load_seq == 0 {
                     st.chat_load_seq = 1;
@@ -2548,6 +2591,10 @@ async fn handle_ui_command(
             } else {
                 None
             };
+
+            if switching {
+                sync_command_output(ui, state).await;
+            }
 
             match plan {
                 SelectPlan::Immediate { cwd, session_path } => {
@@ -2699,6 +2746,8 @@ async fn handle_ui_command(
                                                     pi_desktop::state::INITIAL_VISIBLE_TURNS;
                                                 st.sessions.insert(key_c.clone(), sv);
                                                 st.active_session_key = Some(key_c.clone());
+                                                st.command_output = None;
+                                                st.command_output_session = Some(key_c.clone());
                                                 st.active_page = ActivePage::Conversations;
                                                 let abandoned_old = prev
                                                     .as_deref()
@@ -10610,8 +10659,11 @@ async fn prepare_chat_update(
             if old_session != session_key {
                 // Detach visible terminal rows without killing background PTYs
                 // belonging to the departed session.
-                u.invoke_terminal_event("detach".into(), old_session, 0, 0);
+                u.invoke_terminal_event("detach".into(), old_session.clone(), 0, 0);
                 u.set_workbench_session(session_key.clone());
+            }
+            if old_session != session_key {
+                u.set_todo_manual_override(false);
             }
             u.set_has_session(snap.has_session);
             u.set_can_switch_project(snap.can_switch_project);
@@ -10652,8 +10704,13 @@ async fn prepare_chat_update(
             ) {
                 u.set_follow_up_queue(model);
             }
-            let todo_items: Vec<TodoDisplayItem> = snap
-                .todos
+            let todos = snap.todos;
+            let default_collapsed = !todos.is_empty()
+                && todos
+                    .iter()
+                    .all(|(_, done, status)| *done || status == "completed");
+            u.set_todo_default_collapsed(default_collapsed);
+            let todo_items: Vec<TodoDisplayItem> = todos
                 .into_iter()
                 .map(|(text, done, status)| TodoDisplayItem {
                     text: text.into(),
@@ -10661,7 +10718,9 @@ async fn prepare_chat_update(
                     status: status.into(),
                 })
                 .collect();
-            u.set_todo_items(ModelRc::from(Rc::new(VecModel::from(todo_items))));
+            if let Some(model) = update_vec_model_in_place(&u.get_todo_items(), todo_items) {
+                u.set_todo_items(model);
+            }
             if auto_scroll {
                 u.invoke_follow_chat_bottom();
             }
@@ -14079,6 +14138,68 @@ mod ui_change_tests {
         sv.messages[0].meta_line = "aborted".into();
         let (_, body) = session_notification(&st, &sv);
         assert!(body == "Cancelled" || body == "已中止", "unexpected {body}");
+    }
+
+    #[test]
+    fn completed_todos_collapse_and_manual_toggle_survives_refresh() {
+        use slint::platform::software_renderer::*;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(crate::SoftwarePreviewPlatform { window })).unwrap();
+        let ui = crate::create_window().unwrap();
+        ui.set_todo_default_collapsed(true);
+        ui.set_todo_manual_override(false);
+        ui.set_todo_collapsed_override(true);
+        assert!(ui.get_todo_collapsed_override());
+        assert!(!ui.get_todo_manual_override());
+        ui.set_todo_collapsed_override(false);
+        ui.set_todo_manual_override(true);
+        assert!(!ui.get_todo_collapsed_override());
+        assert!(ui.get_todo_manual_override());
+    }
+
+    #[test]
+    fn history_restores_todos_and_new_task_resets_manual_collapse() {
+        let mut sv = SessionViewState::new("todos".into(), String::new(), None);
+        sv.load_messages_from_rpc(&[json!({
+            "role": "toolResult",
+            "toolName": "todo",
+            "toolCallId": "todo-1",
+            "details": {"todos": [
+                {"id": 1, "text": "Inspect", "status": "completed", "done": true},
+                {"id": 2, "text": "Verify", "status": "completed", "done": true}
+            ]}
+        })]);
+        assert_eq!(sv.todos.len(), 2);
+        assert!(sv.todos.iter().all(|(_, done, _)| *done));
+        sv.todo_collapsed_override = Some(false);
+        sv.apply_event(&json!({"type": "agent_start"}));
+        assert_eq!(sv.todo_collapsed_override, None);
+        sv.todo_collapsed_override = Some(true);
+        sv.disconnected();
+        assert!(sv.pending_dialogs.is_empty());
+    }
+
+    #[test]
+    fn command_output_is_cleared_when_conversation_changes() {
+        let mut st = AppState::default();
+        st.active_session_key = Some("first".into());
+        st.command_output = Some(CommandOutput {
+            title: "Command".into(),
+            text: "old conversation".into(),
+            source_seq: None,
+            session_key: "first".into(),
+        });
+        st.command_output_session = Some("first".into());
+        st.active_session_key = Some("second".into());
+        assert!(st.command_output.is_some());
+        let state = Arc::new(Mutex::new(st));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            sync_command_output(&Weak::default(), &state).await;
+            let st = state.lock().await;
+            assert!(st.command_output.is_none());
+            assert_eq!(st.command_output_session.as_deref(), Some("second"));
+        });
     }
 
     #[tokio::test]

@@ -222,6 +222,8 @@ pub struct SessionViewState {
     pub broadcast_quotas: Vec<crate::protocol::QuotaWindow>,
     pub widgets: BTreeMap<String, WidgetState>,
     pub pending_dialogs: Vec<ExtensionUiRequest>,
+    /// None means the todo card follows task state; a manual toggle pins it.
+    pub todo_collapsed_override: Option<bool>,
     pub is_streaming: bool,
     pub is_compacting: bool,
     pub has_sent_message: bool,
@@ -623,6 +625,33 @@ impl SessionViewState {
             if role == "toolResult"
                 && let Some(id) = msg.get("toolCallId").and_then(|v| v.as_str())
             {
+                if msg.get("toolName").and_then(|v| v.as_str()) == Some("todo")
+                    && let Some(items) = msg
+                        .get("details")
+                        .and_then(|d| d.get("todos"))
+                        .and_then(|t| t.as_array())
+                {
+                    let restored: Vec<(String, bool, String)> = items
+                        .iter()
+                        .filter_map(|item| {
+                            let text = item.get("text")?.as_str()?.to_string();
+                            let status = item
+                                .get("status")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("pending")
+                                .to_string();
+                            let done = item
+                                .get("done")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(status == "completed");
+                            Some((text, done, status))
+                        })
+                        .collect();
+                    if !restored.is_empty() {
+                        self.todos = restored;
+                        self.todo_collapsed_override = None;
+                    }
+                }
                 let text = extract_content_text(msg.get("content"));
                 let is_err = msg
                     .get("isError")
@@ -916,6 +945,7 @@ impl SessionViewState {
         match etype {
             "agent_start" => {
                 self.is_streaming = true;
+                self.todo_collapsed_override = None;
                 self.retry_note = None;
                 if !self.extension_command {
                     self.slash_command_active = false;
@@ -1956,6 +1986,8 @@ pub struct CommandOutput {
     pub title: String,
     pub text: String,
     pub source_seq: Option<(String, u64)>,
+    /// Command cards are scoped to the conversation that produced them.
+    pub session_key: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2048,6 +2080,8 @@ pub struct AppState {
     pub settings_tab: i32,
     pub command_output: Option<CommandOutput>,
     pub command_dialog: Option<CommandDialogState>,
+    /// Conversation currently owning the command output card.
+    pub command_output_session: Option<String>,
     pub active_worker_count: usize,
 }
 
@@ -2105,6 +2139,7 @@ impl Default for AppState {
             settings_tab: 0,
             command_output: None,
             command_dialog: None,
+            command_output_session: None,
             active_worker_count: 0,
         }
     }
